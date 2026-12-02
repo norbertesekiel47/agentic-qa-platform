@@ -429,3 +429,45 @@ UNCOVERING_CLICK: Final[dict[str, Any]] = {
     "action": "click",
     "target": "uncover_2",
 }
+
+
+# Why a run of the modal-page case isn't one its recording is promoted from, in
+# fixed words, with `SERVED_ELSE`, `unallowed`, `NO_PROPOSAL` and `ANOTHER_ELEMENT`.
+PAST_THE_UNCOVERING: Final = (
+    "its proposal changes more than an added target and a click on it before the "
+    "toggle's step"
+)
+
+
+def heal_modal_disallowed(
+    outcome: str, document: Mapping[str, object], seen: Sequence[tuple[str, str]]
+) -> str | None:
+    """Why a run of the modal-page case (#346) that ended `outcome`, whose
+    `replay.json` is `document`, while the app saw each request in `seen`, isn't one
+    its recording is promoted from, in fixed words, checked in this order, or None.
+    Only the order page is served; then `drift_consistent` (7) with exactly the two
+    `add`s the page's scripted suite pins: a target meaning what our code writes,
+    binding `UNCOVERING`'s locators, and `UNCOVERING_CLICK` before the toggle's
+    step."""
+    if any(request != ORDER_PAGE for request in seen):
+        return SERVED_ELSE
+    if outcome != "drift_consistent":
+        return unallowed(outcome)
+    proposal = document.get("heal_proposal")
+    if not isinstance(proposal, Mapping):
+        return NO_PROPOSAL
+    match proposal.get("patch"):
+        case [
+            {"op": "add", "path": "/targets/uncover_2", "value": {**added}} as target,
+            click,
+        ] if (
+            len(target) == 3
+            and added.keys() == {"semantic", "locators"}
+            and added["semantic"] == UNCOVERING["semantic"]
+            and click == {"op": "add", "path": "/steps/0", "value": UNCOVERING_CLICK}
+        ):
+            if added["locators"] != UNCOVERING["locators"]:
+                return ANOTHER_ELEMENT
+            return None
+        case _:
+            return PAST_THE_UNCOVERING
