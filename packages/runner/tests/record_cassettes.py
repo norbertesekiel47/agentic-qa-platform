@@ -74,6 +74,8 @@ from packages.runner.tests.test_anthropic_client import (
 from packages.runner.tests.test_coverage_plan import checkout
 from packages.runner.tests.test_explore_confirm import RESET
 from packages.runner.tests.test_explore_graph import configured, shop_spec
+from packages.runner.tests.verified_fixtures import CASES as VERIFIED_CASES
+from packages.runner.tests.verified_fixtures import verified_recorded
 
 ROOT = Path(__file__).resolve().parents[3]
 PILOTS = ROOT / "bench/apps/conduit/qa"
@@ -85,6 +87,8 @@ HEALED = {case.cassette: case for case in HEAL_CASES}
 HEAL_INJECTED = {case.cassette: case for case in HEAL_INJECTION_CASES}
 # The removed drift page's `aqa run` (#338), by cassette name.
 HEAL_REMOVED = {REMOVED_CASE.cassette: REMOVED_CASE}
+# The badge pages' `aqa replay --mode verified`s (#339), by cassette name.
+VERIFIED = {case.cassette: case for case in VERIFIED_CASES}
 # The whole explore of the fixture spec: the plan and every turn.
 EXPLORE = "explore_fixture"
 # The explore's own guard: the run stops calling once it has spent this. One
@@ -128,6 +132,10 @@ HEAL_INJECTION_ROUND_USD: Final = Decimal("1.00")
 # The removed-page round's limit (#338), approved: the USD 0.25 ADR-0024's #338
 # amendment derives; its run's is its config's heal_model_usd.
 HEAL_REMOVED_ROUND_USD: Final = Decimal("0.25")
+# The verified round's limit (#339), the USD 0.15 ADR-0024's #339 amendment
+# derives, which the maintainer approved as derived; each run's is its config's
+# verified_model_usd.
+VERIFIED_ROUND_USD: Final = Decimal("0.15")
 
 
 class SpendRefusedError(Exception):
@@ -742,11 +750,21 @@ async def healed_removed(
     )
 
 
+async def verified(
+    name: str, router: ModelRouter, spec: Spec
+) -> tuple[tuple[CostRecord, ...], bool, Ending, str | None]:
+    """A verified case's `aqa replay --mode verified` of its badge page (#339): its
+    priced calls, whether its rule allows how it ended, how it ended, and, in fixed
+    words, why the rule doesn't."""
+    return heal_ended(*await verified_recorded(VERIFIED[name], spec, router))
+
+
 def heal_ended(
     replayed: Replayed, disallowed: str | None
 ) -> tuple[tuple[CostRecord, ...], bool, Ending, str | None]:
-    """A heal run's priced calls, as its own cost lines keep them, whether its
-    case's rule allows how it ended, how it ended, and the rule's words."""
+    """A heal run's priced calls, or a verified run's, as its own cost lines keep
+    them, whether its case's rule allows how it ended, how it ended, and the
+    rule's words."""
     ending = Ending(
         exit_code=EXIT_CODES[replayed.outcome],
         outcome=replayed.outcome,
@@ -846,6 +864,17 @@ CASES: Final[Mapping[str, RecordedCase]] = {
             mode="heal",
             round_usd=HEAL_REMOVED_ROUND_USD,
             run_usd=lambda config: Decimal(str(config.budgets.heal_model_usd)),
+            whole_run=True,
+        ),
+    ),
+    **dict.fromkeys(
+        VERIFIED,
+        RecordedCase(
+            verified,
+            role="verifier",
+            mode="verified",
+            round_usd=VERIFIED_ROUND_USD,
+            run_usd=lambda config: Decimal(str(config.budgets.verified_model_usd)),
             whole_run=True,
         ),
     ),
@@ -1196,16 +1225,8 @@ def fixture(root: Path) -> Spec:
     )
 
 
-def record(
-    name: str, attempt: Path, *, library: Path = CASSETTES
-) -> tuple[CostRecord, ...]:
-    """Keep an attempt's evidence before replacing its accepted cassette."""
-    if name not in CASES:
-        raise ValueError("unknown recording case")
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise ValueError("recording needs ANTHROPIC_API_KEY")
-    attempt.mkdir(parents=True)
+def case_spec(name: str, attempt: Path) -> Spec:
+    """Case `name`'s spec, written under the attempt's spec root, `qa`."""
     if name.startswith("plan_"):
         spec = pilot(name.removeprefix("plan_"), attempt / "qa")
     elif name == EXPLORE:
@@ -1219,8 +1240,24 @@ def record(
         spec = HEAL_INJECTED[name].spec(attempt / "qa")
     elif name in HEAL_REMOVED:
         spec = HEAL_REMOVED[name].spec(attempt / "qa")
+    elif name in VERIFIED:
+        spec = VERIFIED[name].spec(attempt / "qa")
     else:
         spec = checkout(attempt / "qa")
+    return spec
+
+
+def record(
+    name: str, attempt: Path, *, library: Path = CASSETTES
+) -> tuple[CostRecord, ...]:
+    """Keep an attempt's evidence before replacing its accepted cassette."""
+    if name not in CASES:
+        raise ValueError("unknown recording case")
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        raise ValueError("recording needs ANTHROPIC_API_KEY")
+    attempt.mkdir(parents=True)
+    spec = case_spec(name, attempt)
     config = load_config(spec.path.parent / "config.yaml")
     if name == "plain_with_effort":
         config = config.model_copy(
@@ -1231,6 +1268,7 @@ def record(
     )
     role_name = CASES[name].role
     role = resolve_roles(config, vendored())[role_name]
+    root = spec.path.parent
     intent = {
         "case": name,
         "source_sha": subprocess.check_output(
@@ -1241,9 +1279,14 @@ def record(
         "provider": role.model.provider,
         "model": role.model.name,
         "effort": role.effort,
+        # Every file under the spec root, by its path from there: a verified
+        # case's published script too (#339).
         "inputs": {
-            path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(spec.path.parent.iterdir())
+            path.relative_to(root).as_posix(): hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
         },
     }
     (attempt / "intent.json").write_text(json.dumps(intent, indent=2) + "\n")
