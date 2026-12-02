@@ -49,6 +49,26 @@ def test_a_value_the_fold_makes_whole_is_redacted_before_the_escape() -> None:
     assert kept == "said [SECRET:FAKE_ESCAPE]"
 
 
+def test_a_value_a_c1_control_splits_is_redacted_before_the_escape() -> None:
+    kept = one_line("said pass\x9bword", bound("password"))
+
+    assert kept == "said [SECRET:FAKE_ESCAPE]"
+
+
+def test_a_value_a_next_line_splits_is_redacted_before_the_fold() -> None:
+    # U+0085 is a C1 control, and whitespace to str.split: the value holds no
+    # whitespace, so the folded `fake secret` alone would be kept.
+    kept = one_line("said fake\x85secret", bound("fakesecret"))
+
+    assert kept == "said [SECRET:FAKE_ESCAPE]"
+
+
+def test_a_c1_control_never_stands_in_for_whitespace_the_value_holds() -> None:
+    kept = one_line("said fake\x9bsecret", bound("fake secret"))
+
+    assert kept == r"said fake\x9bsecret"
+
+
 def test_the_escaped_text_is_scanned_before_the_cut() -> None:
     kept = one_line(f"{PADDING}fake\x9btail", bound(r"fake\x9btail"))
 
