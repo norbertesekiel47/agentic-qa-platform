@@ -168,9 +168,9 @@ def verified_disallowed(
     promoted from, in fixed words, checked in this order, or None. `given` is
     the two references its request gave: the screenshot's path, then the
     badge's ref. Only a run of one verifier call, whose reply parsed and cites
-    exactly `given` in that order (where `judged` takes them as a set), that
-    ended in the case's outcome, on the red page with a visual finding, is
-    promoted."""
+    exactly `given` in that order (the run's verifier, `aqa_runner.verifier.judged`,
+    compares them as a set), that ended in the case's outcome, on the red page
+    with a visual finding, is promoted."""
     if [(cost.role, cost.mode) for cost in costs] != [("verifier", "verified")]:
         return NOT_ONE_CALL
     a1 = _badge(document)
