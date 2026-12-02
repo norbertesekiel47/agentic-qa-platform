@@ -125,8 +125,8 @@ HEAL_ROUND_USD: Final = Decimal("0.25")
 # USD 1.00 over the USD 0.70 ADR-0024's #311 amendment derives, for more
 # re-attempts; each run's is its config's heal_model_usd.
 HEAL_INJECTION_ROUND_USD: Final = Decimal("1.00")
-# The verified round's limit (#339), as ADR-0024's #339 amendment derives it,
-# awaiting the maintainer's approval; each run's is its config's
+# The verified round's limit (#339), the USD 0.15 ADR-0024's #339 amendment
+# derives, which the maintainer approved as derived; each run's is its config's
 # verified_model_usd.
 VERIFIED_ROUND_USD: Final = Decimal("0.15")
 

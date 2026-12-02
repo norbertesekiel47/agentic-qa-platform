@@ -1673,7 +1673,7 @@ The #256 amendment wrote `verified_pass` and `verified_violated` by hand and lef
 - *The run.* (a) The CLI, `aqa replay --mode verified`, in process. (b) `strict_replay` called directly with the recorder's router. The CLI's `_verifier` builds an `AnthropicClient` with the SDK's retries on, and the spend bound needs each admitted request sent once (`retryless`); `heal_recorded` set the in-process precedent: (b). The replay-match test below runs the CLI on each promoted cassette, so the two can't drift apart unseen.
 - *The config.* (a) A recording config of its own. (b) The replay test's `QUICK`, so `verified_model_usd` is its default 0.30 and the spec root is the one the replay test writes. A request reserves about USD 0.06 (below), under 0.30: (b), as #311 chose each page's scripted-suite config.
 - *The published script.* (a) The script kept in memory, with a second spec writer that leaves `.compiled/` out of the spec root. (b) `badge_spec` as the replay test calls it, with `intent.json` hashing nested files, which made `record()` raise on the subdirectory before. (a) risks drifting from the replay test, and under (b) the published script becomes recorded evidence: (b).
-- *The limit's method.* #311's formula and its V, 1,000 output tokens for a short structured reply included, rather than a new method. The constant is the derived value; the maintainer may raise it at approval, as for #311.
+- *The limit's method.* #311's formula and its V, 1,000 output tokens for a short structured reply included, rather than a new method. The constant is the derived value, which the maintainer approved unchanged (below).
 - *A visual finding.* Checked for the red case only, since the intake names it only for red. It is unit-tested only: no stand-in run ends `expectation_violated` without one.
 - *A second call.* The test swaps `TWICE` into the case with `monkeypatch`: with retries off, a two-assertion script is the only way a verified run calls the verifier twice. The case holds its script so a test can replace it, as #311's tests replace cases.
 - *The replay-match test.* Included: it is the only check in the repository of "as `test_verified_cassette.py` runs them", and it keeps the paid round from producing a cassette the replay test can't match.
@@ -1693,9 +1693,9 @@ So exactly two endings are promoted, each from one parsed reply citing exactly t
 
 *The count rule.* A case holds one priced, identified response per line of its run's own `costs.jsonl`: `answers_expected`'s `whole_run` branch, unchanged. The rule allows one line, so a promoted case holds one response; a run of two calls holds two, and word 1 refuses it.
 
-### The round's limit: USD 0.15, derived, awaiting the maintainer's approval
+### The round's limit: USD 0.15, derived, and approved as derived
 
-The limit is L = 2 × Σ W_case + R_max, rounded up to the next USD 0.05, #311's formula: USD 0.15. `VERIFIED_ROUND_USD` is that value, and its comment cites this amendment and the pending approval. No recording ran in this job.
+The limit is L = 2 × Σ W_case + R_max, rounded up to the next USD 0.05, #311's formula: USD 0.15. The maintainer approved it as derived (2026-12-02, after the job escalated), so `VERIFIED_ROUND_USD` is USD 0.15, and its comment cites this amendment and the approval. No recording ran in this job.
 
 - *V, a verifier call's plausible worst cost: USD 0.02*, from the pinned price map, as #311's V: `claude-sonnet-5-5` at USD 2 in and USD 10 out per million tokens, the map unchanged since `9afc2774`. Input: 1,334 visual tokens for the 1280 by 800 PNG (⌈1280/28⌉ × ⌈800/28⌉ = 46 × 29, the rule #311 took from Anthropic's vision guide), plus the request's 2,190 bytes outside the image and the recorder's 1,024 headroom tokens, each byte counted as a token: 4,548 tokens, USD 0.009096. Output: 1,000 tokens for one short structured verdict, USD 0.01. USD 0.019096, rounded up to the next cent.
 - *W_case*, one attempt's plausible worst spend: one verifier call, V, for each case. Σ W_case = 2 × 0.02 = USD 0.04.
@@ -1730,7 +1730,18 @@ With the limit approved, the maintainer's round can run: record the two cases in
 
 *Overwriting, stated plainly.* An accepted attempt replaces `packages/runner/tests/cassettes/verified_pass.yaml` or `verified_violated.yaml` in the working tree, as every case's promotion replaces its library file. The recorder commits nothing, so the hand-written cassette stays committed at HEAD until the follow-up round commits the recording. A rejected recording is undone with `git restore -- packages/runner/tests/cassettes/<name>.yaml`. No code prevents the overwrite.
 
-*Cost impact:* none in this job. No test calls a provider (the stand-in answers), and no dependency or paid resource is added. The round itself spends at most its limit, USD 0.15 as derived, or what the maintainer approves.
+*Cost impact:* none in this job. No test calls a provider (the stand-in answers), and no dependency or paid resource is added. The round itself spends at most its approved limit, USD 0.15.
+
+### The maintainer's acceptance (2026-12-02, after the job escalated)
+
+- *The limit:* USD 0.15, approved as derived: 2 × 0.04 + R_max USD 0.060268, rounded up to the next USD 0.05 (above).
+- *The choices:* each accepted, as *Options weighed* records it.
+  - Promotion needs the references in the exact order `[screenshot path, badge ref]`.
+  - An accepted attempt overwrites the working-tree hand-written cassette, and `git restore` undoes it.
+  - The run is an in-process `strict_replay` with the SDK's retries off, not the CLI.
+  - The recording config is `QUICK`.
+  - `intent.json` hashes the nested files under the spec root.
+- *R_max's citation:* the measuring commit's subject with its branch's base on main, `19e13993`, accepted.
 
 ### The round's receipts (to be recorded)
 

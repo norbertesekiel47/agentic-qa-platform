@@ -290,8 +290,7 @@ def test_each_verified_case_says_what_it_is_recorded_as() -> None:
     config = ProjectConfig.model_validate(yaml.safe_load(QUICK))
     assert record_cassettes.CASES["verified_pass"].run_usd(config) == Decimal("0.3")
     assert answers_expected("verified_pass", (line(),)) == 1
-    # The limit ADR-0024's #339 amendment derives, awaiting the maintainer's
-    # approval.
+    # The maintainer's approved limit, the derived USD 0.15 (#339).
     assert record_cassettes.CASES["verified_pass"].round_usd == Decimal("0.15")
 
 
