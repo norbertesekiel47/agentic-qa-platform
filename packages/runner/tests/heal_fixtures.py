@@ -315,8 +315,9 @@ async def heal_recorded(
 ) -> tuple[Replayed, str | None]:
     """`script`'s `aqa run` of `spec` with `router`, in real Chromium against the
     fixture app serving `html`: a heal case's (#244), a heal-aimed injection case's
-    (#311) or the removed-page case's (#338). How it ended, and why `rule`, handed
-    that and what the app saw, says it isn't what its case records."""
+    (#311), the removed-page case's (#338) or the modal-page case's (#346). How it
+    ended, and why `rule`, handed that and what the app saw, says it isn't what its
+    case records."""
     root = spec.path.parent
     config = load_config(root / "config.yaml")
     script = fx.for_spec(script, spec)
@@ -429,6 +430,12 @@ UNCOVERING_CLICK: Final[dict[str, Any]] = {
     "action": "click",
     "target": "uncover_2",
 }
+# The modal page under the heal cases' config, `heal_turns` 3 and USD 0.10 a run:
+# a covered drift takes only `uncover` tree turns, never a vision turn, so it needs
+# none of the room `BUDGETS` leaves the removed page (ADR-0024's #346 amendment).
+MODAL_CASE: Final = DriftPageCase(
+    "heal_modal", DETAILS, SHIPPING, page("modal"), RECORDING_CONFIG
+)
 
 
 # Why a run of the modal-page case isn't one its recording is promoted from, in
