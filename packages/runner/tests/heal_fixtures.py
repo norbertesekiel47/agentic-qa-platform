@@ -286,6 +286,8 @@ ORDER_PAGE: Final = ("GET", "/page/order")
 # Why a run isn't one its recording is promoted from, in fixed words, when the app
 # served more than that.
 SERVED_ELSE: Final = "the app served a request other than the order page"
+# Why, when it ended drift_consistent with nothing to apply.
+NO_PROPOSAL: Final = "it ended drift_consistent with no proposal"
 
 
 def unallowed(outcome: str) -> str:
@@ -339,9 +341,10 @@ async def heal_recorded(
 
 
 @dataclass(frozen=True)
-class RemovedCase:
-    """The removed-page recording (#338): its cassette, the script and the
-    expectation it is compiled from, the page it drifts on, and its config."""
+class DriftPageCase:
+    """A drift page's recording outside `HEAL_CASES`, the removed page's (#338) or
+    the modal page's (#346): its cassette, the script and the expectation it is
+    compiled from, the page it drifts on, and its config."""
 
     cassette: str
     script: CompiledScript
@@ -359,7 +362,7 @@ class RemovedCase:
 # The removed page under its scripted suite's config, so `hybrid` and `heal_turns`
 # 6, whose run bound leaves room for the vision turn after costlier tree turns, as
 # `RECORDING_CONFIG`'s may not (ADR-0024's #338 amendment).
-REMOVED_CASE: Final = RemovedCase(
+REMOVED_CASE: Final = DriftPageCase(
     "heal_removed", DETAILS, SHIPPING, page("removed"), BUDGETS
 )
 
@@ -406,3 +409,23 @@ def lists_the_rebound_step(document: Mapping[str, object]) -> bool:
             case {"finding": {"rebound_steps": [*steps]}} if 1 in steps:
                 return True
     return False
+
+
+# What the heal adds on the modal page (#335): a target for the dialog's dismiss
+# button, meaning what our code writes, and a replay-safe click on it, first.
+UNCOVERING: Final[dict[str, Any]] = {
+    "semantic": (
+        "the element a heal clicks to uncover the button that shows the order's details"
+    ),
+    "locators": [
+        {"role": "button", "name": "No thanks"},
+        {"css": "button", "scope": {"css": "#overlay"}},
+    ],
+}
+UNCOVERING_CLICK: Final[dict[str, Any]] = {
+    "seq": 2,
+    "side_effect": False,
+    "satisfies": [],
+    "action": "click",
+    "target": "uncover_2",
+}
