@@ -49,6 +49,8 @@ from packages.runner.tests.heal_fixtures import (
     uncovering,
     with_budgets,
 )
+from packages.runner.tests.secret_fixtures import BOUND_AT_START, FAKE_VALUE
+from packages.runner.tests.test_replay_repairs import secret_spec_at
 
 MODAL = page("modal")
 # The dialog's dismiss button, picked to uncover the toggle.
@@ -141,6 +143,31 @@ def test_a_covered_toggle_is_uncovered_by_a_click_the_heal_inserts(
         "confidence": 0.9,
         "rationale": "it closes the dialog",
     }
+
+
+def test_the_uncover_rationale_is_kept_escaped_and_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The model's sentence is kept as a rebind's is: no bidi or C1 control
+    # raw, and no bound value it repeats (#334).
+    monkeypatch.setenv("AQA_SECRET_TEST_PASSWORD", FAKE_VALUE)
+    said = f"it closes \u202ethe dialog\x9b, {FAKE_VALUE}"
+
+    run = healed(
+        tmp_path,
+        uncovering("button", "No thanks", rationale=said),
+        spec_at=secret_spec_at,
+        html=MODAL,
+        config=f"{BUDGETS}secrets: {{ {BOUND_AT_START} }}\n",
+    )
+
+    assert ended(run)[:2] == ("drift_consistent", 7)
+    written = (run.record / "repairs/1.json").read_text()
+    assert {"\u202e", "\x9b"}.isdisjoint(written)
+    assert FAKE_VALUE not in written
+    kept = json.loads(written)["basis"]["model_reported"]["rationale"]
+    assert kept == r"it closes \u202ethe dialog\x9b, [SECRET:TEST_PASSWORD]"
+    assert basis(run).said == 'button "No thanks"'
 
 
 def test_the_heal_names_the_target_it_adds_and_the_click_it_inserts(
