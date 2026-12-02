@@ -7,12 +7,15 @@ drifted step, and the seam judges it as any repair's offer. Real Chromium, a
 scripted model and no provider, through `replays.replay_run`, on pages composed
 here from the modal page."""
 
+import asyncio
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
 import pytest
 from aqa_core.compiled import Click, CompiledScript, Target
+from aqa_core.project import load_config, load_spec
 from aqa_runner.healer import (
     HEAL_INSTRUCTIONS,
     UNCOVER_INSTRUCTIONS,
@@ -21,21 +24,24 @@ from aqa_runner.healer import (
     uncover_request,
     uncovered,
 )
-from aqa_runner.model_router import Routed
+from aqa_runner.locator_generation import snapshot_elements
+from aqa_runner.model_router import ModelRouter, Routed
 from aqa_runner.redaction import NO_SECRETS, Redacted
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage
 
 from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests.drift_fixtures import (
     DETAILS,
     GOVERNED,
     NO_THANKS,
+    SHIPPING,
     SUBJECTS,
     SUMMARY,
     TOGGLE,
+    order_spec,
     page,
 )
-from packages.runner.tests.explore_graph_fixtures import Move, calling
+from packages.runner.tests.explore_graph_fixtures import Move, Scripted, calling, tool
 from packages.runner.tests.heal_fixtures import (
     BUDGETS,
     NO_POINT,
@@ -43,6 +49,7 @@ from packages.runner.tests.heal_fixtures import (
     SHOW,
     Healed,
     basis,
+    heal_recorded,
     healed,
     outcomes,
     turn_files,
@@ -168,6 +175,118 @@ def test_the_uncover_rationale_is_kept_escaped_and_scanned(
     kept = json.loads(written)["basis"]["model_reported"]["rationale"]
     assert kept == r"it closes \u202ethe dialog\x9b, [SECRET:TEST_PASSWORD]"
     assert basis(run).said == 'button "No thanks"'
+
+
+# A value the page chooses, with a bidi override and a C1 control in it (#350).
+MARKED = "No\u202e thanks\x9b"
+# The modal page's dismiss button, which each case below rewrites.
+DISMISS = (
+    "<button onclick=\"document.querySelector('#overlay').remove()\">No thanks</button>"
+)
+
+
+def marked(text: str, attributes: str = "", before: str = "") -> str:
+    """The modal page in UTF-8, its dismiss button showing `text` with
+    `attributes`, after `before`. The characters are raw in the page: the parser
+    reads a numeric reference in the C1 range as Windows-1252's, so `&#x9b;`
+    would be U+203A."""
+    dismiss = DISMISS.replace("<button ", f"<button {attributes}")
+    dismiss = dismiss.replace(">No thanks<", f">{text}<")
+    return '<meta charset="utf-8">' + MODAL.replace(DISMISS, before + dismiss)
+
+
+def dismissing(name: str) -> Move:
+    """A move that picks, to click first, the button the request's snapshot
+    names `name`, as the heal reads the snapshot: a name holding a C1 control is
+    written in a quoted key, which `ref`'s pattern doesn't read."""
+
+    def picked(messages: Sequence[BaseMessage]) -> dict[str, object]:
+        elements = snapshot_elements(messages[-1].text)
+        [found] = [ref for ref, seen in elements.items() if seen == ("button", name)]
+        return {"ref": found, "confidence": 0.9, "rationale": "it closes the dialog"}
+
+    return tool("uncover", picked)
+
+
+@pytest.mark.parametrize(
+    ("html", "name", "kind"),
+    [
+        pytest.param(marked(MARKED), MARKED, "name", id="name"),
+        # The label names the button too: Playwright's `get_by_label` reads an
+        # aria-label in place of a `<label>`, so one that kept the name plain
+        # would leave no label locator to offer.
+        pytest.param(
+            marked(
+                "No thanks", 'id="dismiss" ', f'<label for="dismiss">{MARKED}</label>'
+            ),
+            MARKED,
+            "label",
+            id="label",
+        ),
+        pytest.param(
+            marked("No thanks", f'placeholder="{MARKED}" '),
+            "No thanks",
+            "placeholder",
+            id="placeholder",
+        ),
+        pytest.param(
+            marked("No thanks", f'data-testid="{MARKED}" '),
+            "No thanks",
+            "testid",
+            id="testid",
+        ),
+    ],
+)
+def test_a_pages_control_characters_in_an_added_locator_are_kept_escaped(
+    tmp_path: Path, html: str, name: str, kind: str
+) -> None:
+    run = healed(tmp_path, dismissing(name), html=html)
+
+    assert ended(run)[:2] == ("drift_consistent", 7)
+    written = (run.record / "repairs/1.json").read_text()
+    assert {"\u202e", "\x9b"}.isdisjoint(written)
+    script = json.loads(written)["script"]
+    [repaired] = run.result.repairs
+    assert repaired.script is not None
+    assert script == repaired.script.model_dump(mode="json", exclude_none=True)
+    locators = script["targets"]["uncover_2"]["locators"]
+    assert [each[kind] for each in locators if kind in each] == [MARKED]
+    assert r"\u202e" in written
+    assert r"\u009b" in written
+
+
+def test_the_runs_other_files_still_hold_the_names_raw_characters(
+    tmp_path: Path,
+) -> None:
+    """What #350 leaves raw, pinned: the name case as `aqa run` records it,
+    through `strict_replay`, which also writes `run.json` and `replay.json`,
+    as `healed` doesn't. Screenshots aside, which hold no text."""
+    path = order_spec(tmp_path / "qa", SHIPPING)
+    (path.parent / "config.yaml").write_text(BUDGETS)
+    config = load_config(path.parent / "config.yaml")
+    router = ModelRouter.from_config(config, Scripted(dismissing(MARKED)))
+
+    run, _ = asyncio.run(
+        heal_recorded(
+            DETAILS, marked(MARKED), load_spec(path, config), router, lambda *_: None
+        )
+    )
+
+    assert run.outcome == "drift_consistent"
+    assert run.record is not None
+    texts = {
+        each.relative_to(run.record).as_posix(): each.read_text()
+        for each in run.record.rglob("*")
+        if each.is_file() and each.suffix != ".png"
+    }
+    assert sorted(
+        name for name, text in texts.items() if {"\u202e", "\x9b"} & set(text)
+    ) == [
+        "evidence/0/a11y_snapshot.yaml",
+        "heals/1/1.json",
+        "heals/1/a11y_snapshot.yaml",
+        "replay.json",
+    ]
 
 
 def test_the_heal_names_the_target_it_adds_and_the_click_it_inserts(
