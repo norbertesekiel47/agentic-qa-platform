@@ -283,7 +283,9 @@ class Handing:
         ran: Sequence[Step],
     ) -> Repaired:
         """The repair of `at`, whose repair offered `offered`, recorded in
-        `repairs/<at.key>.json`: taken, as the loader reads its JSON, once
+        `repairs/<at.key>.json`, which keeps every non-printable character as
+        JSON's escape, so a locator a page wrote one into reads back exact
+        (ADR-0024's #350 amendment): taken, as the loader reads its JSON, once
         nothing refuses it, or given up, with neither problems nor a script,
         when the loader reads it as `in_use`, the script the repair was
         handed a copy of. The first of these to find problems refuses it, and
@@ -316,7 +318,12 @@ class Handing:
             patched = parse_compiled(text, self.config, source=Path(name))
             if patched.model_dump(mode="json") == in_use.model_dump(mode="json"):
                 gave_up = Repaired(at, misses, (), None, offered.basis)
-                record.write(name, _repair_record(gave_up), check=clean)
+                record.write(
+                    name,
+                    _repair_record(gave_up),
+                    check=clean,
+                    escape_unprintable=True,
+                )
                 return gave_up
             problems = await asyncio.to_thread(
                 heal_patch_problems, self.committed, patched
@@ -326,7 +333,9 @@ class Handing:
             if not problems:
                 admissible(patched, self.spec, self.config)
                 taken = Repaired(at, misses, (), patched, offered.basis)
-                record.write(name, _repair_record(taken), check=clean)
+                record.write(
+                    name, _repair_record(taken), check=clean, escape_unprintable=True
+                )
                 return taken
         except PydanticSerializationError:
             problems = [
@@ -353,7 +362,10 @@ class Handing:
         scanned = tuple(redactor.redact(problem) for problem in problems)
         refused = Repaired(at, misses, scanned, None, basis)
         self.record.write(
-            name, _repair_record(refused), check=require_clean(redactor, name)
+            name,
+            _repair_record(refused),
+            check=require_clean(redactor, name),
+            escape_unprintable=True,
         )
         return refused
 

@@ -479,6 +479,68 @@ def test_text_with_no_utf_8_form_is_refused_and_leaves_no_file(tmp_path: Path) -
     assert list(record.path.iterdir()) == []
 
 
+def test_a_document_written_escaped_keeps_no_non_printable_character_raw(
+    tmp_path: Path,
+) -> None:
+    # A locator's value a page chose (#350): the file shows each control as
+    # JSON's escape and reads back to the page's value. Printable text and the
+    # indentation's line feeds stay as they are, and unasked, nothing changes.
+    record = RunRecord.create(tmp_path)
+    document = {"label": "café", "testid": "No\u202e thanks\x9b \U000e0001"}
+
+    written = record.write("repairs/1.json", document, escape_unprintable=True)
+    plain = record.write("plain.json", document)
+
+    text = written.read_text(encoding="utf-8")
+    assert text == (
+        "{\n"
+        '  "label": "café",\n'
+        '  "testid": "No\\u202e thanks\\u009b \\udb40\\udc01"\n'
+        "}\n"
+    )
+    assert {"\u202e", "\x9b"}.isdisjoint(text)
+    assert json.loads(text) == document
+    assert plain.read_text(encoding="utf-8") == (
+        json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    )
+
+
+def test_a_bound_value_a_page_splits_is_still_refused_when_written_escaped(
+    tmp_path: Path,
+) -> None:
+    # U+202E is a gap the scan reads past, raw or as JSON's escape.
+    record = scanning(tmp_path, ("FAKE_TOKEN", "fake-token-value"))
+
+    with pytest.raises(RefusedWriteError, match=r"repairs/1\.json") as refused:
+        record.write(
+            "repairs/1.json",
+            {"testid": "fake-token\u202e-value"},
+            check=require_clean(record.redactor, "repairs/1.json"),
+            escape_unprintable=True,
+        )
+
+    assert "fake-token" not in str(refused.value)
+    assert list(record.path.iterdir()) == []
+
+
+def test_a_lone_surrogate_is_still_refused_when_written_escaped(
+    tmp_path: Path,
+) -> None:
+    # Left raw by the escape, so the record still refuses text with no UTF-8
+    # form rather than writing its escape.
+    record = RunRecord.create(tmp_path)
+
+    with pytest.raises(RefusedWriteError, match=r"repairs/1\.json"):
+        record.write(
+            "repairs/1.json",
+            {"testid": "\ud800"},
+            check=require_clean(record.redactor, "repairs/1.json"),
+            escape_unprintable=True,
+        )
+
+    assert list(record.path.iterdir()) == []
+
+
 def test_a_part_keeps_its_records_run_id_and_fields(tmp_path: Path) -> None:
     record = scanning(tmp_path, ("FAKE_TOKEN", "fake-token-value"))
 

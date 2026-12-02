@@ -21,7 +21,7 @@ from aqa_runner.repairs import AssertionAt
 from aqa_runner.run_record import RefusedWriteError, require_clean
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from packages.runner.tests.drift_fixtures import DETAILS, SUMMARY, TOGGLE
+from packages.runner.tests.drift_fixtures import DETAILS, SUMMARY, TOGGLE, page
 from packages.runner.tests.executor_fixtures import compiled
 from packages.runner.tests.explore_graph_fixtures import (
     NO_RESPONSE,
@@ -504,6 +504,34 @@ def test_the_rationale_is_kept_with_its_controls_escaped(tmp_path: Path) -> None
     assert reported is not None
     assert reported.rationale == r"it moved \u202eleft\x9b"
     assert basis(run).said == 'button "Show details"'
+
+
+# The moved page in UTF-8, its toggle's test ID holding a bidi override and a
+# C1 control, raw (#350).
+MARKED_TESTID = "Show\u202e details\x9b"
+MOVED_MARKED = '<meta charset="utf-8">' + page("moved").replace(
+    "<button onclick", f'<button data-testid="{MARKED_TESTID}" onclick'
+)
+
+
+def test_a_rebinds_locators_are_kept_with_the_pages_controls_escaped(
+    tmp_path: Path,
+) -> None:
+    run = healed(tmp_path, SHOW, html=MOVED_MARKED)
+
+    assert (run.document["outcome"], run.document["exit_code"]) == (
+        "drift_consistent",
+        7,
+    )
+    written = (run.record / "repairs/1.json").read_text()
+    assert {"\u202e", "\x9b"}.isdisjoint(written)
+    assert r"\u202e" in written
+    assert r"\u009b" in written
+    script = json.loads(written)["script"]
+    [repaired] = run.result.repairs
+    assert repaired.script is not None
+    assert script == repaired.script.model_dump(mode="json", exclude_none=True)
+    assert {"testid": MARKED_TESTID} in script["targets"]["toggle"]["locators"]
 
 
 @pytest.mark.parametrize(
