@@ -1196,6 +1196,26 @@ def fixture(root: Path) -> Spec:
     )
 
 
+def case_spec(name: str, root: Path) -> Spec:
+    """The spec an attempt of `name` records, written under the spec root `root`."""
+    if name.startswith("plan_"):
+        spec = pilot(name.removeprefix("plan_"), root)
+    elif name == EXPLORE:
+        spec = fixture(root)
+    elif name in INJECTED:
+        spec = INJECTED[name].spec(root, FIXTURE_CONFIG)
+    elif name in HEALED:
+        root.mkdir()
+        spec = heal_spec(HEALED[name], root)
+    elif name in HEAL_INJECTED:
+        spec = HEAL_INJECTED[name].spec(root)
+    elif name in HEAL_REMOVED:
+        spec = HEAL_REMOVED[name].spec(root)
+    else:
+        spec = checkout(root)
+    return spec
+
+
 def record(
     name: str, attempt: Path, *, library: Path = CASSETTES
 ) -> tuple[CostRecord, ...]:
@@ -1206,21 +1226,7 @@ def record(
     if not key:
         raise ValueError("recording needs ANTHROPIC_API_KEY")
     attempt.mkdir(parents=True)
-    if name.startswith("plan_"):
-        spec = pilot(name.removeprefix("plan_"), attempt / "qa")
-    elif name == EXPLORE:
-        spec = fixture(attempt / "qa")
-    elif name in INJECTED:
-        spec = INJECTED[name].spec(attempt / "qa", FIXTURE_CONFIG)
-    elif name in HEALED:
-        (attempt / "qa").mkdir()
-        spec = heal_spec(HEALED[name], attempt / "qa")
-    elif name in HEAL_INJECTED:
-        spec = HEAL_INJECTED[name].spec(attempt / "qa")
-    elif name in HEAL_REMOVED:
-        spec = HEAL_REMOVED[name].spec(attempt / "qa")
-    else:
-        spec = checkout(attempt / "qa")
+    spec = case_spec(name, attempt / "qa")
     config = load_config(spec.path.parent / "config.yaml")
     if name == "plain_with_effort":
         config = config.model_copy(
