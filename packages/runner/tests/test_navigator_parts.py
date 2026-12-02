@@ -908,19 +908,29 @@ def test_a_parts_text_is_cut_only_after_what_shows_nothing_is_taken_out() -> Non
         f'<span class="selector">{"&#65039;" * 45}(1)</span>'
         f'<span class="private">{"&#xE001;" * 45}(1)</span>'
         f'<span class="spaces" style="white-space: pre">{" " * 45}(1)</span>'
+        # Raw: HTML reads `&#155;` as Windows-1252 does, as U+203A.
+        f'<span class="c1-control">{"\x9b" * 45}(1)</span>'
         "</button>"
     )
 
-    async def scenario(session: BrowserSession) -> str:
-        return await described_parts(session, page)
+    async def scenario(session: BrowserSession) -> tuple[str, str]:
+        parts = await described_parts(session, page)
+        held = await session.page.eval_on_selector(
+            ".c1-control", "span => span.textContent"
+        )
+        return parts, held
 
-    assert in_session(scenario) == (
+    parts, held = in_session(scenario)
+
+    assert held == "\x9b" * 45 + "(1)"
+    assert parts == (
         "e1's parts, for your next call only:\n"
         '- p1.1 span.zwj "(1)"\n'
         '- p1.2 span.word-joiner "(1)"\n'
         '- p1.3 span.selector "(1)"\n'
         '- p1.4 span.private "(1)"\n'
-        '- p1.5 span.spaces "(1)"'
+        '- p1.5 span.spaces "(1)"\n'
+        '- p1.6 span.c1-control "(1)"'
     )
 
 
