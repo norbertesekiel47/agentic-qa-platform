@@ -32,6 +32,7 @@ from packages.cli.tests.heal_apply_fixtures import (
     files,
     recorded,
 )
+from packages.runner.tests.drift_fixtures import DETAILS
 
 A_SAFE_STEP = {"seq": 9, "action": "click", "target": "toggle", "side_effect": False}
 UNHELD = "ah_0123456789ab"
@@ -786,6 +787,67 @@ def test_a_script_not_in_published_form_keeps_every_other_path_and_the_order(
     assert result.stdout == (
         f"applied {proposal} order: {target}\n  /targets/toggle/locators\n{note}"
     )
+
+
+# A bidi override and a C1 control, and `DETAILS` with its toggle's meaning
+# holding both (#351).
+CONTROLS = frozenset({"\u202e", "\x9b"})
+MARKED = DETAILS.model_copy(
+    update={
+        "targets": {
+            **DETAILS.targets,
+            "toggle": DETAILS.targets["toggle"].model_copy(
+                update={"semantic": "the button that shows\u202e the details\x9b"}
+            ),
+        }
+    }
+)
+
+
+def test_a_file_published_before_351_is_written_with_its_controls_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "qa"
+    target = committed(root, MARKED)
+    before = json.loads(target.read_text())
+    # As explore published it before #351: the controls raw.
+    target.write_bytes(
+        (json.dumps(before, indent=2, ensure_ascii=False) + "\n").encode()
+    )
+    proposal = recorded(root, REBIND)
+
+    result = apply(root, monkeypatch, proposal)
+
+    assert result.exit_code == 0, result.output
+    after = target.read_text()
+    assert CONTROLS.isdisjoint(after)
+    assert r"\u202e" in after
+    assert r"\u009b" in after
+    before["targets"]["toggle"]["locators"] = MOVED
+    assert json.loads(after) == before
+    assert result.stdout.endswith(REFORMATTED)
+
+
+def test_a_file_published_with_its_controls_escaped_keeps_the_published_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "qa"
+    target = committed(root, MARKED)
+    healed = json.loads(target.read_text())
+    healed["targets"]["toggle"]["locators"] = MOVED
+    proposal = recorded(root, REBIND)
+
+    result = apply(root, monkeypatch, proposal)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        f"applied {proposal} order: {target}\n  /targets/toggle/locators\n"
+    )
+    after = target.read_text()
+    assert after == publication.published_text(
+        CompiledScript.model_validate_json(json.dumps(healed))
+    )
+    assert CONTROLS.isdisjoint(after)
 
 
 def test_apply_needs_no_providers_key_and_starts_no_browser(
