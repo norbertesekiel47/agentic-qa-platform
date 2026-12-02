@@ -1225,16 +1225,8 @@ def fixture(root: Path) -> Spec:
     )
 
 
-def record(
-    name: str, attempt: Path, *, library: Path = CASSETTES
-) -> tuple[CostRecord, ...]:
-    """Keep an attempt's evidence before replacing its accepted cassette."""
-    if name not in CASES:
-        raise ValueError("unknown recording case")
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise ValueError("recording needs ANTHROPIC_API_KEY")
-    attempt.mkdir(parents=True)
+def case_spec(name: str, attempt: Path) -> Spec:
+    """Case `name`'s spec, written under the attempt's spec root, `qa`."""
     if name.startswith("plan_"):
         spec = pilot(name.removeprefix("plan_"), attempt / "qa")
     elif name == EXPLORE:
@@ -1252,6 +1244,20 @@ def record(
         spec = VERIFIED[name].spec(attempt / "qa")
     else:
         spec = checkout(attempt / "qa")
+    return spec
+
+
+def record(
+    name: str, attempt: Path, *, library: Path = CASSETTES
+) -> tuple[CostRecord, ...]:
+    """Keep an attempt's evidence before replacing its accepted cassette."""
+    if name not in CASES:
+        raise ValueError("unknown recording case")
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        raise ValueError("recording needs ANTHROPIC_API_KEY")
+    attempt.mkdir(parents=True)
+    spec = case_spec(name, attempt)
     config = load_config(spec.path.parent / "config.yaml")
     if name == "plain_with_effort":
         config = config.model_copy(
