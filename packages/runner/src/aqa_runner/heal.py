@@ -92,7 +92,7 @@ from aqa_runner.model_turns import (
     unspelled,
 )
 from aqa_runner.reasons import UnansweredError
-from aqa_runner.redaction import REASON_CHARS, Redacted, Redactor
+from aqa_runner.redaction import Redacted, Redactor, one_line
 from aqa_runner.repairs import (
     Basis,
     Drift,
@@ -309,12 +309,6 @@ class _Heal:
     @property
     def folder(self) -> str:
         return f"heals/{self.drift.at.key}"
-
-    def line(self, text: str) -> Redacted:
-        """`text`, which the page or the model chose, scanned, on one line and
-        cut, as a record keeps it."""
-        scanned = self.redactor.redact(text)
-        return self.redactor.redact(" ".join(scanned.split()), limit=REASON_CHARS)
 
     def gave_up(self, stop: _Stop) -> Offer:
         # A stop of the whole run is the model's or the record's: no config edit.
@@ -569,7 +563,9 @@ async def _picked(
         return _Stop(_unlooked(context, error))
     except (RefError, DocumentChangedError, Error) as error:
         return f"rebind did not run: {reasons.reason(error, context.redactor)}"
-    reported = ModelReported(call.confidence, context.line(call.rationale))
+    reported = ModelReported(
+        call.confidence, one_line(call.rationale, context.redactor)
+    )
     return await _bound(context, seen, reported)
 
 
@@ -770,9 +766,9 @@ def _offered(
 
 def _said(context: _Heal, seen: Seen) -> Redacted:
     """What a pick was, as its basis says it: the role and name its snapshot
-    line gave it, scanned, on one line and cut."""
+    line gave it, as `one_line` keeps them."""
     named = f' "{seen.name}"' if seen.name else ""
-    return context.line(f"{seen.role or 'element'}{named}")
+    return one_line(f"{seen.role or 'element'}{named}", context.redactor)
 
 
 async def _uncovering(
@@ -814,7 +810,9 @@ async def _uncovering(
         return _Stop(_unlooked(context, error))
     except (RefError, LocatorError, DocumentChangedError, Error) as error:
         return f"{_NOT_RUN}{reasons.reason(error, context.redactor)}"
-    reported = ModelReported(call.confidence, context.line(call.rationale))
+    reported = ModelReported(
+        call.confidence, one_line(call.rationale, context.redactor)
+    )
     added = Target(semantic=meaning, locators=locators)
     return _inserting(context, seen, reported, at, added)
 
