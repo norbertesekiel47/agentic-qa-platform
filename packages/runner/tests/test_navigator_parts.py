@@ -913,17 +913,15 @@ def test_a_parts_text_is_cut_only_after_what_shows_nothing_is_taken_out() -> Non
         "</button>"
     )
 
-    async def scenario(session: BrowserSession) -> tuple[str, str]:
-        parts = await described_parts(session, page)
+    async def scenario(session: BrowserSession) -> str:
+        described = await described_parts(session, page)
         held = await session.page.eval_on_selector(
             ".c1-control", "span => span.textContent"
         )
-        return parts, held
+        assert held == "\x9b" * 45 + "(1)"
+        return described
 
-    parts, held = in_session(scenario)
-
-    assert held == "\x9b" * 45 + "(1)"
-    assert parts == (
+    assert in_session(scenario) == (
         "e1's parts, for your next call only:\n"
         '- p1.1 span.zwj "(1)"\n'
         '- p1.2 span.word-joiner "(1)"\n'
