@@ -959,6 +959,7 @@ Options: add the C1 controls to `GAP`, keeping the set's one meaning, so admissi
 - **Admission** counts C1 controls as gaps. A value with under 4 bytes once they and the other gaps are removed is refused (exit 12, API.md §7): "AQA_SECRET_<NAME> must have at least 4 bytes without Unicode's default-ignorable, private-use and C1 control characters in UTF-8 and, when encodable, Latin-1, since a page can leave them out".
 - **Consumers follow.** `Redactor.overlaps` leaves C1 controls out when it compares a field's text with a bound value, and a described part's text drops them, as it drops the other gaps, before it is normalized and cut.
 - **`one_line`** is unchanged: its first scan now finds a value a C1 control splits, before the fold and the escape, and U+0085 still folds to a space where no bound value spans it.
+- **Approved.** The maintainer accepted the one-meaning decision, with admission's new wording and a part's U+0085 dropped, and approved the pin test's rewrite (2026-12-02).
 - This supersedes the #53 ZW amendment's "20 ranges" (its gap set and its widened matcher), its sentence on the test that pins the set to Chromium's, and its admission wording.
 
 ### Consequences and limits
