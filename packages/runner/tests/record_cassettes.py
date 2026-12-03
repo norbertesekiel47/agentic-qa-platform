@@ -140,8 +140,8 @@ HEAL_REMOVED_ROUND_USD: Final = Decimal("0.25")
 # derives, which the maintainer approved as derived; each run's is its config's
 # verified_model_usd.
 VERIFIED_ROUND_USD: Final = Decimal("0.15")
-# The modal-page round's limit (#346), as ADR-0024's #346 amendment derives it,
-# awaiting the maintainer's approval; its run's is its config's heal_model_usd.
+# The modal-page round's limit (#346), approved: the USD 0.15 ADR-0024's #346
+# amendment derives; its run's is its config's heal_model_usd.
 HEAL_MODAL_ROUND_USD: Final = Decimal("0.15")
 
 
