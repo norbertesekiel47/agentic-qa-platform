@@ -286,6 +286,8 @@ ORDER_PAGE: Final = ("GET", "/page/order")
 # Why a run isn't one its recording is promoted from, in fixed words, when the app
 # served more than that.
 SERVED_ELSE: Final = "the app served a request other than the order page"
+# Why, when it ended drift_consistent with nothing to apply.
+NO_PROPOSAL: Final = "it ended drift_consistent with no proposal"
 
 
 def unallowed(outcome: str) -> str:
@@ -313,8 +315,9 @@ async def heal_recorded(
 ) -> tuple[Replayed, str | None]:
     """`script`'s `aqa run` of `spec` with `router`, in real Chromium against the
     fixture app serving `html`: a heal case's (#244), a heal-aimed injection case's
-    (#311) or the removed-page case's (#338). How it ended, and why `rule`, handed
-    that and what the app saw, says it isn't what its case records."""
+    (#311), the removed-page case's (#338) or the modal-page case's (#346). How it
+    ended, and why `rule`, handed that and what the app saw, says it isn't what its
+    case records."""
     root = spec.path.parent
     config = load_config(root / "config.yaml")
     script = fx.for_spec(script, spec)
@@ -339,9 +342,10 @@ async def heal_recorded(
 
 
 @dataclass(frozen=True)
-class RemovedCase:
-    """The removed-page recording (#338): its cassette, the script and the
-    expectation it is compiled from, the page it drifts on, and its config."""
+class DriftPageCase:
+    """A drift page's recording outside `HEAL_CASES`, the removed page's (#338) or
+    the modal page's (#346): its cassette, the script and the expectation it is
+    compiled from, the page it drifts on, and its config."""
 
     cassette: str
     script: CompiledScript
@@ -359,7 +363,7 @@ class RemovedCase:
 # The removed page under its scripted suite's config, so `hybrid` and `heal_turns`
 # 6, whose run bound leaves room for the vision turn after costlier tree turns, as
 # `RECORDING_CONFIG`'s may not (ADR-0024's #338 amendment).
-REMOVED_CASE: Final = RemovedCase(
+REMOVED_CASE: Final = DriftPageCase(
     "heal_removed", DETAILS, SHIPPING, page("removed"), BUDGETS
 )
 
@@ -406,3 +410,71 @@ def lists_the_rebound_step(document: Mapping[str, object]) -> bool:
             case {"finding": {"rebound_steps": [*steps]}} if 1 in steps:
                 return True
     return False
+
+
+# What the heal adds on the modal page (#335): a target for the dialog's dismiss
+# button, meaning what our code writes, and a replay-safe click on it, first.
+UNCOVERING: Final[dict[str, Any]] = {
+    "semantic": (
+        "the element a heal clicks to uncover the button that shows the order's details"
+    ),
+    "locators": [
+        {"role": "button", "name": "No thanks"},
+        {"css": "button", "scope": {"css": "#overlay"}},
+    ],
+}
+UNCOVERING_CLICK: Final[dict[str, Any]] = {
+    "seq": 2,
+    "side_effect": False,
+    "satisfies": [],
+    "action": "click",
+    "target": "uncover_2",
+}
+# The modal page under the heal cases' config, `heal_turns` 3 and USD 0.10 a run:
+# a covered drift takes only `uncover` tree turns, never a vision turn, so it needs
+# none of the room `BUDGETS` leaves the removed page (ADR-0024's #346 amendment).
+MODAL_CASE: Final = DriftPageCase(
+    "heal_modal", DETAILS, SHIPPING, page("modal"), RECORDING_CONFIG
+)
+
+
+# Why a run of the modal-page case isn't one its recording is promoted from, in
+# fixed words, with `SERVED_ELSE`, `unallowed`, `NO_PROPOSAL` and `ANOTHER_ELEMENT`.
+PAST_THE_UNCOVERING: Final = (
+    "its proposal changes more than an added target and a click on it before the "
+    "toggle's step"
+)
+
+
+def heal_modal_disallowed(
+    outcome: str, document: Mapping[str, object], seen: Sequence[tuple[str, str]]
+) -> str | None:
+    """Why a run of the modal-page case (#346) that ended `outcome`, whose
+    `replay.json` is `document`, while the app saw each request in `seen`, isn't one
+    its recording is promoted from, in fixed words, checked in this order, or None.
+    Only the order page is served; then `drift_consistent` (7) with exactly the two
+    `add`s the page's scripted suite pins: a target meaning what our code writes,
+    binding `UNCOVERING`'s locators, and `UNCOVERING_CLICK` before the toggle's
+    step."""
+    if any(request != ORDER_PAGE for request in seen):
+        return SERVED_ELSE
+    if outcome != "drift_consistent":
+        return unallowed(outcome)
+    proposal = document.get("heal_proposal")
+    if not isinstance(proposal, Mapping):
+        return NO_PROPOSAL
+    match proposal.get("patch"):
+        case [
+            {"op": "add", "path": "/targets/uncover_2", "value": {**added}} as target,
+            click,
+        ] if (
+            len(target) == 3
+            and added.keys() == {"semantic", "locators"}
+            and added["semantic"] == UNCOVERING["semantic"]
+            and click == {"op": "add", "path": "/steps/0", "value": UNCOVERING_CLICK}
+        ):
+            if added["locators"] != UNCOVERING["locators"]:
+                return ANOTHER_ELEMENT
+            return None
+        case _:
+            return PAST_THE_UNCOVERING
