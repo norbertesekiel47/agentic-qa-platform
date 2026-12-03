@@ -241,6 +241,7 @@ def test_text_overlaps_a_bound_value_from_a_run_of_its_characters() -> None:
     redactor = Redactor([secret("fakeZq7x"), secret("fake-\u00e4\u00e4", "SHORT")])
     assert redactor.overlaps("an EZQ7 here", 4)
     assert redactor.overlaps("e\u200bZq7", 4)
+    assert redactor.overlaps("e\u009bZq7", 4)
     assert not redactor.overlaps("an eZq here", 4)
     short = Redactor([secret("\u00e4\u00e4\u200b")])
     assert not short.overlaps("\u00e4", 4)
