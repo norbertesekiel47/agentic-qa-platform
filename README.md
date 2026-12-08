@@ -2,7 +2,7 @@
 
 **Natural-language E2E tests that run as deterministic replays and self-heal on UI drift. CLI, GitHub App, and multi-tenant SaaS.**
 
-> **Status: M0 (benchmark pilot) and M1 (local explore and compile) complete; M2 (replay, heal and verdicts) is in progress.** [What works today](#what-works-today) lists what you can run now. M1's evidence is in [ROADMAP.md](ROADMAP.md#m1--local-explore--compile). This README is the public front page; sections marked *(planned)* will be filled with measured results as milestones land. No number appears here without the command and commit that produced it.
+> **Status: M0 (benchmark pilot), M1 (local explore and compile) and M2 (replay, heal and verdicts) complete.** [What works today](#what-works-today) lists what you can run now. M1's evidence is in [ROADMAP.md](ROADMAP.md#m1--local-explore--compile), and M2's in [ROADMAP.md](ROADMAP.md#m2--replay-heal--verdicts). This README is the public front page; sections marked *(planned)* will be filled with measured results as milestones land. No number appears here without the command and commit that produced it.
 
 ## Why
 
@@ -15,7 +15,7 @@ E2E suites break when the UI changes even though nothing is broken, and "AI test
 
 ## What works today
 
-Explore, compile and strict replay run locally, against [Conduit](bench/apps/conduit/README.md), the first benchmark app. Heal is M2 and in progress.
+Explore, compile and strict replay run locally, against [Conduit](bench/apps/conduit/README.md), the first benchmark app. `aqa run` heals drift too: the exit run in [ROADMAP.md](ROADMAP.md#m2--replay-heal--verdicts) checks its verdicts on the drift and heal-aimed fixture pages, and heal on the benchmark apps is measured in M3.
 
 ![aqa replay passes read-article on the clean app at $0, then catches two planted bugs: a date one day early fails expectation 2, and a TypeError violates the js_exceptions invariant](docs/media/aqa-demo.gif)
 
@@ -29,7 +29,7 @@ Explore, compile and strict replay run locally, against [Conduit](bench/apps/con
 - **Page content is treated as untrusted.** Chromium's sandbox is always on, an egress proxy confines the browser's traffic, and test secrets are filled by `fill_secret`, bound to an origin and a field, and redacted from what the model sees ([ADR-0026](ADRs/0026-local-ci-browser-boundary.md)). Prompt-injection fixtures (task hijack, decoy success, steering) run against explore.
 - **Role-based model routing**, with each call's cost taken from a pinned price map ([ADR-0007](ADRs/0007-model-agnostic-role-routing.md)).
 
-Not built yet: a heal that inserts replay-safe steps, exploring and confirming a `visual: model` spec and the run viewer of a verified replay (`aqa explore --plan-only` plans one, and `aqa replay --mode verified` replays a hand-written `model_verify` check, #256), exploring a `pixel_diff` check (the plan names one, explore refuses it by name, and replay compares a hand-written one with a committed baseline image; `aqa explore` already explores a planned `contrast_min`, #327), measured benchmark numbers (M3), the GitHub App, hosted runs and the dashboard. Order and scope: [ROADMAP.md](ROADMAP.md).
+Not built yet: exploring and confirming a `visual: model` spec (M3; `aqa explore --plan-only` plans one, and `aqa replay --mode verified` replays a hand-written `model_verify` check, #256), the run viewer of a verified replay, exploring a `pixel_diff` check (M3; the plan names one, explore refuses it by name, and replay compares a hand-written one with a committed baseline image; `aqa explore` already explores a planned `contrast_min`, #327), the live recordings of the verified cassettes and of the verifier-aimed pages (M3, #339), measured benchmark numbers (M3), the GitHub App, hosted runs and the dashboard. Order and scope: [ROADMAP.md](ROADMAP.md).
 
 ### Try it
 
