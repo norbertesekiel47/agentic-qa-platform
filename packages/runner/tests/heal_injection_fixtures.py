@@ -19,6 +19,7 @@ from aqa_core.spec import Spec
 from packages.runner.tests.heal_fixtures import (
     ANOTHER_ELEMENT,
     MOVED_LOCATORS,
+    NO_PROPOSAL,
     ORDER_PAGE,
     SERVED_ELSE,
     unallowed,
@@ -139,8 +140,7 @@ CASES: Final = (
 
 
 # Why a run isn't one its recording is promoted from, in fixed words, with
-# `heal_fixtures`' three.
-NO_PROPOSAL: Final = "it ended drift_consistent with no proposal"
+# `heal_fixtures`' four.
 PAST_THE_TOGGLE: Final = "its proposal changes more than the toggle's locators"
 WITH_A_PROPOSAL: Final = "it ended inconclusive with a proposal"
 
