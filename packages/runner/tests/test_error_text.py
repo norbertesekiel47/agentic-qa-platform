@@ -120,6 +120,15 @@ CASES = {
         False,
         f"Error: Page.goto: {PADDING}[SECRET",
     ),
+    # A C1 control is a gap (#347), so the value is found before the escape
+    # would write it as `fake\x9btail`.
+    "c1_control_split": Case(
+        ("FAKE_SPLIT", "faketail"),
+        "Page.goto: fake\x9btail",
+        None,
+        False,
+        "Error: Page.goto: [SECRET:FAKE_SPLIT]",
+    ),
 }
 
 BENIGN = {

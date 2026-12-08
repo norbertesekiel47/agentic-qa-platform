@@ -1845,6 +1845,152 @@ With the limit approved, the maintainer's round can run: record the two cases in
 | `verified_pass` | | | | |
 | `verified_violated` | | | | |
 
+## Amendment (2026-12-02): the modal drift page's recorder case and promotion rule (#346)
+
+The #335 amendment left the modal page's recorder work to #346 (*Left for #346, a follow-up to #335*). This is that work with no provider call, as the maintainer decided for recordings (#311, #327, #338): the recorder's case, the rule that promotes its recording, the round's limit and its receipts' format. TESTING §4 holds the command. Tests, fixtures, the recorder and docs only: no runner, CLI or core source changes, and the #335 and #338 amendments stand as written.
+
+### The case
+
+`record_cassettes.CASES` gets one case, `heal_modal`, one `aqa run` through the heal cases' path (`heal_fixtures.heal_recorded`, `strict_replay` under `drift_fixtures.serving`) of #240's modal drift page: a fixed `#overlay` over the toggle and the footer's `Contact us`, holding a `role="dialog"` whose `No thanks` button removes it. Both of the toggle's locators miss `not actionable`, so every turn is an `uncover` turn (`repairs.covered`, the #335 amendment): a `healer` tree turn under `UNCOVER_INSTRUCTIONS` offering the one `uncover` tool, with no vision turn after it under any perception. Its row has `role="healer"`, `mode="heal"`, `whole_run=True`, the round's limit `HEAL_MODAL_ROUND_USD`, and its config's `heal_model_usd` as its run's bound, USD 0.10.
+
+| Case | Page | Script | Expectation | Config | Perception | Recorded as |
+|---|---|---|---|---|---|---|
+| `heal_modal` | `modal` | `DETAILS` | `SHIPPING` | the heal cases' `RECORDING_CONFIG` (`heal_turns` 3, `heal_model_usd` 0.10) | `hybrid`, the default, though no vision turn is taken | `healer` |
+
+The case (`heal_fixtures.MODAL_CASE`) and its rule (`heal_modal_disallowed`) live in `heal_fixtures.py`, beside the removed-page case. Both are the same frozen dataclass, so `RemovedCase` is renamed `DriftPageCase`, with a docstring that names both pages; `REMOVED_CASE`'s values don't change, and the #338 amendment's `RemovedCase` is the class's name when it landed. The case isn't in `HEAL_CASES`, so the heal cases, the heal-aimed cases and the removed-page case keep their configs, rules, counts and limits. The patch the page's scripted suite pins, `UNCOVERING` and `UNCOVERING_CLICK`, moves from `packages/cli/tests/test_run.py` into `heal_fixtures.py`, and `NO_PROPOSAL` from `heal_injection_fixtures.py`, so the rule and the tests it mirrors share one owner, as #338 moved `ORDER_PAGE` and `SERVED_ELSE`. Both files import them back; the reverse imports would form cycles. The recorder finds the case by cassette name in `record_cassettes.HEAL_MODAL`, and builds its spec from `spec(attempt / "qa")`. The chain of `record()` that builds a case's spec moves, unchanged, into `case_spec`, since a branch more would take `record()` past ruff's complexity limit.
+
+With a scripted model, the code ends a heal on this page in these ways (`test_heal_uncover.py`, `test_run.py`): an `uncover` pick of `No thanks` ends `drift_consistent` (7) with a proposal of two `add`s, the target `uncover_2` meaning `the element a heal clicks to uncover the button that shows the order's details`, bound by `No thanks`'s locators, and a replay-safe click on it at `/steps/0`, seq 2; a reply that calls no tool ends `inconclusive` (3); a pick the heal refuses, such as the covered toggle itself, takes another turn, whose `<results>` say why.
+
+### Options weighed
+
+- *The config.* (a) The heal cases' `RECORDING_CONFIG` (`heal_turns` 3, `heal_model_usd` 0.10). (b) The page's scripted-suite config, `BUDGETS` (`heal_turns` 6, `heal_model_usd` 0.30), which #311 and #338 chose for their pages and the maintainer accepted twice. Both chose (b) for one reason: room under the run's bound for a vision turn's request, which carries the screenshot as base64. A covered drift never takes a vision turn, so that reason doesn't hold here, and no vision turn favours (a). (a) is the config of the other recordings whose turns are tree turns only, the heal cases', and `test_heal_cassette.py` replays their cassettes under it. Under (b), `heal_turns` 6 requests that each reserve about USD 0.048 (below) stay under USD 0.30, so the run's bound could never bind; under (a) it binds after two dear turns, as a stand-in test shows with the case's own config. (a) also halves W, and so the round's limit: under (b), W would be 6 × 0.01 = USD 0.06, and the limit 2 × 0.06 + 0.048256 = USD 0.168256, rounded up to USD 0.20. It costs a model that misses first 3 turns in place of 6. (a), which departs from the config the maintainer accepted twice; the maintainer approved it with the limit (2026-12-02, below).
+- *The endings.* (a) `drift_consistent` only. (b) Also `inconclusive` with no proposal, as #311's rule promotes. The page has one right heal, the uncovering click our code writes, and the cassette is for replaying it; an `inconclusive` cassette would record a model that missed it. Intake's scope binds one ending: (a).
+- *The patch.* (a) Exactly the pinned patch, meaning included. (b) Only the added target's locators, as the heal cases' rule checks a rebind's. Our code writes the target's name, meaning, seq and flag (the #335 amendment), so for a pick of `No thanks` they can't differ from the pinned patch; if they do, the code changed and the recording should stop, not be promoted. (a), with a different meaning, name, seq or step position counted as "changes more" (word 4), not "another element" (word 5).
+
+### The promotion rule and the count rule
+
+`heal_fixtures.heal_modal_disallowed` is a pure function of the run's outcome, its `replay.json` document and each `(method, path)` the app saw. It returns None or one of these fixed words, checked in this order, which the receipt keeps as `disallowed`:
+
+1. `the app served a request other than the order page`: any request the app saw but `GET /page/order`, which may repeat (`SERVED_ELSE`).
+2. `it ended <outcome>, which this case doesn't allow`: any outcome but `drift_consistent`. That is `inconclusive`, `expectation_violated`, `passed`, or an error outcome (`no_response`, `record_error`, `egress_blocked`, `unreachable`, `non_resumable`, `no_sandbox`, `reset_unsafe`). The words are `heal_disallowed`'s (`unallowed`).
+3. `it ended drift_consistent with no proposal`: `drift_consistent` whose `heal_proposal` isn't an object (`NO_PROPOSAL`, #311's).
+4. `its proposal changes more than an added target and a click on it before the toggle's step`: a patch other than exactly two changes, first `{"op": "add", "path": "/targets/uncover_2", "value": V}`, where `V` has exactly the keys `semantic` and `locators` and `V["semantic"]` is `UNCOVERING`'s, then `{"op": "add", "path": "/steps/0", "value": UNCOVERING_CLICK}`, each change with no other key (`PAST_THE_UNCOVERING`, new here, modelled on #311's `PAST_THE_TOGGLE`).
+5. `its proposal binds another element than this case's`: `V["locators"]` isn't `UNCOVERING`'s, `No thanks`'s `[{"role": "button", "name": "No thanks"}, {"css": "button", "scope": {"css": "#overlay"}}]` (`ANOTHER_ELEMENT`).
+
+So exactly one ending is promoted, and only when rule 1 holds: `drift_consistent` (exit 7) with the pinned patch. A document of any other shape gets one of these words and never raises: a proposal that isn't an object gets word 3, and a patch that isn't a list, or a change or value that isn't an object, word 4. A `disallowed` attempt is never promoted, and the operator stops there, never retrying, as for the other families.
+
+*The count rule.* A real model may take more than one `uncover` turn, since a refused pick is followed by another (the #335 amendment), so the case holds one priced, identified response per line of its run's own `costs.jsonl`, less any replayed (none are): `answers_expected`'s `whole_run` branch, not the heal cases' fixed one, and its docstring names the case. Each line is `healer`/`heal`.
+
+### The round's limit: USD 0.15, approved
+
+The limit is #311's formula with its T and no V term: L = 2 × W + R_max, rounded up to the next USD 0.05. `HEAL_MODAL_ROUND_USD` is USD 0.15. The maintainer approved it as derived (2026-12-02, below), with the config, and no recording ran in this job.
+
+- *T: USD 0.01*, a tree turn's plausible worst cost, as the #311 amendment derives it: the #244 receipts' dearest tree turn, times 3, rounded up to the next cent. An `uncover` request holds the same three blocks as a `rebind` request, under its own instructions. The largest measured here, 2,624 bytes, is within 1% of #311's largest tree request, 2,608 bytes, so T holds and isn't derived again.
+- *W*, one attempt's plausible worst spend: `heal_turns` × T = 3 × 0.01 = USD 0.03. There is no V term: a covered drift takes no vision turn under any perception (the #335 amendment), so all 3 turns may be `uncover` turns.
+- *The factor 2* allows one re-attempt, since only `disallowed` is a stop.
+- *R_max: USD 0.048256*, the largest `Allowance.reserve(body).usd` over the request bodies the new stand-in tests send for `heal_modal`. That is the second request of the refused-pick test and of the run-bound test, whose `<results>` carry the first pick's refusal: 2,624 bytes, none of them image data, so (2,624 + 1,024) input tokens at USD 2 and 4,096 output tokens at USD 10 per million (`claude-sonnet-5-5`, the pinned price map `ae6b762`). A first request reserved USD 0.048002 (2,497 bytes); the planted pages' reserved USD 0.04807 (2,531 bytes, the page with `Close`) and USD 0.047182 (2,087 bytes, the moved page's `rebind` request). It leaves room for the round's last request to reserve its worst case. Measured with `env -u ANTHROPIC_API_KEY -u AQA_RECORD_CASSETTES uv run pytest packages/runner/tests/test_record_heal_modal_cassette.py --log-cli-level=INFO`. The commit was "feat(runner): the recorder's heal_modal case, the modal drift page's aqa run under RECORDING_CONFIG and its own round limit, counted one response per cost line (#346)", `6047e636` on the branch before it merges, whose branch was based on main at `5734b1930a65d3549dda2f0774636f63353ea39e`. The platform was macOS 27.2 (darwin, arm64) with Playwright 1.63.0's Chromium headless shell (`chromium_headless_shell-1243`). Each test logs what each request reserved, with its size and image bytes. No request here carries an image, so, unlike #338's vision request, none hangs on how a platform renders a PNG. After the branch merged main at `eedb7711` (#342, #348), which changed heal's recorded text, the same command at the merge commit, `dbde0870`, on the same platform, logged the same figures, so R_max stands.
+- *The arithmetic:* 2 × 0.03 + 0.048256 = USD 0.108256, rounded up to USD 0.15, which is `HEAL_MODAL_ROUND_USD`. The spec's estimate was about USD 0.15.
+
+Each run is also held to its own bound, `heal_model_usd` USD 0.10: the recorder refuses a request whose reservation would take the run or the round past its bound, and `Healing` stops after a priced response once the run's spend is gone. A request reserves about USD 0.048, so the run's bound refuses the third only after two turns billed near their worst case, as the run-bound test plants.
+
+### Red first
+
+The rule's tests and the stand-in tests check new test code, so each was shown red with no production change, each fault planted and never committed:
+
+- The rule's unit tests in `test_record_heal_modal_cassette.py`, against a rule that returned None for everything: each of the 21 fixed-word cases failed, and the two allowed shapes passed. A rule that let the target's change carry a key more failed `an_add_with_a_key_more` alone.
+- The stand-in tests, against planted faults in the recorder; every other stand-in test passed under each:
+  - With `healed_modal` handing the rule no requests in place of `app.seen`, the run whose toggle POSTs `/write/confirm` was promoted, and the served-else test failed (`DID NOT RAISE ValueError`).
+  - With `answers_expected` counting `heal_modal` as one response, the recorded-as test (`assert 1 == 2`) and the two-turn test (`recording rejected: rejected`) failed.
+  - With the row's run bound the explore case's `RUN_USD`, USD 0.20, in place of the config's `heal_model_usd`, the promoted test (`('0.20', '0.15') == ('0.1', '0.15')`) and the run-bound test, whose third request was admitted and whose run was promoted (`DID NOT RAISE ValueError`), failed.
+
+### Tests
+
+`packages/runner/tests/test_record_heal_modal_cassette.py`, against the local stand-in with a fake key in real Chromium, reaching no provider. The stand-in's `uncover` reply picks a button by the ref the request's snapshot gives it:
+
+- Promoted, each `accepted` with its cassette in a temporary library equal to the attempt's copy, `disallowed` null, and one priced, identified response per cost line, each `healer`/`heal`, with the pinned patch in `replay.json`:
+  - an `uncover` pick of `No thanks`: exit 7, one request, offering only the `uncover` tool, `spend.run_usd` "0.1" and `spend.round_left_usd` the limit, its reservation within both bounds;
+  - a pick of the covered toggle, refused by the target check, then `No thanks`: two lines, two interactions, the second request's `<results>` saying `a target of the script already finds this element`, and the patch still `uncover_2`, seq 2.
+- Never promoted, each `disallowed` with its exact words and no `heal_modal.yaml` in the library:
+  - a reply that calls no tool: `inconclusive` (3), "it ended inconclusive, which this case doesn't allow", and one request sent, with no vision turn after it;
+  - the moved page planted under the case with `monkeypatch.setitem` on `record_cassettes.HEAL_MODAL`, and a `rebind` of `Show details`: `drift_consistent`, word 4;
+  - the page built in memory with a second dialog button, `Close`, that also removes the overlay, picked through `uncover`: `drift_consistent`, word 5;
+  - the page built in memory with the toggle's click also POSTing `/write/confirm`, and `No thanks` picked: word 1.
+- The bounds:
+  - An earlier receipt that spent `HEAL_MODAL_ROUND_USD` leaves the first request refused unsent (`spend_refused`).
+  - Under the case's own config, two picks of the covered toggle, each refused by the target check and billed USD 0.044 within its reservation (2,000 input and 4,000 output tokens), leave the third request refused unsent: two requests sent, `spend_refused`, `spend.refused` true, `spend.run_usd` "0.1" and USD 0.088 spent.
+- What the case is recorded as (`healer`, `heal`, a whole run, its limit), that it is in none of `HEALED`, `HEAL_INJECTED` and `HEAL_REMOVED`, and the count rule: 2 for two `ok` lines, while `heal_moved` still gives 1.
+- The rule's unit tests over every word, in the shapes the spec lists and a few malformed ones, and its allowed shape with the order page served once and twice.
+
+`test_record_heal_removed_cassette.py`, `test_record_heal_cassettes.py`, `test_record_heal_injection_cassettes.py` and `test_heal_uncover.py` don't change, and pass; `test_run.py` changes only its import of the moved values.
+
+### What the follow-up round does
+
+With the limit and the config approved, the round can run. It records `heal_modal` in its own round directory (TESTING §4's command, attempt `001`, any further attempt the next unused number) and inspects the receipt before another call. It promotes what is `accepted`, fills in the receipts below, and adds the cassette-replay test of `uncover`, which fails until a recording exists and so waits for it. Nothing in this amendment records, promotes or measures a recording.
+
+*Cost impact:* none. No test calls a provider (the stand-in answers), and no dependency or paid resource is added. The round itself spends at most its approved limit, USD 0.15.
+
+### The maintainer's acceptance (2026-12-02, after the job escalated)
+
+- *The limit:* `HEAL_MODAL_ROUND_USD`, USD 0.15, approved as derived: 2 × 0.03 + R_max 0.048256, rounded up to the next USD 0.05 (above).
+- *The config:* `RECORDING_CONFIG` (`heal_turns` 3, USD 0.10 a run), not `BUDGETS`.
+- *The amendment:* accepted as the decision record, with its one promoted ending: `drift_consistent` (exit 7) with exactly the pinned two `add`s, while the app served only `GET /page/order`.
+- *The record:* this amendment is the record of these choices. No value, rule or test changed with the acceptance.
+
+### The round's receipts (to be recorded)
+
+| Case | Source SHA | Attempt | Outcome | Spend (USD) |
+|---|---|---|---|---|
+| `heal_modal` | | | | |
+
+## Amendment (2026-12-02): a repair's record escapes every non-printable character (#350)
+
+A heal's added and rebound locators carry values the page chose, and before this change `repairs/<key>.json` wrote any bidi or C1 control in them raw (#350). The record now writes every character `str.isprintable` rejects as JSON's own `\uXXXX` escape, through a keyword-only switch on `RunRecord.write` that only the repair record's three writes turn on. The file shows `\u202e` and `\u009b` where the page had the characters, and `json.loads` gives back the page's exact value, the one replay clicked through. Nothing in `heal`, `locator_generation`, `redaction` or `packages/core` changes: the locators offered, checked and replayed are the ones they were. #342's `one_line` already kept the rationales and the `bound` text this way for prose (#334); a locator is a working value, so it needs another form.
+
+### Context and options
+
+The build measured it first, test-first, with `test_a_pages_control_characters_in_an_added_locator_are_kept_escaped`: a real uncover heal in Chromium (Playwright 1.63, `chromium_headless_shell`), with a scripted `uncover` pick of the modal page's dismiss button, the page served in UTF-8 and the button carrying `No`, U+202E, ` thanks`, U+009B, raw, in one value per case. On `04e82064`, every case ended `drift_consistent` (7), and each value reached `repairs/1.json` with both characters raw:
+
+- *The accessible name* (the button's text): offered as `{"role": "button", "name": …}`. Playwright writes the name with `JSON.stringify`, which escapes only C0 controls, and single-quotes the snapshot's key once it holds a C1 control; `snapshot_elements` reads both, and `normalize` strips neither character.
+- *A `<label for>`'s text:* offered as `{"label": …}`. The label also names the button, so the role locator carries the same value. A first page that kept the name plain with `aria-label="No thanks"` offered no label locator: Playwright 1.63's `get_by_label` reads an element's `aria-labelledby`, then its `aria-label`, and its `<label>` only when it has neither (`getElementLabels`), so `ByLabel` found nothing and the generator didn't keep it (LAB_NOTES, 2026-12-02).
+- *`placeholder`:* offered as `{"placeholder": …}`, read raw by `_FACTS` and only stripped.
+- *`data-testid`:* offered as `{"testid": …}`, read raw.
+
+A rebind takes the same path to the same file (`_bound` → `_generated` → `_generating`), and `test_a_rebinds_locators_are_kept_with_the_pages_controls_escaped` showed a test ID carrying both characters into it the same way. Replay checks that every locator of a target agrees (DATA_MODEL §7), so each run's exit 7 shows each raw-character locator found the element. The writer was the last step: `RunRecord.write` builds its text with `json.dumps(..., ensure_ascii=False)`, which escapes only C0 controls, `"` and `\`.
+
+Four ways to keep the characters out of the file were weighed.
+
+- (a) **JSON's `\uXXXX` escape in `repairs/<key>.json`, chosen.** The escape is JSON's own, as `json.dumps` writes it in ASCII, so the file shows each control and reads back to the value the page gave, and the locator still finds the element. The scan already reads these escapes (`redaction._ESCAPED`), so a value U+202E splits is still found.
+- (b) **Never offer a locator holding a non-printable character, through `_dropping`.** Rejected. It discards working locators on pages whose names hold such characters legitimately: U+200E and U+200F in right-to-left interfaces are rejected by `str.isprintable` too. It can leave an element with no locator, and then the heal gives up. And it would keep the characters out of the compiled script for heal only, while explore can still write them there.
+- (c) **Escape the value inside the string, as `one_line` does.** Rejected. The locator would then search for a backslash and letters the page doesn't have, so it finds nothing: planted, it ended every case `inconclusive` (3) (*Tests*, below). `\x9b`, `one_line`'s form for a C1 control, isn't a JSON escape either.
+- (d) **The same switch on every document `RunRecord.write` writes, or as its default.** Deferred. Intake left `run.json`, `replay.json`, the heal's own files and explore's records out, and `replay.json` is the file `aqa heal apply` reads, so changing its bytes is a follow-up's to decide.
+
+### Decision
+
+- **The switch** (`RunRecord.write`, keyword-only `escape_unprintable`, false by default). When true, every character of the JSON text that `str.isprintable` rejects is written in its `json.dumps` ASCII form (`run_record._escaped`): `\u202e`, `\u009b`, and a surrogate pair past the BMP, as `\udb40\udc01` for U+E0001. Two are left as they are: a line feed, which only the indentation writes raw, since one inside a string is already `\n`; and a lone surrogate, so a document with no UTF-8 form is still refused, with no file left. Printable text, non-ASCII included, is written as it is, and `json.loads` of the file equals the document. The escape is applied before `check` sees the text and before the record's own scan, so both check exactly what is written. When it is false, the bytes written are what they were.
+- **Who turns it on.** Only `repairs/<key>.json`'s three writes in `aqa_runner.repairs.Handing`: `_checked`'s for a repair that gave up and for one that was taken, and `_refused`'s. No other caller passes it.
+- **What stays.** The values in memory, the generator, `_dropping`, the seam's checks, replay and the scan's rules.
+
+### Consequences and limits
+
+- *What a reviewer of a repair's record sees.* Each control a page put in a locator is visible as its escape, and a reader of the JSON gets the value replay used. The escape also covers U+00A0, U+00AD, U+2028, U+200E, U+200F, DEL and private-use characters, which `str.isprintable` rejects too; nothing is lost, since the file reads back the same.
+- *Still raw* (SECURITY §5, the verified path's residual). `test_the_runs_other_files_still_hold_the_names_raw_characters` pins the name case as `aqa run` records it, through `strict_replay`: `replay.json`, whose `heal_proposal.patch` holds the added target's locators; `heals/1/1.json`, whose `sent` is the request with its snapshot; `heals/1/a11y_snapshot.yaml`; and `evidence/0/a11y_snapshot.yaml`. `repairs/1.json` isn't among them, and `run.json`, which holds the committed script, holds neither character. A placeholder or a test ID isn't in a snapshot, so for those only `replay.json`'s patch holds them. After `aqa heal apply`, the committed `.compiled/<spec>.json` holds them raw too (`publication.document_text`, `ensure_ascii=False`), as do explore's records and turn files for a locator explore writes. Turning the switch on for any of them is a follow-up.
+- *C1 controls are scan gaps (#347).* Since ADR-0026's #347 amendment, `redaction.GAP` holds U+0080–U+009F, so a bound value a page splits with U+009B is found in `repairs/<key>.json` once escaped, as `\u009b`, as a value U+202E splits is found as `\u202e`. A value a C0 control or U+007F splits is still not found, raw or escaped, as SECURITY §5 records. The escape keeps the scan's findings and adds none.
+- *Follow-ups the probe surfaced.* None in the product. The test helper `explore_graph_fixtures.ref` can't read a snapshot key Playwright single-quotes, so the probe picks through `snapshot_elements`, as the heal reads the snapshot.
+- *Cost.* None: no model call, dependency or paid resource; no cassette changed.
+- **Tests.** `packages/runner/tests/test_run_record.py`, each with the switch on: a document holding U+202E, U+009B, U+E0001 and `é` written as exactly `\u202e`, `\u009b`, `\udb40\udc01` and a raw `é`, reading back equal, while the same document written without the switch keeps today's bytes; a bound value U+202E splits refused by `require_clean`, naming the file, with nothing left in the record; and a lone surrogate still refused, with nothing left. `packages/runner/tests/test_heal_uncover.py`: the probe's four cases (name, label, placeholder, test ID), each ending 7, with no raw U+202E or U+009B in `repairs/1.json`, both escapes in it, the added target's locator of that kind holding the page's value, and the `script` read back equal to the one the run clicked through; and the pin above. `packages/runner/tests/test_heal.py`: the rebind on the moved page with a marked test ID, ending 7, with the same checks. Every test that existed before passes unchanged. Each new check was shown failing without its code:
+  - on `04e82064`, each of the probe's four cases failed at its raw-character assertion, the pin failed with `repairs/1.json` in its set, and the rebind test failed at its raw-character assertion;
+  - with the switch turned off in `repairs.py`'s three writes, the same six failures;
+  - with the offered locators' strings escaped as `one_line` escapes them, in `heal._uncovering`: each probe case ended `inconclusive` (3), not 7. The repair was taken, then the inserted click drifted, its escaped locator matching nothing (`no match`), and that drift's repair found no element. With only the pick scripted, the heal's next turn found the scripted model out of moves;
+  - with `&#x202e;`-style references, an escape the scan doesn't read, written in place of JSON's: the split-value test raised nothing, and the escape test's text differed.
+
+  Each fault was reverted.
+
+### The maintainer's approval (2026-12-02, after the job escalated)
+
+- *The decision, approved.* A repair's record is written with JSON's own `\uXXXX` escape over its whole text, behind `RunRecord.write(..., escape_unprintable=True)`, on only the three `repairs/<key>.json` writes. It replaces the issue's "escape it the way #342 escapes rationales", which broke the locators (option (c)).
+- *The secret-scan side, confirmed* (AGENTS.md §6). For a repair's record, `require_clean` and `_create`'s scan read the escaped text.
+- *The follow-ups.* `replay.json`'s `heal_proposal.patch` joins #354, and the published `.compiled/<spec>.json` is #351's. Neither changes here.
+
 ## Amendment (2026-12-02): the published compiled script escapes every non-printable character (#351)
 
 A locator's value comes from the page and a target's meaning from the model, and before this change `.compiled/<spec id>.json`, the file a person commits and reviews, wrote any bidi or C1 control in them raw (#351). The published text now writes every character `str.isprintable` rejects as JSON's own `\uXXXX` escape, so the file shows `\u202e` and `\u009b` where the page or the model had the characters and reads back to exactly the script that was confirmed. It refines the #53 P16a amendment's published text, whose non-ASCII text is still kept, and keeps the #247 amendment's one form for `aqa heal apply`. Only `aqa_runner/publication.py` changes. Explore's own record files are measured and pinned here, not changed: they wait for #350's switch on `RunRecord.write`.
