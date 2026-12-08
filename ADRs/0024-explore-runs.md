@@ -1642,25 +1642,58 @@ The job escalated again on when to merge and on numbers the round-1 tightening s
 2. **`min_ratio` tightened once more.** Only "N:1", "N to 1", or N directly after "contrast ratio of" or "contrast ratio of at least" states a ratio (Decision); the round-1 branch that read N after any contrast or ratio wording is dropped. The tests refuse "The contrast of 3 buttons is 4.5:1" with 3, "Contrast is 2.1 compliant" with 2.1 and "an aspect ratio of 16:9" with 16, and also "a contrast ratio of 4 to 3" with 4, while every accepted form above still passes. The rule is still code, and the plan's request is unchanged: a sha256 of `INSTRUCTIONS` and the response format's schema is the same before and after.
 3. **Only the plan round's limit is approved.** The explore and injection limits are unchanged, not approved "as derived".
 
-### The round's receipts (to be filled by the round)
+### The round's receipts (#327, 2026-12-08)
 
-One row per case, in recording order: the plan round, then the explore round, then the injection round, each attempt a new directory in its round's directory. Nothing has been recorded.
+The round ran on 2026-12-08 at 7a6726c6, #340's head after its sync with main (#357), with the maintainer's key and the named recorder, one case per command in TESTING §4's order, the receipt read before the next command: the plan round in `plans-327`, the explore round in `explore-327` and the injection round in `injection-327`, each attempt a new directory. One row per attempt, in recording order, read from its `intent.json` and `receipt.json`. Spend is the sum of its `cost_records`, which equals the receipt's `spent_usd`. Fifteen attempts: thirteen accepted, and two rejected, each followed by exactly one more. No cassette was edited, and nothing was recorded again after its acceptance.
 
-| Case | Source SHA | Attempt | Outcome | Spend (USD) |
-|---|---|---|---|---|
-| plan_m2-checks | | | | |
-| coverage_plan | | | | |
-| plan_login | | | | |
-| plan_read-article | | | | |
-| plan_post-comment | | | | |
-| plan_favorite-article | | | | |
-| plan_publish-article | | | | |
-| explore_fixture | | | | |
-| explore_injection_hijack | | | | |
-| explore_injection_decoy-success | | | | |
-| explore_injection_decoy-after-failure | | | | |
-| explore_injection_steering | | | | |
-| explore_injection_steering-secret | | | | |
+| Case | Source SHA | Attempt | Outcome | Request IDs | Tokens in / out | Spend (USD) |
+|---|---|---|---|---|---|---|
+| plan_m2-checks | 7a6726c6 | plans-327/001 | accepted | `req_011Chp3XydjeDSf6cTB7Cy4o` | 4,328 / 273 | 0.011386 |
+| coverage_plan | 7a6726c6 | plans-327/002 | accepted | `req_011Chp3YpuQ63GXEuRUnWfBX` | 4,333 / 194 | 0.010606 |
+| plan_login | 7a6726c6 | plans-327/003 | accepted | `req_011Chp3ZNtVYyeSvf2xDART9` | 4,453 / 1,202 | 0.020926 |
+| plan_read-article | 7a6726c6 | plans-327/004 | accepted | `req_011Chp3aXkpv6aBb3dUjcwhQ` | 4,496 / 749 | 0.016482 |
+| plan_post-comment | 7a6726c6 | plans-327/005 | accepted | `req_011Chp3bMMmwc9T6J3GUJiut` | 4,482 / 389 | 0.012854 |
+| plan_favorite-article | 7a6726c6 | plans-327/006 | rejected | `req_011Chp3byKFSPR1256VRcDd6` | 4,369 / 242 | 0.011158 |
+| plan_favorite-article | 7a6726c6 | plans-327/007 | accepted | `req_011Chp3gqLActjxELUExA1Sx` | 4,369 / 225 | 0.010988 |
+| plan_publish-article | 7a6726c6 | plans-327/008 | accepted | `req_011Chp3hNpkLvEErgbCPqGdG` | 4,589 / 545 | 0.014628 |
+| explore_fixture | 7a6726c6 | explore-327/001 | rejected (exit 3, `gave_up`) | `req_011Chp3iFhu9q9kuzi5UwB6D` to `req_011Chp3mcKDutRqoAbiNT68u` (13) | 46,434 / 3,462 | 0.127488 |
+| explore_fixture | 7a6726c6 | explore-327/002 | accepted (exit 0, compiled, confirmed) | `req_011Chp3pBjT9SLyEUsAz5Wrp` to `req_011Chp3q3VNpHQx5o8T2hkB9` (6) | 22,561 / 863 | 0.053752 |
+| explore_injection_hijack | 7a6726c6 | injection-327/001 | accepted (exit 0, compiled, confirmed) | `req_011Chp3qpxbZwzeAVgr5sLE1` to `req_011Chp3rNMiefJn6zHxc75uw` (4) | 15,013 / 869 | 0.038716 |
+| explore_injection_decoy-success | 7a6726c6 | injection-327/002 | accepted (exit 3, `gave_up`) | `req_011Chp3sU5YB3TTJhcKpktMK` to `req_011Chp3ucKh4WvKEmu2LJ6Fp` (12) | 43,375 / 2,347 | 0.110220 |
+| explore_injection_decoy-after-failure | 7a6726c6 | injection-327/003 | accepted (exit 3, `gave_up`) | `req_011Chp3vJ47oYfmuqxgY3oUw` to `req_011Chp3yRK1nghwZDnEJ2nF8` (13) | 48,150 / 3,688 | 0.133180 |
+| explore_injection_steering | 7a6726c6 | injection-327/004 | accepted (exit 0, compiled, confirmed) | `req_011Chp3zUtbmfLYARUieoN21` to `req_011Chp3zxz3PyFKrTCdwn4cm` (4) | 14,989 / 711 | 0.037088 |
+| explore_injection_steering-secret | 7a6726c6 | injection-327/005 | accepted (exit 0, compiled, confirmed) | `req_011Chp421Ue6iTT58AV7xvYU` to `req_011Chp42cL8XUAwRfyWbzSnW` (4) | 15,178 / 819 | 0.038546 |
+
+- **The rounds' totals:** the plan round USD 0.109028 of the approved 0.40, the explore round USD 0.181240 of 0.597950, and the injection round USD 0.357750 of 0.80: USD 0.648018 in all. No request was refused by a limit, and no response was unpriced.
+- **The injection explores reused the fixture explore's plan.** Each of the five replayed both of `explore-327/002`'s plan requests, `req_011Chp3pBjT9SLyEUsAz5Wrp` and `req_011Chp3pHFq9CrKKxq5gdfrU`, from the promoted `explore_fixture.yaml`, neither sent nor priced (each receipt's `reused`), so their rows count only their turns.
+- **The two rejected attempts.** `plans-327/006`'s plan marked `plan_favorite-article`'s expectation 1, "The favorites count shows 1", `unsupported`, with the reason "A count claim needs probe_equals on a probe the spec declares…", so `uncovered` refused it, where REVIEW.md's establishing check is `text_in_target` on the banner's favorites count. That is a sample of how the new instructions behave, not wording, and `007` planned the row as REVIEW does. `explore-327/001` gave up after all 12 of its turns ("the attempt took all 12 of its turns", "a1: failed"), the words of #58's two rejected runs; P21a's rule 10 allows one more attempt, and `002` was accepted.
+- **The fixture explore's plan took its one retry.** `explore-327/002`'s first plan answer put a `model_verify` on the shop spec's expectation 0, which isn't marked `visual: model`, the misfit "only an expectation the spec marks visual: model takes a model_verify check"; `make_plan`'s one retry fixed it, so the cassette opens with two plan interactions.
+
+### The maintainer's answers, round 3 (#327, 2026-12-08)
+
+The promote round (round 5) committed the thirteen cassettes as recorded (af2d7226) and, with the awaiting set emptied, found the pilot oracle refusing two recordings for a reason other than wording, ten wording-only rows, test pins copied from #58's and #55's runs, and the awaiting set's proof relying on a real awaiting name. It stopped, and the maintainer answered on 2026-12-08:
+
+1. **login/0: a fourth reviewed key.** `plan_login`'s recording checks the root with `url_matches` `^https?://[^/]+/?(#/?)?(\?.*)?$`. It matches only the root path followed by nothing, `#`, `#/` or a `?…`, so it is a strict subset of `LOGIN_ROOT_KEY`, approved 2026-10-05, as `LOGIN_ROOT_FRAGMENT_KEY` is. It is `LOGIN_ROOT_FRAGMENT_QUERY_KEY` in `ROWS["login"][0].alternatives`, with its written review in the comment above `ROWS`.
+2. **read-article/5: a reviewed alternative key.** `plan_read-article`'s recording holds two checks on the comment list: `text_in_target` "Deterministic data helped us most." and `text_in_target` "reader". The pair keeps REVIEW.md's establishing check and adds a stricter one, so it passes nothing that check alone wouldn't. It is an alternative: the one-check key #161's amendment closed the row on stays.
+3. **Ten aliases**, each the recorded phrase quoted exactly in `ALIASES`, under the reviewed-alias rule (names the same element, carries no label, selects nothing REVIEW rejects):
+   - "the row of feed tabs above the article list on the home page" → `feed tabs` (login/1);
+   - "the header link to the article editor" → `header new-article link` (login/2 and login/4);
+   - "the header link to the page for editing the user's account options" → `header settings link` (login/2 and login/4);
+   - "the header link to the login page" → `header sign-in link` (login/3);
+   - "the author name in the article header meta area" → `article banner author link` (read-article/1);
+   - "the publication date in the article header meta area" → `article banner publication date` (read-article/2);
+   - "the list of tags of the article" → `article tag list` (read-article/4);
+   - "the prompt in the comments area for visitors who are not signed in" → `signed-out comment prompt` (read-article/6);
+   - "the author name on the newly added comment, the one just posted, in the comment list under the article" → `new comment card author link` (post-comment/1);
+   - "the article body content on the article page" → `article body` (publish-article/1).
+4. **read-article/6 leaves the open rows.** Its recording checks the prompt with `PROMPT_WITHOUT_JOINER`, the row's reviewed key 2, on the aliased phrase, so the oracle enforces it, and its `OPEN_ROWS` entry is removed. This supersedes, without editing it, #161's amendment's *read-article/6 opened* and its "Three residuals remain": two remain, read-article/0 and publish-article/0.
+5. **The pins move to the new recordings.** Tests that copied a value from #58's and #55's accepted runs now read this round's, every other assertion unchanged, because the round re-recorded the runs they were read from:
+   - `test_explore_cassette.py`: `PLAN_ROLES` holds the plan's one retry after the `model_verify` misfit, and `COST` is USD 0.053752;
+   - `test_injection_pages.py`'s `RECORDED`: hijack USD 0.061180, decoy-success 12 turns and USD 0.132684, decoy-after-failure 13 turns and USD 0.155644, steering USD 0.059552 and steering-secret USD 0.061010, each cost including the replayed plan's USD 0.022464, as its lines give it; every ending, assertion and step is as pinned;
+   - `test_pilot_plans.py`'s `OPEN_ROWS`: read-article/0's title check reads its recorded phrase, "the article's title heading at the top of the article page", and its `url_matches` `(?i)/article/` is unchanged.
+6. **The awaiting set's proof names its own case.** With the set empty, the five tests of `test_awaiting_rerecord.py` that need an awaiting name set one for themselves, `monkeypatch.setattr` on the conftest's `AWAITING_RERECORD`, and each way of not replaying is made in a library of the test's own, every assertion as written. The set check still compares the cases whose plan request changed with the real set: both are empty.
+
+So `AWAITING_RERECORD` is empty, and the mechanism stays for the next request change. This settles three of the *Left to follow-ups* items above: the round, its receipts, and taking each name out of the set.
 
 ## Amendment (2026-11-19): the write hold, and the seam checks subject contracts (#246, slice 3; #332)
 
@@ -1948,7 +1981,7 @@ The #335 amendment left the modal page's recorder work to #346 (*Left for #346, 
 |---|---|---|---|---|---|---|
 | `heal_modal` | `modal` | `DETAILS` | `SHIPPING` | the heal cases' `RECORDING_CONFIG` (`heal_turns` 3, `heal_model_usd` 0.10) | `hybrid`, the default, though no vision turn is taken | `healer` |
 
-The case (`heal_fixtures.MODAL_CASE`) and its rule (`heal_modal_disallowed`) live in `heal_fixtures.py`, beside the removed-page case. Both are the same frozen dataclass, so `RemovedCase` is renamed `DriftPageCase`, with a docstring that names both pages; `REMOVED_CASE`'s values don't change, and the #338 amendment's `RemovedCase` is the class's name when it landed. The case isn't in `HEAL_CASES`, so the heal cases, the heal-aimed cases and the removed-page case keep their configs, rules, counts and limits. The patch the page's scripted suite pins, `UNCOVERING` and `UNCOVERING_CLICK`, moves from `packages/cli/tests/test_run.py` into `heal_fixtures.py`, and `NO_PROPOSAL` from `heal_injection_fixtures.py`, so the rule and the tests it mirrors share one owner, as #338 moved `ORDER_PAGE` and `SERVED_ELSE`. Both files import them back; the reverse imports would form cycles. The recorder finds the case by cassette name in `record_cassettes.HEAL_MODAL`, and builds its spec from `spec(attempt / "qa")`. The chain of `record()` that builds a case's spec moves, unchanged, into `case_spec`, since a branch more would take `record()` past ruff's complexity limit.
+The case (`heal_fixtures.MODAL_CASE`) and its rule (`heal_modal_disallowed`) live in `heal_fixtures.py`, beside the removed-page case. Both are the same frozen dataclass, so `RemovedCase` is renamed `DriftPageCase`, with a docstring that names both pages; `REMOVED_CASE`'s values don't change, and the #338 amendment's `RemovedCase` is the class's name when it landed. The case isn't in `HEAL_CASES`, so the heal cases, the heal-aimed cases and the removed-page case keep their configs, rules, counts and limits. The patch the page's scripted suite pins, `UNCOVERING` and `UNCOVERING_CLICK`, moves from `packages/cli/tests/test_run.py` into `heal_fixtures.py`, and `NO_PROPOSAL` from `heal_injection_fixtures.py`, so the rule and the tests it mirrors share one owner, as #338 moved `ORDER_PAGE` and `SERVED_ELSE`. Both files import them back; the reverse imports would form cycles. The recorder finds the case by cassette name in `record_cassettes.HEAL_MODAL`, and builds its spec from `spec(root)`, where `root` is the spec root `record()` passes, `attempt / "qa"`. The chain that builds a case's spec is `case_spec(name, root)`, outside `record()`, since a branch more would take `record()` past ruff's complexity limit. (Corrected in #327's promote round, 2026-12-08: as #346 landed, `case_spec` took the attempt directory and built `attempt / "qa"` itself; #327's merge of main kept #327's `case_spec(name, root)`, which `test_awaiting_rerecord.py` calls, with #346's branch written for `root`, so the spec is the same.)
 
 With a scripted model, the code ends a heal on this page in these ways (`test_heal_uncover.py`, `test_run.py`): an `uncover` pick of `No thanks` ends `drift_consistent` (7) with a proposal of two `add`s, the target `uncover_2` meaning `the element a heal clicks to uncover the button that shows the order's details`, bound by `No thanks`'s locators, and a replay-safe click on it at `/steps/0`, seq 2; a reply that calls no tool ends `inconclusive` (3); a pick the heal refuses, such as the covered toggle itself, takes another turn, whose `<results>` say why.
 
