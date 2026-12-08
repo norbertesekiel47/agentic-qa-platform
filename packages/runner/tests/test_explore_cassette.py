@@ -25,12 +25,13 @@ pytestmark = pytest.mark.usefixtures("reset_tracing")
 
 Cassette = Callable[..., AbstractContextManager[Recording]]
 
-# Read from the accepted live capture (ADR-0024's #58 receipts, its plan
-# replayed from #53 P21b's): each plan call's roles, the navigator's turns,
-# the run's cost as its lines give it, and the compiled assertions and steps.
-PLAN_ROLES = [["user"]]
+# Read from the accepted live capture (ADR-0024's #327 receipts, its plan
+# asked live and retried once after a `model_verify` misfit): each plan call's
+# roles, the navigator's turns, the run's cost as its lines give it, and the
+# compiled assertions and steps.
+PLAN_ROLES = [["user"], ["user", "assistant", "user"]]
 TURNS = 4
-COST = "0.040256"
+COST = "0.053752"
 ASSERTIONS = [
     {
         "id": "a1",
