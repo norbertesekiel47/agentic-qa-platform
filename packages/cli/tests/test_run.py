@@ -51,6 +51,8 @@ from packages.runner.tests.explore_graph_fixtures import (
 from packages.runner.tests.heal_fixtures import (
     NO_POINT,
     NO_TOOL,
+    UNCOVERING,
+    UNCOVERING_CLICK,
     rebinding,
     uncovering,
 )
@@ -284,26 +286,6 @@ def test_a_drifted_assertion_target_heals_into_a_proposal_and_exits_7(
         result = run(monkeypatch, [str(spec), "--url", app.origin], Scripted(case.pick))
         assert (record_of(spec) / "repairs/assertion-0.json").exists()
         assert_healed_and_applies(spec, app, result, case, monkeypatch)
-
-
-# What the heal adds on the modal page (#335): a target for the dialog's dismiss
-# button, meaning what our code writes, and a replay-safe click on it, first.
-UNCOVERING = {
-    "semantic": (
-        "the element a heal clicks to uncover the button that shows the order's details"
-    ),
-    "locators": [
-        {"role": "button", "name": "No thanks"},
-        {"css": "button", "scope": {"css": "#overlay"}},
-    ],
-}
-UNCOVERING_CLICK = {
-    "seq": 2,
-    "side_effect": False,
-    "satisfies": [],
-    "action": "click",
-    "target": "uncover_2",
-}
 
 
 def test_a_covered_step_heals_into_a_click_it_inserts_and_exits_7(
