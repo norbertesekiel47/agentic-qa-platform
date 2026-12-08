@@ -82,8 +82,19 @@ def row(
 #   REVIEW's rejected proxies ("to add comments on this article" alone, or
 #   "Sign in" alone). Its "or" also matches inside "for", as
 #   PROMPT_WITH_JOINER's comment says. Scoped to the signed-out comment prompt.
+# - login/0, fourth key `^https?://[^/]+/?(#/?)?(\?.*)?$`, accepted by the
+#   maintainer 2026-12-08 (#327's round): it matches only the root path
+#   followed by nothing, "#", "#/" or a query, so it is a strict subset of the
+#   second key, and like the third it admits no URL whose path is not the
+#   root, so no proxy.
+# - read-article/5, second key, accepted by the maintainer 2026-12-08 (#327's
+#   round): REVIEW's `text_in_target` of the comment on the comment list, and
+#   `text_in_target` "reader" on the same list. It keeps REVIEW's establishing
+#   check and adds a stricter one, the comment's author the expectation names,
+#   so it passes nothing that check alone wouldn't. The one-check key stays.
 LOGIN_ROOT_KEY = r"^https?://[^/]+/?(?:[?#].*)?$"
 LOGIN_ROOT_FRAGMENT_KEY = r"^https?://[^/]+/?(#/?)?$"
+LOGIN_ROOT_FRAGMENT_QUERY_KEY = r"^https?://[^/]+/?(#/?)?(\?.*)?$"
 PROMPT = "signed-out comment prompt"
 # `(or|and)` has no word boundaries, so "Sign in for sign up" also matches.
 PROMPT_WITH_JOINER = r"(?i)sign in.*(or|and).*sign up|sign up.*(or|and).*sign in"
@@ -100,6 +111,11 @@ ROWS = {
             alternatives=(
                 (PlannedCheck(check="url_matches", pattern=LOGIN_ROOT_KEY),),
                 (PlannedCheck(check="url_matches", pattern=LOGIN_ROOT_FRAGMENT_KEY),),
+                (
+                    PlannedCheck(
+                        check="url_matches", pattern=LOGIN_ROOT_FRAGMENT_QUERY_KEY
+                    ),
+                ),
             ),
         ),
         row(
@@ -181,7 +197,17 @@ ROWS = {
         ),
         row(scoped("article body", "Most flaky tests are really flaky data.")),
         row(scoped("article tag list", "testing"), forbidden=("global tag text",)),
-        row(scoped("article comment list", "Deterministic data helped us most.")),
+        row(
+            scoped("article comment list", "Deterministic data helped us most."),
+            alternatives=(
+                (
+                    scoped(
+                        "article comment list", "Deterministic data helped us most."
+                    ),
+                    scoped("article comment list", "reader"),
+                ),
+            ),
+        ),
         row(
             scoped(
                 "signed-out comment prompt",
@@ -286,6 +312,12 @@ SPEC_FINGERPRINTS = {
 # phrase (the newest comment card's name link). The byline phrase is
 # page-level as the policy above allows, bound to the banner copy by #53.
 # Neither carries the link's text.
+# The last ten phrases, login's four, read-article's four, post-comment's and
+# publish-article's, were accepted by the maintainer 2026-12-08 (#327's
+# round), each as recorded: each names its role's element by what it does or
+# where it sits, carries no label, and selects no copy REVIEW rejects. The
+# signed-out prompt's phrase says who it is for ("visitors who are not signed
+# in"), not the prompt's text.
 ALIASES = {
     "the article title heading at the top of the article page": "article banner title heading",
     "the author name on the most recently posted comment under the article": "new comment card author link",
@@ -321,6 +353,16 @@ ALIASES = {
     "the list of tags belonging to the article": "article tag list",
     "the author name on the newly posted comment under the article": "new comment card author link",
     "the author name link in the article's byline on the article page": "article banner author link",
+    "the row of feed tabs above the article list on the home page": "feed tabs",
+    "the header link to the article editor": "header new-article link",
+    "the header link to the page for editing the user's account options": "header settings link",
+    "the header link to the login page": "header sign-in link",
+    "the author name in the article header meta area": "article banner author link",
+    "the publication date in the article header meta area": "article banner publication date",
+    "the list of tags of the article": "article tag list",
+    "the prompt in the comments area for visitors who are not signed in": PROMPT,
+    "the author name on the newly added comment, the one just posted, in the comment list under the article": "new comment card author link",
+    "the article body content on the article page": "article body",
 }
 # The favorite plan's reload condition, as recorded (an alias of RELOAD).
 RELOAD_RECORDED = (
