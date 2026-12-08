@@ -127,6 +127,20 @@ def journal_line(entry: Mapping[str, object]) -> str:
     return json.dumps(entry, sort_keys=True)
 
 
+def unprintable_escaped(text: str) -> str:
+    """`text`, JSON, with each character `str.isprintable` rejects in JSON's
+    own escape, as `json.dumps` writes it in ASCII (`\\u202e`, and a pair of
+    them past the BMP), so a reader of the JSON gets the same value. Two are
+    left: a line feed, which only the indentation writes raw, and a lone
+    surrogate, which has no UTF-8 form and so is refused when written."""
+    return "".join(
+        char
+        if char.isprintable() or char == "\n" or "\ud800" <= char <= "\udfff"
+        else json.dumps(char)[1:-1]
+        for char in text
+    )
+
+
 def require_clean(redactor: Redactor, place: str) -> LineCheck:
     """A check that refuses text holding any spelling of a value `redactor`
     binds, with a `RefusedWriteError` naming `place`, never the value."""
@@ -222,6 +236,7 @@ class RunRecord:
         *,
         check: LineCheck | None = None,
         sort_keys: bool = True,
+        escape_unprintable: bool = False,
     ) -> Path:
         """Write `document` to the record as the JSON file `name`, once: a
         record keeps what a run wrote, so a second write of a name is a
@@ -236,8 +251,16 @@ class RunRecord:
         n); a scan that breaks the JSON is refused.
 
         With a `check`, the JSON goes to `check` instead of the scan, and
-        is written as `check` saw it, with a final newline, or not at all."""
+        is written as `check` saw it, with a final newline, or not at all.
+
+        With `escape_unprintable`, every character of the JSON that
+        `str.isprintable` rejects is written as `json.dumps` writes it in
+        ASCII, before the check or the scan sees it (`unprintable_escaped`): a
+        repair's record keeps a page's controls visible and its values exact
+        (ADR-0024's #350 amendment)."""
         text = json.dumps(document, indent=2, sort_keys=sort_keys, ensure_ascii=False)
+        if escape_unprintable:
+            text = unprintable_escaped(text)
         if check is not None:
             check(text)
             return self._create(name, text + "\n")

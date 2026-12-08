@@ -2,6 +2,12 @@
 §7) at `<spec root>/.compiled/<spec id>.json`, only under the spec's
 publication lock, `<spec root>/.aqa/locks/<spec id>.lock`.
 
+The text is the script's JSON (`published_text`), indented, with a final
+newline, and every character `str.isprintable` rejects but the indentation's
+line feeds written as JSON's own escape, so a locator a page wrote a control
+into, or a meaning the model did, reads back exact and shows in a diff
+(ADR-0024's #351 amendment). Explore and `aqa heal apply` write that one form.
+
 The lock is taken without blocking the event loop, before the run's
 deadline and within `LOCK_SECONDS`. Inside it, with no `await` until it is
 released, the spec and the project config are read again, and the script
@@ -46,7 +52,7 @@ from aqa_core.project import (
 )
 from aqa_core.spec import Spec
 
-from aqa_runner.run_record import LineCheck
+from aqa_runner.run_record import LineCheck, unprintable_escaped
 
 # How long publication waits for another writer's lock, at most, and how
 # often it tries it meanwhile.
@@ -121,14 +127,20 @@ def publication(root: Path, spec: Spec) -> Publication:
 
 
 def published_text(script: CompiledScript) -> str:
-    """The exact text a compiled script is published as: JSON without null
-    fields, indented for reviewable diffs, with a final newline."""
+    """The exact text a compiled script is published as: `document_text` of
+    its JSON without null fields."""
     return document_text(script.model_dump(mode="json", exclude_none=True))
 
 
 def document_text(document: object) -> str:
-    """`document` in the form a compiled script is published in."""
-    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    """`document` in the form a compiled script is published in: JSON indented
+    for reviewable diffs, with a final newline, printable non-ASCII text as
+    written and every other character `str.isprintable` rejects as JSON's own
+    escape (`run_record.unprintable_escaped`), so a page's controls show in a
+    diff and the file reads back to `document` (ADR-0024's #351 amendment)."""
+    return (
+        unprintable_escaped(json.dumps(document, indent=2, ensure_ascii=False)) + "\n"
+    )
 
 
 async def publish(

@@ -29,7 +29,7 @@ from playwright.async_api import ElementHandle, Error, Page
 from pydantic_core import PydanticSerializationError
 
 from aqa_runner import reasons
-from aqa_runner.admission import Targeted, accepted
+from aqa_runner.admission import Targeted, admissible
 from aqa_runner.binding import is_among, same_element
 from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession
@@ -82,12 +82,22 @@ _UNHEARD: Final = (
     "network: the egress proxy didn't hear every write from the step's dispatch on"
 )
 _WROTE: Final = "network: a write request"
+# A write the egress proxy held while the step ran (ADR-0024's #332 amendment).
+_HELD: Final = (
+    "network: a write request, held by the egress proxy, so it never reached the app"
+)
 _TUNNEL: Final = (
     "network: an encrypted or WebSocket connection was open, which the egress "
     "proxy can't read"
 )
 _NAVIGATED: Final = "page: the page's main frame navigated"
 _UNKEPT: Final = "settle: the step kept no settle window or settling to read"
+# Why a step a repair inserted didn't run once the session had a tunnel open,
+# in fixed words (ADR-0024's #335 amendment).
+_TUNNELLED: Final = (
+    "a repair inserted this step while an encrypted or WebSocket connection was "
+    "open, which the egress proxy can't read or hold, so the step did not run"
+)
 
 
 @dataclass(frozen=True)
@@ -131,16 +141,29 @@ type At = StepAt | AssertionAt
 @dataclass(frozen=True)
 class Drift:
     """Where a replay paused, for its repair: a deep copy of what drifted;
-    each locator's miss; a deep copy of the script in use, the committed one
-    or an earlier repair's, so an edit to either reaches nothing replay holds;
-    the live session, which the repair observes through and dispatches nothing
-    with; and whether something has interrupted the run by now."""
+    each locator's miss, which says whether its target is covered (`covered`);
+    a deep copy of the script in use, the committed one or an earlier
+    repair's, so an edit to either reaches nothing replay holds; the live
+    session, which the repair observes through and dispatches nothing with;
+    and whether something has interrupted the run by now."""
 
     at: At
     misses: tuple[Miss, ...]
     script: CompiledScript
     session: BrowserSession
     interrupted: Callable[[], bool]
+
+
+def covered(drift: Drift) -> StepAt | None:
+    """`drift`'s step when its target is covered, or None (ADR-0024's #335
+    amendment): every locator found it, and none could act on it, as under a
+    dialog. A disabled target, or one hidden by CSS, that every locator finds
+    misses the same way. A check's target is never covered, since only an
+    action needs its element actionable."""
+    at = drift.at
+    if not isinstance(at, StepAt) or not drift.misses:
+        return None
+    return at if all(miss == "not actionable" for miss in drift.misses) else None
 
 
 @dataclass(frozen=True)
@@ -260,7 +283,9 @@ class Handing:
         ran: Sequence[Step],
     ) -> Repaired:
         """The repair of `at`, whose repair offered `offered`, recorded in
-        `repairs/<at.key>.json`: taken, as the loader reads its JSON, once
+        `repairs/<at.key>.json`, which keeps every non-printable character as
+        JSON's escape, so a locator a page wrote one into reads back exact
+        (ADR-0024's #350 amendment): taken, as the loader reads its JSON, once
         nothing refuses it, or given up, with neither problems nor a script,
         when the loader reads it as `in_use`, the script the repair was
         handed a copy of. The first of these to find problems refuses it, and
@@ -269,13 +294,16 @@ class Handing:
         the loader's rules, which a `model_copy` skips; the heal-patch
         validator, against `committed`; what ran stays as it ran
         (`_ran_problems`), since the run goes on after it; replay's own
-        admission (`accepted`); and the record, which checks the document as
-        written and refuses one that spells a bound value, so nothing runs
-        that isn't recorded. The refusal is recorded through the same check,
-        which raises `RefusedWriteError` when the document still spells a
-        value once its problems are scanned: a miss or a scan's marker can.
-        The validator searches text checks' patterns in a child process, so it
-        runs off the loop, which keeps the proxy serving."""
+        admission (`admissible`), the one `aqa heal apply` runs, so an added
+        target, which carries no contract, is refused when a subject row
+        governs its meaning (ADR-0024's #332 amendment); and the
+        record, which checks the document as written and refuses one that
+        spells a bound value, so nothing runs that isn't recorded. The
+        refusal is recorded through the same check, which raises
+        `RefusedWriteError` when the document still spells a value once its
+        problems are scanned: a miss or a scan's marker can. The validator
+        searches text checks' patterns in a child process, so it runs off the
+        loop, which keeps the proxy serving."""
         record = self.record
         name = f"repairs/{at.key}.json"
         clean = require_clean(record.redactor, name)
@@ -290,7 +318,12 @@ class Handing:
             patched = parse_compiled(text, self.config, source=Path(name))
             if patched.model_dump(mode="json") == in_use.model_dump(mode="json"):
                 gave_up = Repaired(at, misses, (), None, offered.basis)
-                record.write(name, _repair_record(gave_up), check=clean)
+                record.write(
+                    name,
+                    _repair_record(gave_up),
+                    check=clean,
+                    escape_unprintable=True,
+                )
                 return gave_up
             problems = await asyncio.to_thread(
                 heal_patch_problems, self.committed, patched
@@ -298,9 +331,11 @@ class Handing:
             if not problems:
                 problems = _ran_problems(patched, in_use, ran, at)
             if not problems:
-                accepted(patched, self.spec)
+                admissible(patched, self.spec, self.config)
                 taken = Repaired(at, misses, (), patched, offered.basis)
-                record.write(name, _repair_record(taken), check=clean)
+                record.write(
+                    name, _repair_record(taken), check=clean, escape_unprintable=True
+                )
                 return taken
         except PydanticSerializationError:
             problems = [
@@ -327,7 +362,10 @@ class Handing:
         scanned = tuple(redactor.redact(problem) for problem in problems)
         refused = Repaired(at, misses, scanned, None, basis)
         self.record.write(
-            name, _repair_record(refused), check=require_clean(redactor, name)
+            name,
+            _repair_record(refused),
+            check=require_clean(redactor, name),
+            escape_unprintable=True,
         )
         return refused
 
@@ -393,6 +431,18 @@ def added_target_refusal(
     return redactor.redact(_UNVOUCHED)
 
 
+def tunnelled_refusal(session: BrowserSession, *, inserted: bool) -> Redacted | None:
+    """Why a step a repair `inserted` may not run on `session`, or None, read
+    right before its intent, with no `await` between, so a refusal leaves
+    nothing to resolve (ADR-0024's #335 amendment): the session already has a
+    tunnel open (`BrowserSession.tunnelled`), whose bytes the egress proxy
+    can't read or hold, so the step's write could reach the app. A committed
+    step is never refused this way. Scanned with the session's redactor."""
+    if inserted and session.tunnelled:
+        return session.redactor.redact(_TUNNELLED)
+    return None
+
+
 async def _refusal(
     page: Page, step: Targeted | None, element: ElementHandle, committed: Target
 ) -> str | None:
@@ -443,6 +493,27 @@ async def _found_alone(page: Page, element: ElementHandle, committed: Target) ->
     return False
 
 
+async def found_by_the_script(
+    page: Page, element: ElementHandle, script: CompiledScript
+) -> bool:
+    """Whether some locator of a target of `script`, alone, under that target's
+    own contract, finds `element` for an assertion, which needs it attached,
+    not actionable (ADR-0024's #335 amendment). A heal adds a target only for
+    an element none finds, so it never names a committed target's element
+    under a new name, and never the covered target itself."""
+    for target in script.targets.values():
+        for locator in target.locators:
+            alone = target.model_copy(update={"locators": (locator,)})
+            found = await resolve(page, alone, "assertion")
+            if isinstance(found, Resolved):
+                try:
+                    if await same_element(element, found.element):
+                        return True
+                finally:
+                    await found.element.dispose()
+    return False
+
+
 def inserted_failure(
     window: Window | None, settled: Settled | None, redactor: Redactor
 ) -> Redacted | None:
@@ -450,12 +521,16 @@ def inserted_failure(
     and whose settling ended `settled`, didn't show it changed nothing, or None
     when it did (ADR-0024's #246 amendment): settling ended `idle`, the egress
     proxy heard every write from the window's opening on and read none, no
-    tunnel was open, and the page's main frame didn't navigate. Each that
-    fails is named, scanned with `redactor`, the session's. A step that kept
-    no window or no settling fails with that alone, since nothing else can be
-    read: missing evidence never passes it. Only the step's own window
-    counts: the one before belongs to the step that opened it, and later ones
-    open after the next step ran."""
+    tunnel was open, and the page's main frame didn't navigate. A write the
+    proxy held, as it holds each one the step sends (ADR-0024's #332
+    amendment), fails it too, in words of its own; a write it let go on,
+    which a working hold leaves none of, keeps the plain words, so a hold
+    missed still fails closed. Each that fails is named, scanned with
+    `redactor`, the session's. A step that kept no window or no settling
+    fails with that alone, since nothing else can be read: missing evidence
+    never passes it. Only the step's own window counts: the one before
+    belongs to the step that opened it, and later ones open after the next
+    step ran."""
     if window is None or settled is None:
         return redactor.redact(_UNSHOWN + _UNKEPT)
     unshown = [
@@ -464,6 +539,7 @@ def inserted_failure(
             (_BUSY, settled != "idle"),
             (_UNHEARD, not window.heard),
             (_WROTE, window.wrote),
+            (_HELD, window.held),
             (_TUNNEL, window.tunnelled),
             (_NAVIGATED, window.navigated),
         )
