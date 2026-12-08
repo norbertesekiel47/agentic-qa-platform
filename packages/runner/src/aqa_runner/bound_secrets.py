@@ -161,9 +161,9 @@ def _value_problem(value: str) -> str | None:
         return "must have at least 4 bytes after trimming in UTF-8 and, when encodable, Latin-1"
     if _short(GAP.sub("", trimmed).strip(VALUE_WHITESPACE)):
         return (
-            "must have at least 4 bytes without Unicode's default-ignorable and "
-            "private-use characters in UTF-8 and, when encodable, Latin-1, since "
-            "a page can leave them out"
+            "must have at least 4 bytes without Unicode's default-ignorable, "
+            "private-use and C1 control characters in UTF-8 and, when encodable, "
+            "Latin-1, since a page can leave them out"
         )
     return None
 

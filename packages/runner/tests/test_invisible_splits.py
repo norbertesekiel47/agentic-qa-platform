@@ -1,11 +1,13 @@
-"""A bound value a page splits with gaps (#53 ZW, #195; ADR-0026's #53 ZW
-amendment): Unicode's default-ignorable code points, which show nothing, and
-its private-use code points, which mean nothing of their own; the set
-Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches. The scan
-finds the value with any run of them between any two of its characters, each
-in any spelling the scan finds a value's own characters in, and replaces only
-the value's span. So only the marker reaches the model: in a snapshot, a
-field the page reflects, a part's line, a request and a tool's refusal."""
+"""A bound value a page splits with gaps (#53 ZW, #195, #347; ADR-0026's #53
+ZW and #347 amendments): Unicode's default-ignorable code points, which show
+nothing, and its private-use code points, which mean nothing of their own,
+the set Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches; and
+the C1 control characters, U+0080 to U+009F, which Playwright's snapshot and
+Python's repr write as `\\x9b`. The scan finds the value with any run of them
+between any two of its characters, each in any spelling the scan finds a
+value's own characters in, and replaces only the value's span. So only the
+marker reaches the model: in a snapshot, a field the page reflects, a part's
+line, a request and a tool's refusal."""
 
 import asyncio
 import json
@@ -37,6 +39,9 @@ ZWJ = "\N{ZERO WIDTH JOINER}"
 ZWSP = "\N{ZERO WIDTH SPACE}"
 SHY = "\N{SOFT HYPHEN}"
 BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
+# C1 controls: #347's, and the one Python's str.split takes for whitespace.
+CSI = "\N{CONTROL SEQUENCE INTRODUCER}"
+NEL = "\N{NEXT LINE}"
 # Private-use characters: one of the BMP's, one of plane 15's.
 PUA = chr(0xE001)
 PLANE15 = chr(0xF0041)
@@ -61,10 +66,13 @@ def exactly(text: str) -> str:
     return f"^{re.escape(text)}$"
 
 
-# The first and last code point of each range of Unicode 16's
-# Default_Ignorable_Code_Point (DerivedCoreProperties.txt) and of its
-# private-use areas.
+# The first and last code point of the C1 controls (with U+009B, #347's),
+# and of each range of Unicode 16's Default_Ignorable_Code_Point
+# (DerivedCoreProperties.txt) and of its private-use areas.
 EDGES = [
+    0x0080,
+    0x009B,
+    0x009F,
     0x00AD,
     0x034F,
     0x061C,
@@ -330,8 +338,8 @@ def test_saved_evidence_holds_the_marker(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "between",
-    [ZWJ, ZWSP, SHY, PUA, PLANE15],
-    ids=["U+200D", "U+200B", "U+00AD", "U+E001", "U+F0041"],
+    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI],
+    ids=["U+200D", "U+200B", "U+00AD", "U+E001", "U+F0041", "U+009B"],
 )
 def test_a_tool_error_quoting_a_split_value_says_only_its_marker(between: str) -> None:
     quoted = RefError(f"{split(between)!r} isn't a ref in the current snapshot")
@@ -420,6 +428,66 @@ def test_a_value_split_on_the_page_reaches_the_snapshot_as_its_marker() -> None:
     )
 
 
+# Written raw: HTML reads a character reference to a C1 control as
+# Windows-1252 does, so `&#155;` puts U+203A on the page and `&#133;` U+2026.
+C1_PAGE = UTF8 + "".join(
+    f"<p>{name}: {split(control)}</p>"
+    f'<button aria-label="{split(control)}">b {name}</button>'
+    f'<input aria-label="f {name}" value="{split(control)}">'
+    f'<a href="/q?v={split(control)}">l {name}</a>'
+    for name, control in (("CSI", CSI), ("NEL", NEL))
+)
+
+
+def test_a_value_a_c1_control_splits_on_the_page_reaches_the_snapshot_as_its_marker() -> (
+    None
+):
+    async def scenario(session: BrowserSession) -> tuple[list[str], str]:
+        await put(session, C1_PAGE)
+        held: list[str] = await session.page.evaluate(
+            """() => [...document.querySelectorAll('p, button, input, a')].map(
+                (element) => ({
+                    P: element.textContent,
+                    BUTTON: element.getAttribute('aria-label'),
+                    INPUT: element.value,
+                    A: element.getAttribute('href'),
+                })[element.tagName]
+            )"""
+        )
+        return held, await session.snapshot()
+
+    held, snapshot = in_session(scenario, scan())
+
+    # The page holds U+009B and U+0085 themselves, not U+203A or U+2026.
+    assert held == [
+        f"CSI: {split(CSI)}",
+        split(CSI),
+        split(CSI),
+        f"/q?v={split(CSI)}",
+        f"NEL: {split(NEL)}",
+        split(NEL),
+        split(NEL),
+        f"/q?v={split(NEL)}",
+    ]
+    # Playwright writes a C1 control in a value as `\x9b`, inside double
+    # quotes, and in a key's name as itself, inside single quotes.
+    assert snapshot == "\n".join(
+        [
+            "- generic [active] [ref=e1]:",
+            f'  - paragraph [ref=e2]: "CSI: {MARKER}"',
+            f"  - 'button \"{MARKER}\" [ref=e3]': b CSI",
+            f'  - textbox "f CSI" [ref=e4]: "{MARKER}"',
+            '  - link "l CSI" [ref=e5] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e6]: "NEL: {MARKER}"',
+            f"  - 'button \"{MARKER}\" [ref=e7]': b NEL",
+            f'  - textbox "f NEL" [ref=e8]: "{MARKER}"',
+            '  - link "l NEL" [ref=e9] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+        ]
+    )
+
+
 REFLECTS = (
     UTF8
     + '<label>Password <input id="password" type="password"></label>'
@@ -496,12 +564,20 @@ def test_an_action_argument_holding_a_split_value_is_refused_before_its_intent(
     assert read_steps(app.record) == []
 
 
-def test_the_scans_gaps_are_chromiums_default_ignorable_and_private_use_sets() -> None:
+def test_the_scans_gaps_are_chromiums_default_ignorable_and_private_use_sets_and_the_c1_controls() -> (
+    None
+):
+    """`GAP` matches exactly the code points, every one but the surrogates,
+    that Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches, and
+    U+0080 to U+009F, the C1 controls (#347), named by their range since
+    `\\p{Cc}` would take in the C0 controls and U+007F too."""
+
     async def scenario(session: BrowserSession) -> list[list[int]]:
         await put(session, "<p>x</p>")
         ranges: list[list[int]] = await session.page.evaluate(
             """() => {
-                const gap = /[\\p{Default_Ignorable_Code_Point}\\p{Co}]/u, ranges = [];
+                const gap = /[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0080-\\u009f]/u,
+                    ranges = [];
                 for (let point = 0; point <= 0x10ffff; point++) {
                     if (point >= 0xd800 && point <= 0xdfff) continue;
                     if (!gap.test(String.fromCodePoint(point))) continue;
@@ -538,6 +614,9 @@ def test_a_gap_inside_a_whitespace_run_is_still_the_value() -> None:
     # A gap never stands in for whitespace the value holds.
     assert scan("fake secret-49").redact(f"fake{ZWJ}secret-49") == (
         f"fake{ZWJ}secret-49"
+    )
+    assert scan("fake secret-49").redact(f"fake{CSI}secret-49") == (
+        f"fake{CSI}secret-49"
     )
 
 
