@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from packages.runner.tests.pilot_plan_oracles import (
     ALIASES,
     LOGIN_ROOT_FRAGMENT_KEY,
+    LOGIN_ROOT_FRAGMENT_QUERY_KEY,
     LOGIN_ROOT_KEY,
     PROMPT,
     PROMPT_WITH_COMMENT,
@@ -729,6 +730,82 @@ def test_login_accepts_the_reviewed_fragment_root_pattern() -> None:
         [PlannedCheck(check="url_matches", pattern=LOGIN_ROOT_FRAGMENT_KEY)],
     )
     assert plan_problems("login", plan) == ()
+
+
+def test_login_accepts_the_reviewed_fragment_and_query_root_pattern() -> None:
+    plan = replace_checks(
+        login(),
+        0,
+        [PlannedCheck(check="url_matches", pattern=LOGIN_ROOT_FRAGMENT_QUERY_KEY)],
+    )
+    assert plan_problems("login", plan) == ()
+
+
+def test_login_fourth_root_pattern_admits_only_what_the_second_admits() -> None:
+    admitted = [
+        "http://h",
+        "http://h/",
+        "http://h:3000/",
+        "http://h/#",
+        "http://h/#/",
+        "http://h/?a=1",
+        "http://h/#/?a=1",
+    ]
+    refused = [
+        "http://h/login",
+        "http://h/article/x",
+        "http://h//",
+        "http://h/#/login",
+        "http://h/#frag",
+    ]
+    for pattern in (LOGIN_ROOT_FRAGMENT_QUERY_KEY, LOGIN_ROOT_KEY):
+        assert [asyncio.run(url_matches(pattern, url)) for url in admitted] == [
+            True
+        ] * len(admitted)
+    assert [
+        asyncio.run(url_matches(LOGIN_ROOT_FRAGMENT_QUERY_KEY, url)) for url in refused
+    ] == [False] * len(refused)
+
+
+def test_read_article_accepts_the_comment_and_its_author_on_the_list() -> None:
+    plan = replace_checks(
+        article(),
+        5,
+        [
+            text("article comment list", "Deterministic data helped us most."),
+            text("article comment list", "reader"),
+        ],
+    )
+    assert plan_problems("read-article", plan) == ()
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        [text("article comment list", "reader")],
+        [
+            text("article comment list", "Deterministic data helped us most."),
+            text("article comment list", "anna"),
+        ],
+        [
+            text("article comment list", "Deterministic data helped us most."),
+            text("new comment card author link", "reader"),
+        ],
+        [
+            PlannedCheck(
+                check="text_visible", text="Deterministic data helped us most."
+            ),
+            text("article comment list", "reader"),
+        ],
+    ],
+)
+def test_read_article_row_five_has_no_other_second_key(
+    checks: list[PlannedCheck],
+) -> None:
+    plan = replace_checks(article(), 5, checks)
+    assert plan_problems("read-article", plan) == (
+        "read-article/5: establishing checks differ",
+    )
 
 
 def test_login_accepts_the_feed_tabs_check_for_your_feed() -> None:

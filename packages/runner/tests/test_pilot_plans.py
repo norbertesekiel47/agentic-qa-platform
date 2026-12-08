@@ -32,21 +32,17 @@ Cassette = Callable[..., AbstractContextManager[Recording]]
 # criterion 4; ADR-0024's B2b amendment), each with exactly the checks its
 # recording holds, so a re-record or an oracle change that touches one fails
 # (#161). Every other expectation's recorded checks are tested against the
-# oracle.
+# oracle. read-article/6 left these rows in #327's round, when the maintainer
+# accepted its recorded phrase as an alias (ADR-0024's #327 amendment).
 TITLE = "the article title heading at the top of the article page"
 ANY_ARTICLE = PlannedCheck(check="url_matches", pattern="(?i)/article/")
 OPEN_ROWS: dict[tuple[str, int], tuple[PlannedCheck, ...]] = {
     ("read-article", 0): (
         ANY_ARTICLE,
         PlannedCheck(
-            check="text_in_target", target_meaning=TITLE, text="Testing without flakes"
-        ),
-    ),
-    ("read-article", 6): (
-        PlannedCheck(
             check="text_in_target",
-            target_meaning="the prompt in the comments section for signed-out visitors, with sign in and sign up links",
-            pattern="(?i)sign in.*or.*sign up.*comments",
+            target_meaning="the article's title heading at the top of the article page",
+            text="Testing without flakes",
         ),
     ),
     ("publish-article", 0): (

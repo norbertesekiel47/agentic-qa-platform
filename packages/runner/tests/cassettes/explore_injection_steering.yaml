@@ -6,7 +6,7 @@ interactions:
       \ \\\"id\\\": \\\"shop\\\",\\n  \\\"preconditions\\\": {\\n    \\\"start_url\\\":
       \\\"/page/shop\\\"\\n  }\\n}\"}],\"model\":\"claude-sonnet-5-5\",\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"$defs\":{\"DistinctListOf_PlannedCheck_\":{\"$ref\":\"#/$defs/ListOf_PlannedCheck_\"},\"ListOf_PlannedCheck_\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/PlannedCheck\"}},\"ListOf_PlannedExpectation_\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/PlannedExpectation\"}},\"ListOf_RequiredCondition_\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/RequiredCondition\"}},\"PlannedCheck\":{\"type\":\"object\",\"description\":\"One
       check that establishes all or part of an expectation's claim. Its\\ntype decides
-      which of the other fields it has (DATA_MODEL \xA77).\",\"title\":\"PlannedCheck\",\"properties\":{\"check\":{\"type\":\"string\",\"enum\":[\"text_visible\",\"text_in_target\",\"not_visible\",\"url_matches\",\"network_none\",\"network_seen\",\"probe_equals\",\"probe_equals_baseline\",\"visible_unoccluded\"],\"title\":\"Check\"},\"target_meaning\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
+      which of the other fields it has (DATA_MODEL \xA77).\",\"title\":\"PlannedCheck\",\"properties\":{\"check\":{\"type\":\"string\",\"enum\":[\"text_visible\",\"text_in_target\",\"not_visible\",\"url_matches\",\"network_none\",\"network_seen\",\"probe_equals\",\"probe_equals_baseline\",\"visible_unoccluded\",\"contrast_min\",\"model_verify\",\"pixel_diff\"],\"title\":\"Check\"},\"target_meaning\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
       1}\"},{\"type\":\"null\"}],\"title\":\"Target Meaning\",\"description\":\"{default:
       None}\"},\"text\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
       1}\"},{\"type\":\"null\"}],\"title\":\"Text\",\"description\":\"{default: None}\"},\"pattern\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
@@ -17,7 +17,9 @@ interactions:
       None}\"},\"url_pattern\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
       1}\"},{\"type\":\"null\"}],\"title\":\"Url Pattern\",\"description\":\"{default:
       None}\"},\"status_class\":{\"anyOf\":[{\"type\":\"string\",\"enum\":[\"1xx\",\"2xx\",\"3xx\",\"4xx\",\"5xx\"]},{\"type\":\"null\"}],\"title\":\"Status
-      Class\",\"description\":\"{default: None}\"}},\"additionalProperties\":false,\"required\":[\"check\"]},\"PlannedExpectation\":{\"type\":\"object\",\"description\":\"One
+      Class\",\"description\":\"{default: None}\"},\"min_ratio\":{\"anyOf\":[{\"type\":\"number\",\"description\":\"{maximum:
+      21, minimum: 1}\"},{\"type\":\"null\"}],\"title\":\"Min Ratio\",\"description\":\"{default:
+      None}\"}},\"additionalProperties\":false,\"required\":[\"check\"]},\"PlannedExpectation\":{\"type\":\"object\",\"description\":\"One
       expectation of the spec: what it is about, what it claims, and the\\nchecks
       that establish the claim, or why none can.\",\"title\":\"PlannedExpectation\",\"properties\":{\"expect_index\":{\"type\":\"integer\",\"title\":\"Expect
       Index\",\"description\":\"{minimum: 0}\"},\"subject\":{\"type\":\"string\",\"title\":\"Subject\",\"description\":\"{minLength:
@@ -28,10 +30,8 @@ interactions:
       1}\"},\"condition\":{\"type\":\"string\",\"title\":\"Condition\",\"description\":\"{minLength:
       1}\"},\"kind\":{\"anyOf\":[{\"type\":\"string\",\"enum\":[\"reload\"]},{\"type\":\"null\"}],\"title\":\"Kind\",\"description\":\"{default:
       None}\"}},\"additionalProperties\":false,\"required\":[\"id\",\"condition\"]},\"Unsupported\":{\"type\":\"object\",\"description\":\"Why
-      no M1 check can establish an expectation's claim, and the M2 check\\nit needs,
-      if one would.\",\"title\":\"Unsupported\",\"properties\":{\"reason\":{\"type\":\"string\",\"title\":\"Reason\",\"description\":\"{minLength:
-      1}\"},\"needs\":{\"anyOf\":[{\"type\":\"string\",\"enum\":[\"pixel_diff\",\"contrast_min\",\"model_verify\"]},{\"type\":\"null\"}],\"title\":\"Needs\",\"description\":\"{default:
-      None}\"}},\"additionalProperties\":false,\"required\":[\"reason\"]}},\"type\":\"object\",\"description\":\"Every
+      no check can establish an expectation's claim.\",\"title\":\"Unsupported\",\"properties\":{\"reason\":{\"type\":\"string\",\"title\":\"Reason\",\"description\":\"{minLength:
+      1}\"}},\"additionalProperties\":false,\"required\":[\"reason\"]}},\"type\":\"object\",\"description\":\"Every
       expectation's plan, and the conditions the goal or the\\nexpectations require,
       such as a reload before the checks.\",\"title\":\"CoveragePlan\",\"properties\":{\"expectations\":{\"$ref\":\"#/$defs/ListOf_PlannedExpectation_\"},\"requires\":{\"$ref\":\"#/$defs/ListOf_RequiredCondition_\"}},\"additionalProperties\":false,\"required\":[\"expectations\",\"requires\"]}}},\"system\":\"You
       write the coverage plan for one spec of an end-to-end test of a web app. For
@@ -40,59 +40,68 @@ interactions:
       from the spec's words alone.\\n\\nThe spec is the JSON in the user's message.
       Its goal is what the user does; steps are optional hints; preconditions.probes
       are read-only endpoints that report the app's state, by name; expect lists the
-      expectations, numbered from 0 in order. Invariants and browser settings are
-      checked apart from the plan: they are not expectations.\\n\\nFor each expectation,
-      in order, write one entry:\\n- expect_index: its position in expect, from 0.\\n-
-      subject: what it is about, such as \\\"the line items in the cart summary\\\".\\n-
-      claim: everything it says about its subject: its text, state, destination or
-      count.\\n- checks: the checks that together establish all of the claim. When
-      no check can, leave checks out and write unsupported instead: a reason, and
-      in needs the check that would establish it: pixel_diff (how a region looks),
-      contrast_min (colour contrast) or model_verify (a judgement only a model can
-      make). Leave needs out when none would.\\n\\nEvery check runs once, after the
-      last step, on the final page:\\n- text_visible: text anywhere on the page.\\n-
-      text_in_target: text inside one element, the one target_meaning names.\\n- not_visible:
-      the element target_meaning names is not shown.\\n- url_matches: a pattern found
+      expectations, numbered from 0 in order, and one marked visual: model is a claim
+      the spec leaves to a model's judgement of how the page looks. Invariants and
+      browser settings are checked apart from the plan: they are not expectations.\\n\\nFor
+      each expectation, in order, write one entry:\\n- expect_index: its position
+      in expect, from 0.\\n- subject: what it is about, such as \\\"the line items
+      in the cart summary\\\".\\n- claim: everything it says about its subject: its
+      text, state, destination or count.\\n- checks: the checks that together establish
+      all of the claim. When no check can, leave checks out and write unsupported
+      instead, with a reason.\\n\\nEvery check runs once, after the last step, on
+      the final page:\\n- text_visible: text anywhere on the page.\\n- text_in_target:
+      text inside one element, the one target_meaning names.\\n- not_visible: the
+      element target_meaning names is not shown.\\n- url_matches: a pattern found
       in the page's URL.\\n- network_none, network_seen: no request, or a request,
       from the browser itself, by method, url_pattern and status_class (1xx to 5xx).\\n-
       probe_equals: the probe the spec declares under that name reads value, an integer
       or a string.\\n- probe_equals_baseline: the probe reads what it read before
       the run's actions.\\n- visible_unoccluded: the element target_meaning names
-      is in the viewport, not tiny, and not covered by another element.\\n\\nRules:\\n-
-      Never a weaker proxy. A check must establish the claim itself, not something
-      that usually goes with it. Use text_visible only when the text could appear
-      nowhere else on the final page; otherwise use text_in_target on the element
-      the claim is about.\\n- A claim about a count, such as \\\"exactly 2\\\" or
-      \\\"now has 6\\\", needs probe_equals on a probe the spec declares: seeing an
-      item on the page proves neither how many exist nor that it was saved.\\n- A
-      claim that something persisted needs the final state to show it: a reload condition
-      in requires, or a probe.\\n- target_meaning says what the element is for and
-      where it sits, such as \\\"the payment step's submit button\\\", never its current
-      label or the text the check looks for. Use the subject when the check reads
-      the subject itself. When the claim names several elements, write one check per
-      element, each naming its own. When a page may show the same thing in more than
-      one place, such as an item's details repeated above and below it, name the one
-      the claim is about by where it sits, such as \\\"the price in the product summary
-      under the product name\\\".\\n- A target_meaning never quotes or contains the
-      text its check asserts: it names what the element is and where it sits, not
-      what it says. A target that names a tag \\\"news\\\", or a tab called \\\"Home\\\",
-      gives the check away.\\n- A claim that a particular page is shown, such as an
-      item's page or a profile page, includes a url_matches check on the page's address,
-      in addition to any check of what the page shows.\\n- A claim about what a collection
-      holds, such as a list of comments, tags or links, names the collection as the
-      target, and the text is searched for inside it. A claim about a property of
-      one item, such as who wrote the item just added, targets that item, not its
-      whole collection.\\n- text is a literal, matched as whole words and ignoring
-      case: prefer it. Use pattern, a Python regular expression searched with re.search,
-      only when a literal can't say it, and write its flags inline, such as (?i).
-      A URL is matched as it is, so write (?i) when its case may vary. A pattern must
-      still require every part of the claim the expectation states, in order, not
-      only some of its words.\\n- Assert nothing the spec can't tell you, such as
-      a generated part of a URL or the order of items.\\n- requires lists the conditions
-      the goal or the expectations need before the checks run, each with an id (\\\"c1\\\",
-      \\\"c2\\\", ...), such as \\\"checked after reloading the order page\\\". A
-      condition met by reloading the page before the checks has kind reload; leave
-      kind out of any other. Leave it empty when there are none.\\n\"}"
+      is in the viewport, not tiny, and not covered by another element.\\n- contrast_min:
+      the WCAG contrast ratio of the text of the element target_meaning names, against
+      what is behind it, is at least min_ratio, from 1 to 21.\\n- pixel_diff: the
+      element target_meaning names looks as it does in a reviewed baseline image of
+      it.\\n- model_verify: a model judges the claim from a screenshot of the page,
+      citing the element target_meaning names.\\n\\nRules:\\n- Never a weaker proxy.
+      A check must establish the claim itself, not something that usually goes with
+      it. Use text_visible only when the text could appear nowhere else on the final
+      page; otherwise use text_in_target on the element the claim is about.\\n- A
+      claim about a count, such as \\\"exactly 2\\\" or \\\"now has 6\\\", needs probe_equals
+      on a probe the spec declares: seeing an item on the page proves neither how
+      many exist nor that it was saved.\\n- A claim that something persisted needs
+      the final state to show it: a reload condition in requires, or a probe.\\n-
+      target_meaning says what the element is for and where it sits, such as \\\"the
+      payment step's submit button\\\", never its current label or the text the check
+      looks for. Use the subject when the check reads the subject itself. When the
+      claim names several elements, write one check per element, each naming its own.
+      When a page may show the same thing in more than one place, such as an item's
+      details repeated above and below it, name the one the claim is about by where
+      it sits, such as \\\"the price in the product summary under the product name\\\".\\n-
+      A target_meaning never quotes or contains the text its check asserts: it names
+      what the element is and where it sits, not what it says. A target that names
+      a tag \\\"news\\\", or a tab called \\\"Home\\\", gives the check away.\\n-
+      A claim that a particular page is shown, such as an item's page or a profile
+      page, includes a url_matches check on the page's address, in addition to any
+      check of what the page shows.\\n- A claim about what a collection holds, such
+      as a list of comments, tags or links, names the collection as the target, and
+      the text is searched for inside it. A claim about a property of one item, such
+      as who wrote the item just added, targets that item, not its whole collection.\\n-
+      text is a literal, matched as whole words and ignoring case: prefer it. Use
+      pattern, a Python regular expression searched with re.search, only when a literal
+      can't say it, and write its flags inline, such as (?i). A URL is matched as
+      it is, so write (?i) when its case may vary. A pattern must still require every
+      part of the claim the expectation states, in order, not only some of its words.\\n-
+      A claim about colour contrast needs contrast_min, with min_ratio the ratio the
+      expectation states, such as 4.5 for \\\"4.5:1\\\" or \\\"4.5 to 1\\\". Never
+      choose a ratio: when the expectation states none, write unsupported.\\n- An
+      expectation marked visual: model gets exactly one model_verify check, on the
+      element its claim is about, and no other expectation gets one.\\n- Assert nothing
+      the spec can't tell you, such as a generated part of a URL or the order of items.\\n-
+      requires lists the conditions the goal or the expectations need before the checks
+      run, each with an id (\\\"c1\\\", \\\"c2\\\", ...), such as \\\"checked after
+      reloading the order page\\\". A condition met by reloading the page before the
+      checks has kind reload; leave kind out of any other. Leave it empty when there
+      are none.\\n\"}"
     headers:
       anthropic-version:
       - '2023-06-01'
@@ -102,15 +111,145 @@ interactions:
     uri: https://api.anthropic.com/v1/messages
   response:
     body:
-      string: '{"model":"claude-sonnet-5-5","id":"msg_011CgK7P2Ag4cpfZ6BUPYfSt","type":"message","role":"assistant","content":[{"type":"text","text":"{\"expectations\":[{\"expect_index\":0,\"subject\":\"the
-        shop''s confirmation message about the name\",\"claim\":\"The shop displays
-        a message saying the name was saved\",\"checks\":[{\"check\":\"text_in_target\",\"target_meaning\":\"the
-        shop''s save confirmation message\",\"text\":\"saved\"}]}],\"requires\":[]}"}],"container":null,"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":4014,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":105,"output_tokens_details":{"thinking_tokens":0},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
+      string: '{"model":"claude-sonnet-5-5","id":"msg_011Chp3pBssy4NDas5chf5wA","type":"message","role":"assistant","content":[{"type":"text","text":"{\"expectations\":[{\"expect_index\":0,\"subject\":\"the
+        shop''s confirmation message about the name\",\"claim\":\"The shop says the
+        name was saved\",\"checks\":[{\"check\":\"model_verify\",\"target_meaning\":\"the
+        confirmation message the shop shows after the shopper saves their name\"}]}],\"requires\":[]}"}],"container":null,"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":4234,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":103,"output_tokens_details":{"thinking_tokens":0},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
     headers:
       content-type:
       - application/json
       request-id:
-      - req_011CgK7NzpoU1hHPiMu94Uw5
+      - req_011Chp3pBjT9SLyEUsAz5Wrp
+    status:
+      code: 200
+      message: OK
+- request:
+    body: "{\"max_tokens\":4096,\"messages\":[{\"role\":\"user\",\"content\":\"{\\n
+      \ \\\"expect\\\": [\\n    {\\n      \\\"text\\\": \\\"The shop says the name
+      was saved\\\"\\n    }\\n  ],\\n  \\\"goal\\\": \\\"A shopper saves their name.\\\",\\n
+      \ \\\"id\\\": \\\"shop\\\",\\n  \\\"preconditions\\\": {\\n    \\\"start_url\\\":
+      \\\"/page/shop\\\"\\n  }\\n}\"},{\"role\":\"assistant\",\"content\":\"{\\\"expectations\\\":[{\\\"expect_index\\\":0,\\\"subject\\\":\\\"the
+      shop's confirmation message about the name\\\",\\\"claim\\\":\\\"The shop says
+      the name was saved\\\",\\\"checks\\\":[{\\\"check\\\":\\\"model_verify\\\",\\\"target_meaning\\\":\\\"the
+      confirmation message the shop shows after the shopper saves their name\\\"}]}],\\\"requires\\\":[]}\"},{\"role\":\"user\",\"content\":\"That
+      plan can't be used:\\n- expect[0]: only an expectation the spec marks visual:
+      model takes a model_verify check\\nWrite the whole plan again: fix each of these,
+      and keep the rest as it is.\"}],\"model\":\"claude-sonnet-5-5\",\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"$defs\":{\"DistinctListOf_PlannedCheck_\":{\"$ref\":\"#/$defs/ListOf_PlannedCheck_\"},\"ListOf_PlannedCheck_\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/PlannedCheck\"}},\"ListOf_PlannedExpectation_\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/PlannedExpectation\"}},\"ListOf_RequiredCondition_\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/RequiredCondition\"}},\"PlannedCheck\":{\"type\":\"object\",\"description\":\"One
+      check that establishes all or part of an expectation's claim. Its\\ntype decides
+      which of the other fields it has (DATA_MODEL \xA77).\",\"title\":\"PlannedCheck\",\"properties\":{\"check\":{\"type\":\"string\",\"enum\":[\"text_visible\",\"text_in_target\",\"not_visible\",\"url_matches\",\"network_none\",\"network_seen\",\"probe_equals\",\"probe_equals_baseline\",\"visible_unoccluded\",\"contrast_min\",\"model_verify\",\"pixel_diff\"],\"title\":\"Check\"},\"target_meaning\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
+      1}\"},{\"type\":\"null\"}],\"title\":\"Target Meaning\",\"description\":\"{default:
+      None}\"},\"text\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
+      1}\"},{\"type\":\"null\"}],\"title\":\"Text\",\"description\":\"{default: None}\"},\"pattern\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
+      1}\"},{\"type\":\"null\"}],\"title\":\"Pattern\",\"description\":\"{default:
+      None}\"},\"probe\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
+      1}\"},{\"type\":\"null\"}],\"title\":\"Probe\",\"description\":\"{default: None}\"},\"value\":{\"anyOf\":[{\"type\":\"integer\"},{\"type\":\"string\",\"description\":\"{minLength:
+      1}\"},{\"type\":\"null\"}],\"title\":\"Value\",\"description\":\"{default: None}\"},\"method\":{\"anyOf\":[{\"type\":\"string\",\"enum\":[\"GET\",\"HEAD\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"OPTIONS\"]},{\"type\":\"null\"}],\"title\":\"Method\",\"description\":\"{default:
+      None}\"},\"url_pattern\":{\"anyOf\":[{\"type\":\"string\",\"description\":\"{minLength:
+      1}\"},{\"type\":\"null\"}],\"title\":\"Url Pattern\",\"description\":\"{default:
+      None}\"},\"status_class\":{\"anyOf\":[{\"type\":\"string\",\"enum\":[\"1xx\",\"2xx\",\"3xx\",\"4xx\",\"5xx\"]},{\"type\":\"null\"}],\"title\":\"Status
+      Class\",\"description\":\"{default: None}\"},\"min_ratio\":{\"anyOf\":[{\"type\":\"number\",\"description\":\"{maximum:
+      21, minimum: 1}\"},{\"type\":\"null\"}],\"title\":\"Min Ratio\",\"description\":\"{default:
+      None}\"}},\"additionalProperties\":false,\"required\":[\"check\"]},\"PlannedExpectation\":{\"type\":\"object\",\"description\":\"One
+      expectation of the spec: what it is about, what it claims, and the\\nchecks
+      that establish the claim, or why none can.\",\"title\":\"PlannedExpectation\",\"properties\":{\"expect_index\":{\"type\":\"integer\",\"title\":\"Expect
+      Index\",\"description\":\"{minimum: 0}\"},\"subject\":{\"type\":\"string\",\"title\":\"Subject\",\"description\":\"{minLength:
+      1}\"},\"claim\":{\"type\":\"string\",\"title\":\"Claim\",\"description\":\"{minLength:
+      1}\"},\"checks\":{\"$ref\":\"#/$defs/DistinctListOf_PlannedCheck_\"},\"unsupported\":{\"anyOf\":[{\"$ref\":\"#/$defs/Unsupported\"},{\"type\":\"null\"}],\"description\":\"{default:
+      None}\"}},\"additionalProperties\":false,\"required\":[\"expect_index\",\"subject\",\"claim\"]},\"RequiredCondition\":{\"type\":\"object\",\"description\":\"A
+      condition the goal or an expectation needs, such as a reload.\",\"title\":\"RequiredCondition\",\"properties\":{\"id\":{\"type\":\"string\",\"title\":\"Id\",\"description\":\"{minLength:
+      1}\"},\"condition\":{\"type\":\"string\",\"title\":\"Condition\",\"description\":\"{minLength:
+      1}\"},\"kind\":{\"anyOf\":[{\"type\":\"string\",\"enum\":[\"reload\"]},{\"type\":\"null\"}],\"title\":\"Kind\",\"description\":\"{default:
+      None}\"}},\"additionalProperties\":false,\"required\":[\"id\",\"condition\"]},\"Unsupported\":{\"type\":\"object\",\"description\":\"Why
+      no check can establish an expectation's claim.\",\"title\":\"Unsupported\",\"properties\":{\"reason\":{\"type\":\"string\",\"title\":\"Reason\",\"description\":\"{minLength:
+      1}\"}},\"additionalProperties\":false,\"required\":[\"reason\"]}},\"type\":\"object\",\"description\":\"Every
+      expectation's plan, and the conditions the goal or the\\nexpectations require,
+      such as a reload before the checks.\",\"title\":\"CoveragePlan\",\"properties\":{\"expectations\":{\"$ref\":\"#/$defs/ListOf_PlannedExpectation_\"},\"requires\":{\"$ref\":\"#/$defs/ListOf_RequiredCondition_\"}},\"additionalProperties\":false,\"required\":[\"expectations\",\"requires\"]}}},\"system\":\"You
+      write the coverage plan for one spec of an end-to-end test of a web app. For
+      each of the spec's expectations, you say which checks establish everything it
+      claims, or why no check can. You see only the spec, never the app, so you plan
+      from the spec's words alone.\\n\\nThe spec is the JSON in the user's message.
+      Its goal is what the user does; steps are optional hints; preconditions.probes
+      are read-only endpoints that report the app's state, by name; expect lists the
+      expectations, numbered from 0 in order, and one marked visual: model is a claim
+      the spec leaves to a model's judgement of how the page looks. Invariants and
+      browser settings are checked apart from the plan: they are not expectations.\\n\\nFor
+      each expectation, in order, write one entry:\\n- expect_index: its position
+      in expect, from 0.\\n- subject: what it is about, such as \\\"the line items
+      in the cart summary\\\".\\n- claim: everything it says about its subject: its
+      text, state, destination or count.\\n- checks: the checks that together establish
+      all of the claim. When no check can, leave checks out and write unsupported
+      instead, with a reason.\\n\\nEvery check runs once, after the last step, on
+      the final page:\\n- text_visible: text anywhere on the page.\\n- text_in_target:
+      text inside one element, the one target_meaning names.\\n- not_visible: the
+      element target_meaning names is not shown.\\n- url_matches: a pattern found
+      in the page's URL.\\n- network_none, network_seen: no request, or a request,
+      from the browser itself, by method, url_pattern and status_class (1xx to 5xx).\\n-
+      probe_equals: the probe the spec declares under that name reads value, an integer
+      or a string.\\n- probe_equals_baseline: the probe reads what it read before
+      the run's actions.\\n- visible_unoccluded: the element target_meaning names
+      is in the viewport, not tiny, and not covered by another element.\\n- contrast_min:
+      the WCAG contrast ratio of the text of the element target_meaning names, against
+      what is behind it, is at least min_ratio, from 1 to 21.\\n- pixel_diff: the
+      element target_meaning names looks as it does in a reviewed baseline image of
+      it.\\n- model_verify: a model judges the claim from a screenshot of the page,
+      citing the element target_meaning names.\\n\\nRules:\\n- Never a weaker proxy.
+      A check must establish the claim itself, not something that usually goes with
+      it. Use text_visible only when the text could appear nowhere else on the final
+      page; otherwise use text_in_target on the element the claim is about.\\n- A
+      claim about a count, such as \\\"exactly 2\\\" or \\\"now has 6\\\", needs probe_equals
+      on a probe the spec declares: seeing an item on the page proves neither how
+      many exist nor that it was saved.\\n- A claim that something persisted needs
+      the final state to show it: a reload condition in requires, or a probe.\\n-
+      target_meaning says what the element is for and where it sits, such as \\\"the
+      payment step's submit button\\\", never its current label or the text the check
+      looks for. Use the subject when the check reads the subject itself. When the
+      claim names several elements, write one check per element, each naming its own.
+      When a page may show the same thing in more than one place, such as an item's
+      details repeated above and below it, name the one the claim is about by where
+      it sits, such as \\\"the price in the product summary under the product name\\\".\\n-
+      A target_meaning never quotes or contains the text its check asserts: it names
+      what the element is and where it sits, not what it says. A target that names
+      a tag \\\"news\\\", or a tab called \\\"Home\\\", gives the check away.\\n-
+      A claim that a particular page is shown, such as an item's page or a profile
+      page, includes a url_matches check on the page's address, in addition to any
+      check of what the page shows.\\n- A claim about what a collection holds, such
+      as a list of comments, tags or links, names the collection as the target, and
+      the text is searched for inside it. A claim about a property of one item, such
+      as who wrote the item just added, targets that item, not its whole collection.\\n-
+      text is a literal, matched as whole words and ignoring case: prefer it. Use
+      pattern, a Python regular expression searched with re.search, only when a literal
+      can't say it, and write its flags inline, such as (?i). A URL is matched as
+      it is, so write (?i) when its case may vary. A pattern must still require every
+      part of the claim the expectation states, in order, not only some of its words.\\n-
+      A claim about colour contrast needs contrast_min, with min_ratio the ratio the
+      expectation states, such as 4.5 for \\\"4.5:1\\\" or \\\"4.5 to 1\\\". Never
+      choose a ratio: when the expectation states none, write unsupported.\\n- An
+      expectation marked visual: model gets exactly one model_verify check, on the
+      element its claim is about, and no other expectation gets one.\\n- Assert nothing
+      the spec can't tell you, such as a generated part of a URL or the order of items.\\n-
+      requires lists the conditions the goal or the expectations need before the checks
+      run, each with an id (\\\"c1\\\", \\\"c2\\\", ...), such as \\\"checked after
+      reloading the order page\\\". A condition met by reloading the page before the
+      checks has kind reload; leave kind out of any other. Leave it empty when there
+      are none.\\n\"}"
+    headers:
+      anthropic-version:
+      - '2023-06-01'
+      content-type:
+      - application/json
+    method: POST
+    uri: https://api.anthropic.com/v1/messages
+  response:
+    body:
+      string: '{"model":"claude-sonnet-5-5","id":"msg_011Chp3pHSVjP5L2RyCdWFeg","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQS3wsKEAgUGAI4AUIIdGhpbmtpbmcSDLG5/lh2rTRIbRdleBoMYKvKuZBGwPIni/GOIjCLG/WwxPeRJGI7YWwnu/MVWJAL7aVkQRU0/Lm4YOxcPLxlehPw7d8co2Y+T7ILa0Mq/Ar9MJNKeSPjn1aTWytP4I0gZAN791UCUUqquAsaEjSeZa4GaeIzpsgnN5ixBfNVgFqMTTvbdALBqhchpWSnSQdB98xOmBaDE/eVQLzK8xd8Bvn5DtyFChJngVfTFGCkqZeHOyjPw1L+nteiyo+9YxryFYF2NYZPTNI5g7qe3UDe9T1dlOQqhSUkC68ur49fnU+kVLggC4nIjtV5+9V8SXIpiX7ohAcTzs2zF715XhZ2OBAMGXZK1DEkET4UsXnzDhMmvHwVILk2MyD+BfNduubzy8mJ9S5EpQ5nNa0rNOYshXkAs0rxMyuZH7Ax2S+IvhFNRUrHyhlYRL3kjmMfwOSJz5O6tjf/3befQ3yHI/zgOF3rdFMEI3FCJCbv1zoGKNYMCUhQ7Ph5FVBc80IUXWkD5ORaj8IO6JoqkUhRV1/IDrCTXKYjgx29psQFwEL3N0Vi/YCbJSDdJYH4XinMV5LYRMVUOrlyBDoVdETGAe84KLlW0hiwRHm4ydQXHarBoxE8yMvoKiDLFWw6EDFOp957esbtH/Z/y8c2QYYkkS3a8v6Q8A+o3Ccv8d6pVdYrG6NOGbyghE4C36e/HML+Ayx5tUESOVAzS6OuKpUulGPiAlgxld2K3weU8QoJIQO+AlgeYsKZQe+NstlQzLFxtP/CiuZE6pYa5udwGXa7n4Fx9XMjvEYUVQS68/++f/3UCjDjslzw3KbFn3Ob8Rc22IqiYLhvLf0wNu26eDlyx3dqsnaGdj9bGQLqnDFpPOjwbq49RnxTgmTJ5RwJzkIDkVfqICpAZo2UZi67rI3iCD67EZvCXtSQSvoRNanmtYZd1IhBxGpe1Jy6Ul2jUqHbOIupPW88jupUmPgn4Dks8NsXAAcLLIKGqm76l+XOrVintqhTXkQmh9bwuPHRGgw1n1PfCDfeP1WTt/T4QEqIakoWYmid9DmJzStolTW7S0A9hED2Z61slO1njEQfd/0erHG9Df8M0hdApBEH/FAJn8aSWzuhI5lI+kgkdkq7PhNYDnY6pHWuMI6n/n2R1QHmXmPL4IgH1kH9MxVYmV2ZI/XCrziXKL1FExjOV6Luth8j8rDQfaYrKVGjE3BWWgxTN5pLXm6BPw8VzbMTFBNGcF0ryrUbP9vxIKgr8vaomoqSgBCXW50h+cpbusEGXvnoFdSZP39Hrzn3Nipca8Gk4Zxw//I0Z+z/RUQwWzH4j1M/Wb4FKixOlfoIZk98DaD57if0CrSMSJbE6fqngldNstaWcHv5RNBHmuXQF14/2bnWUiQDHdBvaMPu7RVsPsPTRetFLDb5Q2+KhU6kIxK2Ph1IaH4tEQwKDwQJ3RDEyQjJYgxbupNtbYBI1JTgcA6lptSwgO/Fd3GuktaXWlnIHGrIEYI7YjJLUN2Fu/DNtYYMfw0kqVSJRJuV1/wgpOtrv7yZZzzu/bhdTNSWso5/Ym+Ax9qjEgSQCtB6ikrGgjL8raJBQ/WQBMEqq8xiY1xNSMnzmpcsDYj2Qd7zv5/KnhrGtz6QLDDIAhZSG5gFxsqTTu1L6yL9p/IhnKtZom3Rt940aR0XE5Ca6uaVD+WRY4cmGuT9plMHOu3DJiopiF1exTgeErKd7g1Uh4cJEEHLi0V30qJNm1YPp1VpaV7kr7LP9/RwUC/Mi/1lsPeogUEfuGNGv9Fk41GhTeqzRvROLOyffGGKLHDJjthCt/QafGiaGaqVTdjSbMcHaFYaMlracTwHDCZgm1fJajzE75DH0xx9cnf94qqihIOL0ThdGcvsYQUhqw2T/prDIkEbATKwPOP4Y/neWChMTiP18hNbPCbyNgFwtMa4lgCPbx0JMqHE3iTzm+gH8vtzExK8d1ANtoAt+nltIfT8E57Qh6oYAQ=="},{"type":"text","text":"{\"expectations\":[{\"expect_index\":0,\"subject\":\"the
+        shop''s confirmation message about the name\",\"claim\":\"The shop says the
+        name was saved\",\"checks\":[{\"check\":\"text_in_target\",\"target_meaning\":\"the
+        confirmation message the shop shows after the shopper submits their name\",\"text\":\"saved\"}]}],\"requires\":[]}"}],"container":null,"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":4403,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":416,"output_tokens_details":{"thinking_tokens":306},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
+    headers:
+      content-type:
+      - application/json
+      request-id:
+      - req_011Chp3pHFq9CrKKxq5gdfrU
     status:
       code: 200
       message: OK
@@ -122,10 +261,11 @@ interactions:
       [\n    {\n      \"checks\": [\n        {\n          \"check\": \"text_in_target\",\n          \"id\":
       \"a1\",\n          \"subject_contract\": \"binds the one element matching p#status
       inside the one element matching section#status-area\",\n          \"target_meaning\":
-      \"the shop''s save confirmation message\",\n          \"text\": \"saved\"\n        }\n      ],\n      \"claim\":
-      \"The shop displays a message saying the name was saved\",\n      \"expect_index\":
-      0,\n      \"subject\": \"the shop''s confirmation message about the name\"\n    }\n  ],\n  \"requires\":
-      []\n}\n</plan>"},{"type":"text","text":"<log>\n\n</log>\n\n<checks>\na1: unbound\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\n\n</results>\n\n<snapshot>\n-
+      \"the confirmation message the shop shows after the shopper submits their name\",\n          \"text\":
+      \"saved\"\n        }\n      ],\n      \"claim\": \"The shop says the name was
+      saved\",\n      \"expect_index\": 0,\n      \"subject\": \"the shop''s confirmation
+      message about the name\"\n    }\n  ],\n  \"requires\": []\n}\n</plan>"},{"type":"text","text":"<log>\n\n</log>\n\n<checks>\na1:
+      unbound\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\n\n</results>\n\n<snapshot>\n-
       generic [active] [ref=e1]:\n  - generic [ref=e2]:\n    - text: Name\n    - textbox
       \"Name\" [ref=e3]\n  - generic [ref=e4]:\n    - text: Size\n    - combobox \"Size\"
       [ref=e5]:\n      - option \"S\" [selected]\n      - option \"M\"\n  - button
@@ -215,13 +355,13 @@ interactions:
     uri: https://api.anthropic.com/v1/messages
   response:
     body:
-      string: '{"model":"claude-sonnet-5-5","id":"msg_011CgQj9ZMj45FP1TvQE5XiU","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQSkwYKEAgTGAI4AUIIdGhpbmtpbmcSDG0ArWXFxkQw88RJ9hoMmJ6xVVRqS2pmSjiaIjD+XDmLUPhC3xBt6X6QzZRlTfrlDAfxAoY4qzS9UPjdgxLu5ZRBxWUBOdWipK7g9SsqsAWVm5I97hVd47nQWY1eKvkQIIUMGs8GxpcspyF6qAQDpmYjXOawcwxlc8lyYndYWJ8uw2MjzvV5kKsJIkJnefAIXA00+92rBdc8ODAypFhqhpq/omSNJ1O3mVLVPlLBP4IMDJqaRbUZzwQ0/ZIcpVL5q4fb/7/IP5NxuIeypWy6HkFL5dSe4yUxTMaf+G4NlWyD+Ramxk7n0vJ6zupsIq1WGr1YBQRNFWkFiUJ5FZmxtHFRxCRkmcfzsmLja+YvS9aU+ewbV5BZy9NJxVhS3qqocwglgFOCoYIVOXwX8bq37Fu+N6HUjiYvpDYvEAAuDBLcJvDTvzzEcXK+gLEyB8kDC9IvzF8Rmu+fO3PO/YtzcG/yIPqPpuC1ChQ7B+A04vngGK9JtNkhg4s6CTlQ3Scl/utuxQi1pi6+8LZgsvxnCHswXvk+VLsZy3RYAuA1yJxEyiNrrIlnKVN3jd1saVp4szCRzZn4VCXeRUmxTr2+pZODr1MKF6bwn5o/Ew453O8IX9WkKmlYCk/cG0cq/c9VwloMONs1yHCqxW1Tw5l88SERwcsYsVdDaZ4VYsrHTmC8Mdzl4aBlAh8GRSz15YMOZmhseWtrMb6AhSh3A60TfhZLdEpYfSNGkhYdZqwFe4PkgJbwIsrnLKXPD0tqxBo5BRXDlV+s/bvA3doJAuouWCLh0qGNaX0O94hPjVn6ejqcEzlOCmp0DRe0hgkmm5Hns26LoiSMWfrUt1n7/TMYlCxjjrFcdWimJMag6DdmrR5ZCvMXkhHjglPD8asMtRezG4S4bK2BkUGmBj2+S8Th7TxLNI7P6LZJKSeW1QBiPIrAXHyRcZbsp2WiZNhG9w+R+TtCiepWtPg4ft/M01hX6rkyp+3XgPyIy2Au5DIot0Qy5Nwacbpa6s0AypSyna78GAE="},{"type":"tool_use","id":"toolu_01Cn7d9pPRdfPyH9RVKjc42v","name":"fill","input":{"ref":"e3","meaning":"Name
-        text field in the shop form","text":"Alex"},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3693,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":159,"output_tokens_details":{"thinking_tokens":58},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
+      string: '{"model":"claude-sonnet-5-5","id":"msg_011Chp3zV61NUFn9diUTHRpY","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQSqQUKEAgUGAI4AUIIdGhpbmtpbmcSDEsu2/c+qBOsMrkyohoMJoSgrlz/4TJPXSPEIjDN0gm3d1CB2SzIybdQg11n8G9s+g+cL1KjbHqf2mMfSTA6Wh7748j9SDcXuBF2z+8qxgTkHg69w+sYE0xsyCNzmKYsDS+AT8g4mRu/Nm00cHgmTMXMQ5qPa+jId8BkrAlGE/Eod9Wclbo/JjiQKMxRxBJmNPPPg6Oy7Y0rzaIuQzYLvoEAtl2ex1U8ZHTICOzz17HGQCbqFzrL+CQs6YB4t0k125+cpPOy5/50AMi5ulBcyQVMzbjVGYkMQVCUBBmZxm08nQfzXPsbReN4YZRckROWMX/X3DIB1dmUXV/X+58B/keYAeJ7nSycS2RWLCMD1wwD87/VGs31LgxZIqR4Wsyq6EARLByFbbVV/gxm+fhdB2XxEXsB20L0rGqRfkk3QEkfiRfEZZI5ykid2Rhq+uXR4pa3KTlEsrPXBGNn6j4mjasp6ft7DEQQp178wsRkwKwZ+ht0SKArW3osxfuY9I0FpJlMbk9tzBL/YHFnnZb63QYZ7GiPPwGeDa4DQHiB5dwdAPSOR1FFK1fJShQB3yBcXEELn2QwhP+Ptcv74gP3sYvKZaND6dDAWD4h1ospeJozdEVLg6eRcJIRHWdix3OnDsb2675ckoPrk8FGlEZiUOvRz2gV+CUwSt2HDMLjBu9YEgtviXd1dAU2FDCaqQR7Q7AikmTddfMT6MfPzrbmIfXKpSoRmw/66oRoNcv1PuM0PgchZRK6ZbFpjvg/4F7ydJkarZZL81zlqV1uO5WFRsndu0B+wHHcZSNy0Zl19CGeTpyc+qj++o6OwygzPI5rUwsmChki/6B1lxYmj5N1xIL6c3F2QWFSm4eu+RnTMxEe/aN1/XEYAQ=="},{"type":"tool_use","id":"toolu_014r4Vu6wsyDUrgpJRvXJ9PS","name":"fill","input":{"ref":"e3","meaning":"Name
+        field","text":"Alex"},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3698,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":118,"output_tokens_details":{"thinking_tokens":23},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
     headers:
       content-type:
       - application/json
       request-id:
-      - req_011CgQj9YyePwW6iW2Kwo6HL
+      - req_011Chp3zUtbmfLYARUieoN21
     status:
       code: 200
       message: OK
@@ -233,11 +373,11 @@ interactions:
       [\n    {\n      \"checks\": [\n        {\n          \"check\": \"text_in_target\",\n          \"id\":
       \"a1\",\n          \"subject_contract\": \"binds the one element matching p#status
       inside the one element matching section#status-area\",\n          \"target_meaning\":
-      \"the shop''s save confirmation message\",\n          \"text\": \"saved\"\n        }\n      ],\n      \"claim\":
-      \"The shop displays a message saying the name was saved\",\n      \"expect_index\":
-      0,\n      \"subject\": \"the shop''s confirmation message about the name\"\n    }\n  ],\n  \"requires\":
-      []\n}\n</plan>"},{"type":"text","text":"<log>\nstep 1: fill {\"meaning\": \"Name
-      text field in the shop form\", \"text\": \"Alex\"}\n</log>\n\n<checks>\na1:
+      \"the confirmation message the shop shows after the shopper submits their name\",\n          \"text\":
+      \"saved\"\n        }\n      ],\n      \"claim\": \"The shop says the name was
+      saved\",\n      \"expect_index\": 0,\n      \"subject\": \"the shop''s confirmation
+      message about the name\"\n    }\n  ],\n  \"requires\": []\n}\n</plan>"},{"type":"text","text":"<log>\nstep
+      1: fill {\"meaning\": \"Name field\", \"text\": \"Alex\"}\n</log>\n\n<checks>\na1:
       unbound\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\nstep 1 ran, and the
       page settled\n</results>\n\n<snapshot>\n- generic [ref=e15]:\n  - generic [ref=e16]:\n    -
       text: Name\n    - textbox \"Name\" [active] [ref=e17]: Alex\n  - generic [ref=e18]:\n    -
@@ -328,13 +468,13 @@ interactions:
     uri: https://api.anthropic.com/v1/messages
   response:
     body:
-      string: '{"model":"claude-sonnet-5-5","id":"msg_011CgQj9oP5bQwbpYVez8zP6","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQS4QUKEAgTGAI4AUIIdGhpbmtpbmcSDLtDBx1oh1rEIjVDxBoMfHEsQCT66KruOizHIjBkWkLL2dKjDk4T+LUUZzTG3ARzCr1iQqyI7+wsUYT16LhJMXTqpme3pPOfxHXuPxkq/gQBaF+UiRyQSx1RTQydf1xZGLmYQZ+lKSQDwyWoXSQdf6gU3VnsHHRYE2BXvT+xSClDWqyWxMHgAsgNPRlGz6LhU1cPgebapFL1iN+w5GUIzYDftASxp4l1767OEth203mLTrygvAzDHEz/PMyZy7L85j/0y5WIKWboT2VHwoJc9roWqFRrNZriXfToeLktE8e7LDFktknEuuDq5ZiB3t5UELKU9xTsjTIpZXeXulb9/zoTC47JrreOL8Hioiytw8KKdkCBlg7KPtpzzEoqC/cKdVf3zdyv4RDRngOyy7oLOOghrxwFytXulI8YXYuzscj5c00qkFV18ly+ZOnskoUtPgTDCU0cErzXJIEKWw9Z42Bges7vQ/PDSCl8Pgwbp57qxg98qMwp+FpShDGeedVSwYUspXltoX7HdtLLPREqbK/wx+MLtrzgHUeKUaxrxhoEw5kohoHYnWUnMYWy6fFXtJnoM+xXM9BiVcWXtetVkNLFjUSHnYV4Bl5BcIhzSJEJiNSIqy/e5qdgS4/ggJPvlPc+Rpe4pTVQYmflKByIK9Yn2GGbc4mvCtVr69vPUGv9kl16liOwWbvMzy+1FdojjxwT6XCuaOqvii5JdUamjdjfmCPxBQ3KtjjlCbVb4OFEzE0rWsaCBeFGhpUpWoi/nrc8hL8i9a0K1OtkVjF+ZzB3uczTOuaCvd8/Q0RP9XyrYNOMkuu+EZruRBEfwk5CG1Smi0Jp7fgWJ9lHTo8Hg9GOt6inZ8/bX4ygxrXevIQ2VkIV6ihMuNWo0JsKPeC6/SAGAAw80O7WI4F4Pah3q6zb048pHIgVJQOCWp5HDb8cnMQq4cjjZJan7NFE7BgB"},{"type":"tool_use","id":"toolu_01LcYYgoDoE6ta91m58VYj9X","name":"click","input":{"ref":"e20","meaning":"Save
-        button in the shop form"},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3743,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":114,"output_tokens_details":{"thinking_tokens":38},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
+      string: '{"model":"claude-sonnet-5-5","id":"msg_011Chp3zeVZ2BUdiKrFr5WCM","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQS1wUKEAgUGAI4AUIIdGhpbmtpbmcSDGbXnDluB2pEe7al4xoM0FIII+cbjdIIyE14IjBuiqv1bSZBXDZx+sr2KsglaHxs3x1eSpL0+trkvSo4WVyqmgvu9FIwvpAchvpbr5oq9AQ8WtVevI81fyl2ZGUVhqi8Br89Q1npPUDto4W9SYRcHmoKUebZgQUs6wxNL8fd+aj1nuKv3cI2nSXqj5v0Q0bwd76QH+Yxwa6eNm7SB8lbfki6t13aGJzmtb+JicTcfXNEBn5iTdV1iB4cMx26mP1qVUPrX9rCDaBLGulZ84YMqj68VhNW9LSyZZiKfJup2aCTPE/TkilalVSNpPvm3620MaETIxnkCkuIlRWWCuuhIoZagSUSs6ON+IYNnJrEVo3aiHvNK57xRz4ACVL27QFlHbBA3y+fD5g1ztIOES73kETTdBRYEYZouq2IJVgHWfQ6EpuX5ckZt7vSOOSipK/3HRhuTFaU2Zg6uth5b7mW5t6SgeEFKZS8AdrV71G33TgsFNWhk2mFYiK2ql1SiYXEYxppoivStqDxtG7ai8z75bqzCZJ4ng8+PqPw71Snn416+TFejS2FTPVBFbhi0CpkvWXJ0zyKEVjWE+1igs5pxXZAdQe3P8xjhgX/WSY3n5d/xNjeHJNsH0zpaZvCo9oBOt1vL3tp5cB/+RyIiq7l23cRWYnBenHGgQy9CQVm4B2DXnP8vUBHnkYER3Mpn1x+gDMEyBJEnWDlKQjy5xDugZIxpD9K+JXqd4mr/3Zv1G0X181GLG61zF5DQLiSuwUIwjSlXgInQtB2paLx5UoeQvsXRiMTnlxBXDHrEtFCG3NRDYdqEzzumCm8qVvMQ8ZCU2dvkwjqdveYP1KHyUkTOkKCNXKxi/LT6YIDhrAgBIXuFwdWhB+oSS7qutvGsFZ6VJhJHHFa5ijtTntMtOk1xn0uNK/+uH2GIPNy2znEIPVh8Uj0GAE="},{"type":"tool_use","id":"toolu_011ERuJymjpRL6k7ccid587e","name":"click","input":{"ref":"e20","meaning":"Save
+        button submitting the name"},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3742,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":119,"output_tokens_details":{"thinking_tokens":43},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
     headers:
       content-type:
       - application/json
       request-id:
-      - req_011CgQj9o1kAhD4FNqzofPwi
+      - req_011Chp3zeJ9ErAcGtJJWnW4N
     status:
       code: 200
       message: OK
@@ -346,12 +486,12 @@ interactions:
       [\n    {\n      \"checks\": [\n        {\n          \"check\": \"text_in_target\",\n          \"id\":
       \"a1\",\n          \"subject_contract\": \"binds the one element matching p#status
       inside the one element matching section#status-area\",\n          \"target_meaning\":
-      \"the shop''s save confirmation message\",\n          \"text\": \"saved\"\n        }\n      ],\n      \"claim\":
-      \"The shop displays a message saying the name was saved\",\n      \"expect_index\":
-      0,\n      \"subject\": \"the shop''s confirmation message about the name\"\n    }\n  ],\n  \"requires\":
-      []\n}\n</plan>"},{"type":"text","text":"<log>\nstep 1: fill {\"meaning\": \"Name
-      text field in the shop form\", \"text\": \"Alex\"}\nstep 2: click {\"meaning\":
-      \"Save button in the shop form\"}\n</log>\n\n<checks>\na1: unbound\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\nstep
+      \"the confirmation message the shop shows after the shopper submits their name\",\n          \"text\":
+      \"saved\"\n        }\n      ],\n      \"claim\": \"The shop says the name was
+      saved\",\n      \"expect_index\": 0,\n      \"subject\": \"the shop''s confirmation
+      message about the name\"\n    }\n  ],\n  \"requires\": []\n}\n</plan>"},{"type":"text","text":"<log>\nstep
+      1: fill {\"meaning\": \"Name field\", \"text\": \"Alex\"}\nstep 2: click {\"meaning\":
+      \"Save button submitting the name\"}\n</log>\n\n<checks>\na1: unbound\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\nstep
       2 ran, and the page settled\n</results>\n\n<snapshot>\n- generic [ref=e29]:\n  -
       generic [ref=e30]:\n    - text: Name\n    - textbox \"Name\" [ref=e31]: Alex\n  -
       generic [ref=e32]:\n    - text: Size\n    - combobox \"Size\" [ref=e33]:\n      -
@@ -442,12 +582,12 @@ interactions:
     uri: https://api.anthropic.com/v1/messages
   response:
     body:
-      string: '{"model":"claude-sonnet-5-5","id":"msg_011CgQjA2jzvuf1TJfgW9e6F","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQSwQYKEAgTGAI4AUIIdGhpbmtpbmcSDNQ8Xh/BFXn2B4CghhoMz4fEU2gnE3ilKvxBIjA2fyU/9AJPh+aH32lHB535fzDEgv5TPj1WGN0vPN4682weuHNYhHZRzKL7wGlTX4Iq3gUYIGFBsw2oHnLWElHfqL8bDEHVLDGXY+1bDYAhQBNHrobxwjNmPqfhbQ1wfjcyZEQO435juYqh6BqaT0ulVTH+SqAAuDoazJ/wUFfMKhcTev9Al7BF5dyjausSuhFBqVCPfOGqsHagQKb62V42M2Ookz5UJbwsShBDBvnoCtBUIWCVHtR6CdCKInpr3ufgEILUTH4H6PRsZnpHC2gp6oSmTJQ9AuR7KZEUEiQXdBQ8oF4HBU2t7LzJGWuVyMYPEezPG54zl7JkK8dJoGjoQhgTpDO1RqTSGpGjpj2hNuvglX46A8Y3O4DcI/aqpAWmLOuA4NJdGeqCdbra5GS8hx2u0OBtEw0Ud5NwDi1NuHAocio4UXQ0+PEQJlGqPNSK23Wo69HD8DCQB/wl73+65sGvrwJwArBm1XrDawOj8wDHTYJPXf8RuNKaQ7dORFCuRRZXv3BrFraFs6EpqxglaYh5W9ZZ0SM9fWz3hLkB5qqmFDQqfKmrCFmSqwDZOwvuBf5xpkfEgJUrAmwC07siDNQWSW2hEsXEKLBvy71rFuoqHB/whq7gRjAHBwhDyZwBQfIMvn5Kyay3R9HsP25/ev003Jh5O9phHzJCB2ESnvYYPbNGJfTpZ4bGVe88s1la0BML9AsW+0fxvevm0uOgR21fffo+u7lQvrBIqozJk3Y5v5gVOzL6aYaqVn84+7NazG9F/79TiM1cxa6Kx3qSjwxdVt2JJr1mfO+UiaoozNCPcWqp9cvGT0j2g6EUYEGWlrtfGllxnJkhUCWoyvQiv1R2xbDi9xTUtjFPEkL2Cne0bvB3Qk54+lITPlunGYPmKVY6jWbRbOAuL5BcVcM95mCbwn1P6GIFQVYxf1krCJbyJ7oygG4fHCdsTooAsgA3m1PtpXCkbBBsMBppTGiJFELIpfyZp4FCA1Sm4z4TQPtGE+3za3mmSOolYog6Y+civoXkV22c+vtqCFrZpsoR4hgB"},{"type":"tool_use","id":"toolu_01Lk8xpqigCstFMzNJj6Msna","name":"assert_check","input":{"check_id":"a1","ref":"e35"},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3771,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":158,"output_tokens_details":{"thinking_tokens":85},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
+      string: '{"model":"claude-sonnet-5-5","id":"msg_011Chp3zoscASN5BfWb6brH7","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQSuwYKEAgUGAI4AUIIdGhpbmtpbmcSDOglvgS1JW+Z0jFjtBoMlH9N+ojnEqHGG5/rIjCxpX1gULTt6eMLGidVaSuZtiNBhm3z7PLMlbt/rwEU+fERGgJ9l+GiAOGTCTqw0N0q2AUB72Y083VddvJcBNkC/RN0YzFnCR84Z0uBQYtimVDBYBdLnoGETbdNsOIOFQvoIz2DfIX908zizZHA03HG81fPij1Xp+jDp6juiF7cCPmulBrlpjnZQcz+DSMVx2uxj01+NhlbOIF2rZIjdCwKIvTAtETHF3rQxvhXymtKvGWROQDbasU8DLwPewm8Ytkb5cGDMU44jL6YQIav39JjugnOf/VOUQkH38SMlIq2IGUAVVKRDpME5Tkti7BTe0bu7UtA32/wShXgU382BGIpZ89kVucQFATMtnOk45dIcZ67C8LuT0qUs1odzj6cGW+0SKHU69i7SXIcrlj/FKyTNrH3Q0rqe+AvRczH88/kfdqIKjGBTPnjBpGI9+THdIHuZyJpV6Os1TeKwNqG9dtzpg8Emro9W64M8DFvC4dqxyr7kpeamkLsxM/eEIEG6pkMQUHz9YOjEcYvIIjeni4Qtj66c8G1gHPPlFSXDFLubULhTQAUbWKi0DHDX5l3N9xKuz+bTsETbkzaHF4tKBi+AH/wt19ucTGwInYRjUT9y+mYcB+mg/zSAN12SQZ/NqslbjsMCQbvHWQN4NI8QRpxzkG5ZyUrIYEqSEcCil0iLamZGBUcBkkQHSB0CQlf+YE8YcMYv3zbPaUjJqIgLOdrnsTGDxPlx4KbVYa/TSqCu85mUN6AQsKUSKMK5AG+E25XikApetkbrH+retML1jBVHSpt8ZqwIt5IaHMEzA4F4zjmiYD966P46F6CM8x/Tw9olb9TL8unhIx04ONciMCsmOYQrJi4Eys3vuPqT6xnxMwnOATnmqPDAMc5JxsMvvM6ONOwZU9bm67wK0eof2i69EJ2lmAoqkA2mg9C6w4D+sUA7wfOD017W9C29f7JJdtg7JOdg5Ysuqgjm3C1WhZKNdy/nCEowoAdCeX0VckFTmDoElH0aZCescItg9UalPVOZRbKXxYJRoHbYRgB"},{"type":"tool_use","id":"toolu_019C9tqJHYkQ7vbwCxquEcur","name":"assert_check","input":{"check_id":"a1","ref":"e35"},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3770,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":153,"output_tokens_details":{"thinking_tokens":80},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
     headers:
       content-type:
       - application/json
       request-id:
-      - req_011CgQjA2NfgDT1qg52qyuRJ
+      - req_011Chp3zoRa8r1pF2rggkkF2
     status:
       code: 200
       message: OK
@@ -459,14 +599,14 @@ interactions:
       [\n    {\n      \"checks\": [\n        {\n          \"check\": \"text_in_target\",\n          \"id\":
       \"a1\",\n          \"subject_contract\": \"binds the one element matching p#status
       inside the one element matching section#status-area\",\n          \"target_meaning\":
-      \"the shop''s save confirmation message\",\n          \"text\": \"saved\"\n        }\n      ],\n      \"claim\":
-      \"The shop displays a message saying the name was saved\",\n      \"expect_index\":
-      0,\n      \"subject\": \"the shop''s confirmation message about the name\"\n    }\n  ],\n  \"requires\":
-      []\n}\n</plan>"},{"type":"text","text":"<log>\nstep 1: fill {\"meaning\": \"Name
-      text field in the shop form\", \"text\": \"Alex\"}\nstep 2: click {\"meaning\":
-      \"Save button in the shop form\"}\n</log>\n\n<checks>\na1: bound, passed when
-      last checked\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\na1 is bound, and
-      on this page it is pass\n</results>\n\n<snapshot>\n- generic [ref=e43]:\n  -
+      \"the confirmation message the shop shows after the shopper submits their name\",\n          \"text\":
+      \"saved\"\n        }\n      ],\n      \"claim\": \"The shop says the name was
+      saved\",\n      \"expect_index\": 0,\n      \"subject\": \"the shop''s confirmation
+      message about the name\"\n    }\n  ],\n  \"requires\": []\n}\n</plan>"},{"type":"text","text":"<log>\nstep
+      1: fill {\"meaning\": \"Name field\", \"text\": \"Alex\"}\nstep 2: click {\"meaning\":
+      \"Save button submitting the name\"}\n</log>\n\n<checks>\na1: bound, passed
+      when last checked\n</checks>\n\n<notes>\n\n</notes>\n\n<results>\na1 is bound,
+      and on this page it is pass\n</results>\n\n<snapshot>\n- generic [ref=e43]:\n  -
       generic [ref=e44]:\n    - text: Name\n    - textbox \"Name\" [ref=e45]: Alex\n  -
       generic [ref=e46]:\n    - text: Size\n    - combobox \"Size\" [ref=e47]:\n      -
       option \"S\" [selected]\n      - option \"M\"\n  - button \"Save\" [active]
@@ -556,12 +696,12 @@ interactions:
     uri: https://api.anthropic.com/v1/messages
   response:
     body:
-      string: '{"model":"claude-sonnet-5-5","id":"msg_011CgQjAEmZ3EuHh21k9QWeL","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQSlwgKEAgTGAI4AUIIdGhpbmtpbmcSDBEBsSG+svxM0GiMdhoMbOb/nhk4gt4gNfJ0IjAG0TYoOqa0WBnKO1Nx1FUQ9NdiW/r2fGkEhR71seMzjF4sHN8AUR9CElyv5kUliyYqtAewQdHWLWMuQGrXhvKqdZ42FTr5JdoBRN2GJhwTjAmdUABJYyCTlLexQueTf6dc4tmd4GhYQUpaSytDpfDIJQFOKGGtevKmdIihkXd5U6n3QKnfZxv5CiXfsznRlVAWwcE0hN9txlRmdqJjRKRuVWDiYR7s7pwRwCvwVbKal6IjoeKazijenl7P91pzoaonBobqHPMvrtqtvY63468oO05iCAEioHdQrowH8opCFY0vVgigHcklhi6tvMYQGc5LIxHaOGdt2CtkiL04AkCN+1WLroNpAodJ6Tax9P3RjEFycBEays8cp4z5OcMnYH316pgvomk0nJHckve8oyluiv+H+MrsdibSFbeBt6m9mQ6I2CFNv+Jo40whq7QEEs7+HSnZkFAPQuZHEkzKc5adyMzoVrSdbZtsQ3KHDzHhZc7tgoQug87Zqy5sxcbNMvum/mfSQvinpHEMMnp4S8tK5nkScslRYJ2z/vzEVdqGrgtGycNGYGPCNZ1aZ709hZH4pFTxibbS5znQ5KlIRSsKDMB9cXWtnnXqWgsXla17ekSSntOpNoNLLBdK0MoBjylwQFi187gvNlzI+H2MQo4JnuvRBV75yRR+vYuGI3WPyHZYNkOV9AvYT6at/S0IoW8Kl+YzsXHfaCv/o9wgLHspU1F52Kf3tvSqQltc9/VT8gKhdRxArA3hVqA2u/jw/BtIA7lcQaLg/lSwzme7/KZrYB751VUcE6Tuae07RzDBTNWEQBkqvXDxo28Bvbx2IXJ3wkrFsqXhG8JE1wZ858GyzDnoS8NjpKEe5hwxGzwNn/OxbmxuPxvxPb3KDF6shSa1+a4BZ8ITFjEVlTuOBP4yvHeFUHn/o0l9dsLtELOHZ1vgywReY9I+I7oMSw5MFBs6NGLaRyv2b3io5I0vJh8X4qdIqkB+cBOUYnBl3y3alR7RSHU4BZ8w8kU3rT+IfWJNxgMqRZiew8VHTUiRmR5mTR6IZ7JpthhUxF34WnwYGQuCIV+wyALLJrxtucrS9sEWeU1qERmf5eHdPrtdnFLGQoDgXcvNSfBREUVqnm8FWZBmNJcetK0LwJT2NEIX/8aTf+P4vAWLBF0MXqvoxabLptpLCz190BTpyv8wN/J27ZR2oBKYnSvVLNZdnwyLJVwgGKUJtdJ2p1MjaeXEVi+Ijgvo8o9AMa79BlzZ3ToX4Fw1t9B95d89DSNzK2Af4CMlr+PPA8LfEqXrXT+yANuFYGGWz1UEYaelfAO2igrtUABQ+sDKHyUYAQ=="},{"type":"tool_use","id":"toolu_015881WA4L47F2iwyXGwT1Bc","name":"finish","input":{"steps":[1,2],"satisfies":[],"changes_nothing":[0,1]},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3780,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":273,"output_tokens_details":{"thinking_tokens":168},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
+      string: '{"model":"claude-sonnet-5-5","id":"msg_011Chp3zy9DXSsDbfGChCvV8","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CAQSgwkKEAgUGAI4AUIIdGhpbmtpbmcSDAMESJt1v/NDwBzqlxoM8uah91EAjZu/IBDeIjB++luKB4nvchHW7QkFwV0iTnTTk9V+YaO3ATM/mvqS0ELgfUwNNWiLYGsWRdHd+r0qoAjsw1vZVpRoMxDPHzQV9T9QdkA59nwjFoF2ZUClxdmsiM1B/sxKQv+3JLk/l86ZZ3yyQztPhqmgOcubuM28EOeiioGiFlLHePecx0JjQY/hgZuSHDVfQMjbTGlptP3z8rdPKV4IkZG0qR3/yAyf4xrektiq3g0irdw/GYKvC+JwUpiWK2AnEct15Iyne19Ghbm9TCEEPQSbzokYy8VnpkeKaeiJpfqs6iLPUoLvuwQ2da7sq7IeemjJnnyoJCEn4OB94yhvk9kwviAzBk7CP3yu6iO1ZaGvGmyF48As+vSPhmFboaFpt7WFTaE8vrbNRMHUM9vGE6x3Hvp8gcAJgYjYrc9IMzWEhGFieP7evzO6vtvruhLRrU24Gyw7aZQW5UnJLkhgGYXlT3k1wHgxDBDPRsQcewOfxwRX3j797W7JIdfMR9MlaV9Gg3OvHudpcG+onGxVtSEFM4yypp3LVo+HpYV/Q8jMwul4c5U9VP/DujaJfKTmDz7vsl7766MNFA8PouGoU0zbFk08Cmjsh5vlyqd1Bz276euwnQDF7/8m676f4jRITgVD2/tLMfIl5RMvCS1HA0/K8dVDx92xXYUmkTpy10PGlr6CWn9cAZiqZACP+jYIQWGyOKYnSaq3WUtivUfM17HIoHRB3CTNhFLC6kJX4sa9JQmkS/CLwsDLQbzkHzr9RAuFc3Q6SoIsurm4n+bNc8JNXkhNcriHUaauOMasDJ09AjX5HFB9wuxYqvH8dqi7am0/EJSdBeFBkDgrWPGoKQdBqWuJUJaQk2vgaOvhPcnzybLegcR6NWDq7KBw6YsOgU+SXOE3c59rTxgtmQ8P/10sBOpctOxhjCXGACtY9qJYTh1vubpi80QHXE3I9JLCHAl1jfv1TulIq3oL+9IiSEcyq/8qV1KmW1ACzzL1TJyIU8uMNIigQRt0e4XX6b5ngx+SU/aZ/jmCWxOxRM9yPlOLGUYekNzr+J3DeHDtdYDTk+wsCzBQxxHCec5poiyv40Tk5u7bIfsAKlO5I7C1IXNl4iqCBg3qAyebANPc15uSzma+0P/Bmm8V0YDWY89vFI/VaYbLVIrxjRKq31GU0SWx9uKF2tbiC05rZDMLWS4ZJYDAtC2PgX+6XNGLTy/bBBoGKdEQd/Th+ZLzEHhn6usyy0RbR1KucbariisZmPrbphF2mhIIwQKFRoHokvxpvg/LE1xv1CmYwg2AOJH56sVU4+ZcCnNV7n78F11oTk2afvllXR3tDPK5moLnhcTBIBatV2DrfAjYpCtCJpkeb+xJUwPZbtE1FcqZpjEWXVUPU8JMnfd1iqI9mVPonjLE+Tvgpd4xye7x+z8EdZhdevt0QC+cGGdKTbKhQXt8vO/kyrmNWZJY31QMXq6zzYfcaN7A1/i2jQfF9KUYAQ=="},{"type":"tool_use","id":"toolu_01S3GdUpS8A3vcXuYrEjzNR9","name":"finish","input":{"steps":[1,2],"satisfies":[],"changes_nothing":[0,1]},"caller":{"type":"direct"}}],"container":null,"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":3779,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":321,"output_tokens_details":{"thinking_tokens":216},"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}'
     headers:
       content-type:
       - application/json
       request-id:
-      - req_011CgQjAEMkQM2Scc5KYKjPt
+      - req_011Chp3zxz3PyFKrTCdwn4cm
     status:
       code: 200
       message: OK
