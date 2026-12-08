@@ -22,6 +22,7 @@ from aqa_runner.anthropic_client import AnthropicClient, ProviderError
 from aqa_runner.coverage_plan import make_plan
 from aqa_runner.model_router import ModelRouter
 
+from packages.runner.tests import conftest
 from packages.runner.tests.conftest import (
     AWAITED,
     AWAITING_RERECORD,
@@ -102,6 +103,13 @@ def test_the_awaiting_set_is_exactly_the_cases_whose_plan_request_changed(
     assert CASES.keys() >= AWAITING_RERECORD
 
 
+def awaiting(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """`name` in the awaiting set for this test alone: the set is empty since
+    the maintainer's round of 2026-12-08, so the mechanism's proof names its
+    own case."""
+    monkeypatch.setattr(conftest, "AWAITING_RERECORD", frozenset({name}))
+
+
 def recorded_for_today(provider: Start, tmp_path: Path) -> Path:
     """A library holding `coverage_plan` recorded against the stand-in for
     today's request, as the recorder records it."""
@@ -113,9 +121,13 @@ def recorded_for_today(provider: Start, tmp_path: Path) -> Path:
 
 
 def test_a_cassette_recorded_for_todays_request_matches_and_replays_again(
-    provider: Start, cassette: Cassette, tmp_path: Path
+    provider: Start,
+    cassette: Cassette,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     library = recorded_for_today(provider, tmp_path)
+    awaiting(monkeypatch, "coverage_plan")
 
     assert replays("coverage_plan", library, provider, tmp_path / "today")
     with (
@@ -145,17 +157,39 @@ def with_an_unplayed_answer(library: Path) -> Path:
     return library
 
 
+def with_another_request(library: Path) -> Path:
+    """`library`'s `coverage_plan`, its one interaction's request changed to
+    one no replay sends."""
+    path = library / "coverage_plan.yaml"
+    cassette: dict[str, Any] = yaml.safe_load(path.read_text())
+    [interaction] = cassette["interactions"]
+    body = json.loads(interaction["request"]["body"])
+    body["system"] = "a request no replay sends"
+    interaction["request"]["body"] = json.dumps(body)
+    path.write_text(yaml.safe_dump(cassette))
+    return library
+
+
 @pytest.mark.parametrize("how", ["no match", "no file", "a response unplayed"])
 def test_an_awaiting_cassette_that_does_not_replay_is_expected_to_fail(
-    provider: Start, cassette: Cassette, tmp_path: Path, how: str
+    provider: Start,
+    cassette: Cassette,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
 ) -> None:
+    # The library's own cassettes all replay since the maintainer's round, so
+    # each way of not replaying is made in a library of the test's own.
     if how == "no match":
-        name, library = "coverage_plan", CASSETTES
+        name = "coverage_plan"
+        library = with_another_request(recorded_for_today(provider, tmp_path))
     elif how == "no file":
-        name, library = M2_CASE, CASSETTES
+        name, library = M2_CASE, tmp_path / "empty"
+        library.mkdir()
     else:
         name = "coverage_plan"
         library = with_an_unplayed_answer(recorded_for_today(provider, tmp_path))
+    awaiting(monkeypatch, name)
     root = tmp_path / "replayed" / "qa"
     spec = m2_spec(root) if name == M2_CASE else checkout(root)
 
@@ -175,9 +209,13 @@ def played_then_caught(tmp_path: Path) -> None:
 
 
 def test_an_awaiting_cassette_whose_refused_request_was_caught_is_expected_to_fail(
-    provider: Start, cassette: Cassette, tmp_path: Path
+    provider: Start,
+    cassette: Cassette,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     library = recorded_for_today(provider, tmp_path)
+    awaiting(monkeypatch, "coverage_plan")
 
     with (
         pytest.raises(AWAITED, match=r"^cassettes/coverage_plan\.yaml awaits "),

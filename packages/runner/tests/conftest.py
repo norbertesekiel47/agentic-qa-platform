@@ -221,24 +221,9 @@ REDIRECTS = ("ANTHROPIC_API_URL", "ANTHROPIC_BASE_URL")
 # each awaiting the maintainer's re-record (ADR-0024's #327 amendment). The
 # `cassette` fixture marks a test that replays one expected to fail while it
 # doesn't replay, and fails the test once it does, so no name outlives its
-# recording; test_awaiting_rerecord.py holds the set to the requests.
-AWAITING_RERECORD: Final = frozenset(
-    {
-        "coverage_plan",
-        "plan_login",
-        "plan_read-article",
-        "plan_post-comment",
-        "plan_favorite-article",
-        "plan_publish-article",
-        "plan_m2-checks",
-        "explore_fixture",
-        "explore_injection_hijack",
-        "explore_injection_decoy-success",
-        "explore_injection_decoy-after-failure",
-        "explore_injection_steering",
-        "explore_injection_steering-secret",
-    }
-)
+# recording; test_awaiting_rerecord.py holds the set to the requests. Empty
+# since the maintainer's round of 2026-12-08 recorded all thirteen.
+AWAITING_RERECORD: Final[frozenset[str]] = frozenset()
 # What a test of an awaiting cassette that didn't replay ends with.
 AWAITED: Final = pytest.xfail.Exception  # ADR-0024's #327 amendment
 
