@@ -318,6 +318,10 @@ SPEC_FINGERPRINTS = {
 # where it sits, carries no label, and selects no copy REVIEW rejects. The
 # signed-out prompt's phrase says who it is for ("visitors who are not signed
 # in"), not the prompt's text.
+# The last phrase, read-article/5's, was accepted by the maintainer 2026-12-08
+# (#327's round), as recorded: it names the comment list by where it sits, as
+# "the list of comments under the article" does, and holds neither checked
+# text.
 ALIASES = {
     "the article title heading at the top of the article page": "article banner title heading",
     "the author name on the most recently posted comment under the article": "new comment card author link",
@@ -363,6 +367,7 @@ ALIASES = {
     "the prompt in the comments area for visitors who are not signed in": PROMPT,
     "the author name on the newly added comment, the one just posted, in the comment list under the article": "new comment card author link",
     "the article body content on the article page": "article body",
+    "the comments list under the article body": "article comment list",
 }
 # The favorite plan's reload condition, as recorded (an alias of RELOAD).
 RELOAD_RECORDED = (
