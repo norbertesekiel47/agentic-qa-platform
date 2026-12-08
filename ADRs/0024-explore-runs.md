@@ -1693,7 +1693,9 @@ The promote round (round 5) committed the thirteen cassettes as recorded (af2d72
    - `test_pilot_plans.py`'s `OPEN_ROWS`: read-article/0's title check reads its recorded phrase, "the article's title heading at the top of the article page", and its `url_matches` `(?i)/article/` is unchanged.
 6. **The awaiting set's proof names its own case.** With the set empty, the five tests of `test_awaiting_rerecord.py` that need an awaiting name set one for themselves, `monkeypatch.setattr` on the conftest's `AWAITING_RERECORD`, and each way of not replaying is made in a library of the test's own, every assertion as written. The set check still compares the cases whose plan request changed with the real set: both are empty.
 
-So `AWAITING_RERECORD` is empty, and the mechanism stays for the next request change. This settles three of the *Left to follow-ups* items above: the round, its receipts, and taking each name out of the set.
+7. **An eleventh alias, for read-article/5** (the maintainer, 2026-12-08, answering round 6). The recording puts both checks of answer 2's pair on "the comments list under the article body", a phrase the ten above left out, so the row still failed. The phrase is in `ALIASES` as recorded, → `article comment list`: it names the comment list by where it sits, as the reviewed "the list of comments under the article" does, carries no label and neither checked text, and REVIEW.md's row 5 rejects nothing.
+
+So `AWAITING_RERECORD` is empty, and the mechanism stays for the next request change. Every recorded pilot row passes the oracle but the two open rows. This settles the *Left to follow-ups* items above for the round: the round, its receipts, taking each name out of the set, and the pilot-oracle aliases the new recordings needed.
 
 ## Amendment (2026-11-19): the write hold, and the seam checks subject contracts (#246, slice 3; #332)
 
