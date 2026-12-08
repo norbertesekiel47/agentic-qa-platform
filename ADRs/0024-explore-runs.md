@@ -1941,3 +1941,52 @@ With the limit and the config approved, the round can run. It records `heal_moda
 | Case | Source SHA | Attempt | Outcome | Spend (USD) |
 |---|---|---|---|---|
 | `heal_modal` | | | | |
+
+## Amendment (2026-12-02): a repair's record escapes every non-printable character (#350)
+
+A heal's added and rebound locators carry values the page chose, and before this change `repairs/<key>.json` wrote any bidi or C1 control in them raw (#350). The record now writes every character `str.isprintable` rejects as JSON's own `\uXXXX` escape, through a keyword-only switch on `RunRecord.write` that only the repair record's three writes turn on. The file shows `\u202e` and `\u009b` where the page had the characters, and `json.loads` gives back the page's exact value, the one replay clicked through. Nothing in `heal`, `locator_generation`, `redaction` or `packages/core` changes: the locators offered, checked and replayed are the ones they were. #342's `one_line` already kept the rationales and the `bound` text this way for prose (#334); a locator is a working value, so it needs another form.
+
+### Context and options
+
+The build measured it first, test-first, with `test_a_pages_control_characters_in_an_added_locator_are_kept_escaped`: a real uncover heal in Chromium (Playwright 1.63, `chromium_headless_shell`), with a scripted `uncover` pick of the modal page's dismiss button, the page served in UTF-8 and the button carrying `No`, U+202E, ` thanks`, U+009B, raw, in one value per case. On `04e82064`, every case ended `drift_consistent` (7), and each value reached `repairs/1.json` with both characters raw:
+
+- *The accessible name* (the button's text): offered as `{"role": "button", "name": …}`. Playwright writes the name with `JSON.stringify`, which escapes only C0 controls, and single-quotes the snapshot's key once it holds a C1 control; `snapshot_elements` reads both, and `normalize` strips neither character.
+- *A `<label for>`'s text:* offered as `{"label": …}`. The label also names the button, so the role locator carries the same value. A first page that kept the name plain with `aria-label="No thanks"` offered no label locator: Playwright 1.63's `get_by_label` reads an element's `aria-labelledby`, then its `aria-label`, and its `<label>` only when it has neither (`getElementLabels`), so `ByLabel` found nothing and the generator didn't keep it (LAB_NOTES, 2026-12-02).
+- *`placeholder`:* offered as `{"placeholder": …}`, read raw by `_FACTS` and only stripped.
+- *`data-testid`:* offered as `{"testid": …}`, read raw.
+
+A rebind takes the same path to the same file (`_bound` → `_generated` → `_generating`), and `test_a_rebinds_locators_are_kept_with_the_pages_controls_escaped` showed a test ID carrying both characters into it the same way. Replay checks that every locator of a target agrees (DATA_MODEL §7), so each run's exit 7 shows each raw-character locator found the element. The writer was the last step: `RunRecord.write` builds its text with `json.dumps(..., ensure_ascii=False)`, which escapes only C0 controls, `"` and `\`.
+
+Four ways to keep the characters out of the file were weighed.
+
+- (a) **JSON's `\uXXXX` escape in `repairs/<key>.json`, chosen.** The escape is JSON's own, as `json.dumps` writes it in ASCII, so the file shows each control and reads back to the value the page gave, and the locator still finds the element. The scan already reads these escapes (`redaction._ESCAPED`), so a value U+202E splits is still found.
+- (b) **Never offer a locator holding a non-printable character, through `_dropping`.** Rejected. It discards working locators on pages whose names hold such characters legitimately: U+200E and U+200F in right-to-left interfaces are rejected by `str.isprintable` too. It can leave an element with no locator, and then the heal gives up. And it would keep the characters out of the compiled script for heal only, while explore can still write them there.
+- (c) **Escape the value inside the string, as `one_line` does.** Rejected. The locator would then search for a backslash and letters the page doesn't have, so it finds nothing: planted, it ended every case `inconclusive` (3) (*Tests*, below). `\x9b`, `one_line`'s form for a C1 control, isn't a JSON escape either.
+- (d) **The same switch on every document `RunRecord.write` writes, or as its default.** Deferred. Intake left `run.json`, `replay.json`, the heal's own files and explore's records out, and `replay.json` is the file `aqa heal apply` reads, so changing its bytes is a follow-up's to decide.
+
+### Decision
+
+- **The switch** (`RunRecord.write`, keyword-only `escape_unprintable`, false by default). When true, every character of the JSON text that `str.isprintable` rejects is written in its `json.dumps` ASCII form (`run_record._escaped`): `\u202e`, `\u009b`, and a surrogate pair past the BMP, as `\udb40\udc01` for U+E0001. Two are left as they are: a line feed, which only the indentation writes raw, since one inside a string is already `\n`; and a lone surrogate, so a document with no UTF-8 form is still refused, with no file left. Printable text, non-ASCII included, is written as it is, and `json.loads` of the file equals the document. The escape is applied before `check` sees the text and before the record's own scan, so both check exactly what is written. When it is false, the bytes written are what they were.
+- **Who turns it on.** Only `repairs/<key>.json`'s three writes in `aqa_runner.repairs.Handing`: `_checked`'s for a repair that gave up and for one that was taken, and `_refused`'s. No other caller passes it.
+- **What stays.** The values in memory, the generator, `_dropping`, the seam's checks, replay and the scan's rules.
+
+### Consequences and limits
+
+- *What a reviewer of a repair's record sees.* Each control a page put in a locator is visible as its escape, and a reader of the JSON gets the value replay used. The escape also covers U+00A0, U+00AD, U+2028, U+200E, U+200F, DEL and private-use characters, which `str.isprintable` rejects too; nothing is lost, since the file reads back the same.
+- *Still raw* (SECURITY §5, the verified path's residual). `test_the_runs_other_files_still_hold_the_names_raw_characters` pins the name case as `aqa run` records it, through `strict_replay`: `replay.json`, whose `heal_proposal.patch` holds the added target's locators; `heals/1/1.json`, whose `sent` is the request with its snapshot; `heals/1/a11y_snapshot.yaml`; and `evidence/0/a11y_snapshot.yaml`. `repairs/1.json` isn't among them, and `run.json`, which holds the committed script, holds neither character. A placeholder or a test ID isn't in a snapshot, so for those only `replay.json`'s patch holds them. After `aqa heal apply`, the committed `.compiled/<spec>.json` holds them raw too (`publication.document_text`, `ensure_ascii=False`), as do explore's records and turn files for a locator explore writes. Turning the switch on for any of them is a follow-up.
+- *C1 controls are scan gaps (#347).* Since ADR-0026's #347 amendment, `redaction.GAP` holds U+0080–U+009F, so a bound value a page splits with U+009B is found in `repairs/<key>.json` once escaped, as `\u009b`, as a value U+202E splits is found as `\u202e`. A value a C0 control or U+007F splits is still not found, raw or escaped, as SECURITY §5 records. The escape keeps the scan's findings and adds none.
+- *Follow-ups the probe surfaced.* None in the product. The test helper `explore_graph_fixtures.ref` can't read a snapshot key Playwright single-quotes, so the probe picks through `snapshot_elements`, as the heal reads the snapshot.
+- *Cost.* None: no model call, dependency or paid resource; no cassette changed.
+- **Tests.** `packages/runner/tests/test_run_record.py`, each with the switch on: a document holding U+202E, U+009B, U+E0001 and `é` written as exactly `\u202e`, `\u009b`, `\udb40\udc01` and a raw `é`, reading back equal, while the same document written without the switch keeps today's bytes; a bound value U+202E splits refused by `require_clean`, naming the file, with nothing left in the record; and a lone surrogate still refused, with nothing left. `packages/runner/tests/test_heal_uncover.py`: the probe's four cases (name, label, placeholder, test ID), each ending 7, with no raw U+202E or U+009B in `repairs/1.json`, both escapes in it, the added target's locator of that kind holding the page's value, and the `script` read back equal to the one the run clicked through; and the pin above. `packages/runner/tests/test_heal.py`: the rebind on the moved page with a marked test ID, ending 7, with the same checks. Every test that existed before passes unchanged. Each new check was shown failing without its code:
+  - on `04e82064`, each of the probe's four cases failed at its raw-character assertion, the pin failed with `repairs/1.json` in its set, and the rebind test failed at its raw-character assertion;
+  - with the switch turned off in `repairs.py`'s three writes, the same six failures;
+  - with the offered locators' strings escaped as `one_line` escapes them, in `heal._uncovering`: each probe case ended `inconclusive` (3), not 7. The repair was taken, then the inserted click drifted, its escaped locator matching nothing (`no match`), and that drift's repair found no element. With only the pick scripted, the heal's next turn found the scripted model out of moves;
+  - with `&#x202e;`-style references, an escape the scan doesn't read, written in place of JSON's: the split-value test raised nothing, and the escape test's text differed.
+
+  Each fault was reverted.
+
+### The maintainer's approval (2026-12-02, after the job escalated)
+
+- *The decision, approved.* A repair's record is written with JSON's own `\uXXXX` escape over its whole text, behind `RunRecord.write(..., escape_unprintable=True)`, on only the three `repairs/<key>.json` writes. It replaces the issue's "escape it the way #342 escapes rationales", which broke the locators (option (c)).
+- *The secret-scan side, confirmed* (AGENTS.md §6). For a repair's record, `require_clean` and `_create`'s scan read the escaped text.
+- *The follow-ups.* `replay.json`'s `heal_proposal.patch` joins #354, and the published `.compiled/<spec>.json` is #351's. Neither changes here.
