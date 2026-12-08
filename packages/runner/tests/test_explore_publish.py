@@ -3,16 +3,18 @@ amendments): the compiled file read once the record is made, before
 planning; nothing published after a stop, a block or a dropped target, and
 every locator that spells a bound value dropped first; the spec, its
 contracts and the file compared under the spec's lock; the published text
-checked as written; what each failure on either side of the install point
-exits with; and whether `egress.json` was saved. Real Chromium against the
-executor's fixture app, with a scripted model."""
+checked as written, a page's controls only as escapes; what each failure on
+either side of the install point exits with; and whether `egress.json` was
+saved. Real Chromium against the executor's fixture app, with a scripted
+model."""
 
 import asyncio
 import errno
 import json
 import os
+import re
 import socket
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,13 +25,21 @@ from aqa_core.project import SpecError
 from aqa_runner import executor, explore, publication, settling
 from aqa_runner.egress_proxy import EgressProxy
 from aqa_runner.explore_turns import Turning, take_turns
+from aqa_runner.locator_generation import snapshot_elements
 from aqa_runner.navigator_tools import Attempt
 from aqa_runner.run_record import RunRecord
+from langchain_core.messages import BaseMessage
 
 from packages.runner.tests.document_fixtures import until
 from packages.runner.tests.egress_fixtures import get
 from packages.runner.tests.executor_fixtures import PAGES, SHOPS, App, serving_app
-from packages.runner.tests.explore_graph_fixtures import FILL, Scripted, planned, tool
+from packages.runner.tests.explore_graph_fixtures import (
+    FILL,
+    Scripted,
+    planned,
+    ref,
+    tool,
+)
 from packages.runner.tests.secret_fixtures import FAKE_VALUE, copies_found
 from packages.runner.tests.test_executor_runs import while_closing
 from packages.runner.tests.test_explore_confirm import (
@@ -44,6 +54,8 @@ from packages.runner.tests.test_explore_confirm import (
 )
 from packages.runner.tests.test_explore_graph import (
     ACCOUNT,
+    ASSERT,
+    FINISH,
     PLAIN,
     SECRETS,
     UNWRITTEN,
@@ -321,6 +333,115 @@ def test_no_written_script_or_record_holds_a_secret_copy(
     written_files = [path for path in tmp_path.rglob("*") if path.is_file()]
     assert compiled_file(tmp_path) in written_files
     assert copies_found(FAKE_VALUE, files=written_files) == []
+
+
+# Values the page or the model chose, each holding a bidi override and a C1
+# control, raw (#351).
+LABEL = "Name\u202e field\x9b"
+PLACEHOLDER = "Your\u202e name\x9b"
+TESTID = "save\u202e status\x9b"
+NAME_MEANING = "the shop's\u202e name field\x9b"
+SAVE_MEANING = "the shop's\u202e save button\x9b"
+CONTROLS = frozenset({"\u202e", "\x9b"})
+# The shop page in UTF-8: its name field's label and placeholder and its
+# status's test ID marked. The characters are raw in the page: the parser reads
+# a numeric reference in the C1 range as Windows-1252's, so `&#x9b;` would be
+# U+203A.
+MARKED_SHOP = '<meta charset="utf-8">' + SHOPS["shop"].replace(
+    '<label>Name <input id="name"',
+    f'<label>{LABEL} <input id="name" placeholder="{PLACEHOLDER}"',
+).replace('data-testid="status"', f'data-testid="{TESTID}"')
+# The values a script keeps from the page or the model, by the key the file
+# writes each under, and each such string as written.
+KEPT = {
+    "name": "name",
+    "label": "label",
+    "placeholder": "placeholder",
+    "testid": "testid",
+    "semantic": "meaning",
+}
+WRITTEN = re.compile(r'"(name|label|placeholder|testid|semantic)": "((?:[^"\\]|\\.)*)"')
+
+
+def named(messages: Sequence[BaseMessage], role: str, name: str) -> str:
+    """The ref the request's snapshot gives the element with `role` and `name`,
+    as the generator reads the snapshot: a name holding a C1 control is written
+    in a quoted key, which `ref`'s pattern doesn't read."""
+    elements = snapshot_elements(messages[-1].text)
+    [found] = [each for each, seen in elements.items() if seen == (role, name)]
+    return found
+
+
+# `PATH` on the marked page, each action's meaning marked too.
+MARKED_PATH = (
+    tool(
+        "fill",
+        lambda m: {
+            "ref": named(m, "textbox", LABEL),
+            "meaning": NAME_MEANING,
+            "text": "Ada",
+        },
+    ),
+    tool("click", lambda m: {"ref": ref(m, "button", "Save"), "meaning": SAVE_MEANING}),
+    ASSERT,
+    FINISH,
+)
+
+
+def raw_controls(text: str) -> dict[str, bool]:
+    """For each value the compiled file `text` keeps from the page or the
+    model, whether a string the file writes it in holds a control raw."""
+    raw = dict.fromkeys(KEPT.values(), False)
+    for key, value in WRITTEN.findall(text):
+        raw[KEPT[key]] = raw[KEPT[key]] or not CONTROLS.isdisjoint(value)
+    return raw
+
+
+def test_a_pages_controls_reach_the_published_script_only_as_escapes(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(PAGES, "shop", MARKED_SHOP)
+
+    run = confirming(app, tmp_path, Scripted(planned(), *MARKED_PATH))
+
+    assert (run.outcome, run.exit_code) == ("compiled", 0)
+    assert written(run)["published"] == "confirmed"
+    text = compiled_file(tmp_path).read_text(encoding="utf-8")
+    assert raw_controls(text) == dict.fromkeys(KEPT.values(), False)
+    assert r"\u202e" in text
+    assert r"\u009b" in text
+    script = published(tmp_path)
+    locators = [
+        locator.model_dump(exclude_none=True)
+        for target in script.targets.values()
+        for locator in target.locators
+    ]
+    assert {"role": "textbox", "name": LABEL} in locators
+    assert {"label": LABEL} in locators
+    assert {"placeholder": PLACEHOLDER} in locators
+    assert {"testid": TESTID} in locators
+    meanings = {target.semantic for target in script.targets.values()}
+    assert {NAME_MEANING, SAVE_MEANING} <= meanings
+    # What explore's record still holds raw, pinned for the follow-up after
+    # #350 (SECURITY.md §5, #334's residual).
+    assert run.record is not None
+    assert sorted(
+        path.relative_to(run.record).as_posix()
+        for path in run.record.rglob("*")
+        if path.is_file()
+        and (b"\xe2\x80\xae" in path.read_bytes() or b"\xc2\x9b" in path.read_bytes())
+    ) == [
+        "attempt-1/evidence/0/a11y_snapshot.yaml",
+        "attempt-1/evidence/1/a11y_snapshot.yaml",
+        "attempt-1/evidence/2/a11y_snapshot.yaml",
+        "confirmation/evidence/0/a11y_snapshot.yaml",
+        "confirmation/evidence/1/a11y_snapshot.yaml",
+        "confirmation/evidence/2/a11y_snapshot.yaml",
+        "turns/1.json",
+        "turns/2.json",
+        "turns/3.json",
+        "turns/4.json",
+    ]
 
 
 # A value the status paragraph's ID and test ID spell, bound as the test

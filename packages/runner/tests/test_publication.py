@@ -29,6 +29,8 @@ from aqa_runner.publication import (
     publish,
     published_text,
 )
+from aqa_runner.redaction import Redactor
+from aqa_runner.run_record import LineCheck, RefusedWriteError, require_clean
 
 from packages.runner.tests.executor_fixtures import (
     SHOP_TARGETS,
@@ -36,6 +38,8 @@ from packages.runner.tests.executor_fixtures import (
     compiled,
     for_spec,
 )
+from packages.runner.tests.result_redaction_fixtures import fake_secret
+from packages.runner.tests.secret_fixtures import FAKE_VALUE
 
 OLD = '{"old": 1}\n'
 SAVE = [
@@ -75,10 +79,16 @@ def unchecked(_text: str) -> None:
     return None
 
 
-def published(at: Publication, script: CompiledScript, *, seconds: float = 60) -> None:
+def published(
+    at: Publication,
+    script: CompiledScript,
+    *,
+    seconds: float = 60,
+    check: LineCheck = unchecked,
+) -> None:
     async def scenario() -> None:
         deadline = asyncio.get_running_loop().time() + seconds
-        await publish(at, script, check=unchecked, deadline=deadline)
+        await publish(at, script, check=check, deadline=deadline)
 
     asyncio.run(scenario())
 
@@ -101,6 +111,70 @@ def test_the_published_text_reads_back_as_the_script(tmp_path: Path) -> None:
     assert parse_compiled(text, ProjectConfig(), source=at.target) == script
     assert at.target == tmp_path / ".compiled" / "replay.json"
     assert temporaries(tmp_path) == []
+
+
+def meaning(script: CompiledScript, semantic: str) -> CompiledScript:
+    """`script` with its name field's meaning `semantic`."""
+    target = script.targets["name"].model_copy(update={"semantic": semantic})
+    return script.model_copy(update={"targets": {**script.targets, "name": target}})
+
+
+def test_the_published_text_writes_each_non_printable_character_as_an_escape(
+    tmp_path: Path,
+) -> None:
+    # A bidi override, a C1 control, DEL, a no-break space, a tag character
+    # past the BMP and printable non-ASCII text (#351).
+    script = meaning(
+        script_for(project(tmp_path)), "the\u202e name\x9b\x7f\xa0field\U000e0001 é"
+    )
+
+    text = published_text(script)
+
+    assert r"\u202e" in text
+    assert r"\u009b" in text
+    assert r"\u007f" in text
+    assert r"\u00a0" in text
+    assert r"\udb40\udc01" in text
+    assert "é" in text
+    assert {char for char in text if not char.isprintable()} == {"\n"}
+    assert json.loads(text) == script.model_dump(mode="json", exclude_none=True)
+    assert parse_compiled(text, ProjectConfig(), source=Path("replay.json")) == script
+
+
+def test_a_script_with_no_non_printable_character_is_published_as_json_dumps_writes_it(
+    tmp_path: Path,
+) -> None:
+    script = meaning(script_for(project(tmp_path)), "the name field's détail")
+
+    assert published_text(script) == (
+        json.dumps(
+            script.model_dump(mode="json", exclude_none=True),
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
+
+
+def test_a_bound_value_a_bidi_control_splits_is_still_found_in_the_escaped_text(
+    tmp_path: Path,
+) -> None:
+    at = project(tmp_path)
+    split = f"{FAKE_VALUE[:6]}\u202e{FAKE_VALUE[6:]}"
+    redactor = Redactor([fake_secret("TEST_PASSWORD", FAKE_VALUE, "https://app.test")])
+    place = ".compiled/replay.json"
+
+    with pytest.raises(RefusedWriteError) as refused:
+        published(
+            at,
+            meaning(script_for(at), f"the field for {split}"),
+            check=require_clean(redactor, place),
+        )
+
+    assert str(refused.value) == (
+        f"{place}: a bound value's spelling is in it, so it isn't written"
+    )
+    assert not at.target.exists()
 
 
 def test_an_existing_compiled_script_is_replaced(tmp_path: Path) -> None:
