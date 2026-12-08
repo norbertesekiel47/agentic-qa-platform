@@ -127,7 +127,7 @@ def journal_line(entry: Mapping[str, object]) -> str:
     return json.dumps(entry, sort_keys=True)
 
 
-def _escaped(text: str) -> str:
+def unprintable_escaped(text: str) -> str:
     """`text`, JSON, with each character `str.isprintable` rejects in JSON's
     own escape, as `json.dumps` writes it in ASCII (`\\u202e`, and a pair of
     them past the BMP), so a reader of the JSON gets the same value. Two are
@@ -255,12 +255,12 @@ class RunRecord:
 
         With `escape_unprintable`, every character of the JSON that
         `str.isprintable` rejects is written as `json.dumps` writes it in
-        ASCII, before the check or the scan sees it (`_escaped`): a repair's
-        record keeps a page's controls visible and its values exact
+        ASCII, before the check or the scan sees it (`unprintable_escaped`): a
+        repair's record keeps a page's controls visible and its values exact
         (ADR-0024's #350 amendment)."""
         text = json.dumps(document, indent=2, sort_keys=sort_keys, ensure_ascii=False)
         if escape_unprintable:
-            text = _escaped(text)
+            text = unprintable_escaped(text)
         if check is not None:
             check(text)
             return self._create(name, text + "\n")

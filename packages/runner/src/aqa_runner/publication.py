@@ -52,7 +52,7 @@ from aqa_core.project import (
 )
 from aqa_core.spec import Spec
 
-from aqa_runner.run_record import LineCheck
+from aqa_runner.run_record import LineCheck, unprintable_escaped
 
 # How long publication waits for another writer's lock, at most, and how
 # often it tries it meanwhile.
@@ -136,22 +136,10 @@ def document_text(document: object) -> str:
     """`document` in the form a compiled script is published in: JSON indented
     for reviewable diffs, with a final newline, printable non-ASCII text as
     written and every other character `str.isprintable` rejects as JSON's own
-    escape (`_escaped`), so a page's controls show in a diff and the file reads
-    back to `document` (ADR-0024's #351 amendment)."""
-    return _escaped(json.dumps(document, indent=2, ensure_ascii=False)) + "\n"
-
-
-def _escaped(text: str) -> str:
-    """`text`, JSON, with each character `str.isprintable` rejects written as
-    `json.dumps` writes it in ASCII (`\\u202e`, and a surrogate pair past the
-    BMP), but two: a line feed, which only the indentation writes raw, and a
-    lone surrogate, which has no UTF-8 form, so its script still fails to
-    publish."""
-    return "".join(
-        char
-        if char.isprintable() or char == "\n" or "\ud800" <= char <= "\udfff"
-        else json.dumps(char)[1:-1]
-        for char in text
+    escape (`run_record.unprintable_escaped`), so a page's controls show in a
+    diff and the file reads back to `document` (ADR-0024's #351 amendment)."""
+    return (
+        unprintable_escaped(json.dumps(document, indent=2, ensure_ascii=False)) + "\n"
     )
 
 
