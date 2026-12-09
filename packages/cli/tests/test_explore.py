@@ -273,6 +273,30 @@ def test_a_model_written_reason_is_printed_with_its_control_characters_visible(
     assert shown in result.stderr
 
 
+def test_a_model_written_reason_reaches_plan_json_only_as_escapes(
+    tmp_path: Path, run: Run
+) -> None:
+    spec = project(tmp_path / "qa")
+    # A C1 control sequence introducer, a line separator, and each kind of
+    # bidi control: a mark, an override, an isolate (#354).
+    controls = ("\x9b", "\u2028", "\u061c", "\u200e", "\u200f", "\u202e", "\u2067")
+    reason = "it is " + " about ".join(controls) + " how it looks"
+    plan = unsupported(reason=reason)
+
+    result, _ = run(
+        [str(spec), "--plan-only"], **{SONNET: FakeClient(reply(parsed=plan))}
+    )
+
+    assert result.exit_code == 5, result.output
+    [written] = (tmp_path / "qa" / ".aqa" / "runs").glob("*/plan.json")
+    text = written.read_text(encoding="utf-8")
+    assert [char for char in controls if char in text] == []
+    assert [json.dumps(char)[1:-1] in text for char in controls] == [True] * 7
+    assert record_of(tmp_path / "qa")["plan"]["expectations"][1]["unsupported"] == {
+        "reason": reason
+    }
+
+
 # Each kind of problem #39's parser reports: the spec as written, the problem
 # named in the output.
 SPEC_PROBLEMS = {

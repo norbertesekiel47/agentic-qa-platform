@@ -353,6 +353,29 @@ def test_a_plan_exploring_cant_keep_exits_5_naming_it_before_the_proxy(
     assert app.paths() == []
 
 
+def test_a_plans_controls_reach_plan_json_only_as_escapes(
+    app: App, tmp_path: Path
+) -> None:
+    # Fields the model writes, each holding a bidi override and a C1 control
+    # (#354).
+    plan = plan_of(
+        {
+            "subject": STATUS,
+            "claim": "says the name\u202e Ada was saved\x9b",
+            "unsupported": {"reason": "only a\u202e person can tell\x9b"},
+        }
+    )
+
+    run = exploring(app, tmp_path, Scripted(planned(plan)))
+
+    assert (run.outcome, run.exit_code) == ("spec_error", 5)
+    assert run.record is not None
+    text = (run.record / "plan.json").read_text(encoding="utf-8")
+    assert {"\u202e", "\x9b"}.isdisjoint(text)
+    assert (r"\u202e" in text, r"\u009b" in text) == (True, True)
+    assert json.loads(text)["plan"] == plan.model_dump(mode="json", exclude_none=True)
+
+
 @pytest.mark.parametrize("budget", [0.002, 0.003], ids=["past it", "all of it"])
 def test_a_plan_over_budget_gives_up_with_exit_3_and_its_cost_on_disk(
     app: App, tmp_path: Path, budget: float
