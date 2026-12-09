@@ -519,8 +519,9 @@ def test_a_rationale_that_spells_a_value_is_kept_scanned_on_one_line_and_cut(
 def test_a_rationale_with_controls_is_kept_escaped_and_decides_nothing(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `replay.json` writes every character past U+001F as it comes, so a bidi
-    # override or a C1 control the model repeats is escaped before (#334).
+    # A bidi override or a C1 control the model repeats is escaped in the
+    # rationale itself, as text (#334); `replay.json` then writes that text as it
+    # is, since only a non-printable character takes JSON's escape there (#354).
     clean = badge_spec(tmp_path / "clean")
     hostile = badge_spec(tmp_path / "hostile")
 
