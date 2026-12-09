@@ -90,8 +90,8 @@ type _Tail = tuple["_Token", int | None]
 class _Token:
     groups: _Groups
     multiplicity: _Multiplicity = ""
-    # Whether gaps (`GAP`) may come before each of its units: a page can
-    # split a value with them (#195).
+    # Whether gaps (`_SCAN_GAP`) may come before each of its units: a page
+    # can split a value with them (#195).
     gapped: bool = False
 
 
@@ -500,8 +500,8 @@ def _from_units(escaped: str) -> str:
 # below 0x80 (`%01`), JSON's `\u` and its surrogate pairs, JSON's `\b`
 # (U+0008, which Python's json, JavaScript's JSON.stringify and Playwright's
 # snapshot write), repr's `\x`, `\u` and `\U`. Each is decoded and kept only
-# when it is one character of `GAP`, so the private-use areas' 137,468 code
-# points cost no table.
+# when it is one character of `_SCAN_GAP`, so the private-use areas' 137,468
+# code points cost no table.
 _ESCAPED = tuple(
     (re.compile(f"(?=({pattern}))", re.IGNORECASE), decode)
     for pattern, decode in (
