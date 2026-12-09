@@ -354,7 +354,8 @@ class _Unplanned:
 
 async def _planned(run: Run) -> Explorable | Explored:
     """The plan the run explores by, or how planning ended; `plan.json`,
-    written either way and checked as written, says which."""
+    written either way, each non-printable character as JSON's escape
+    (ADR-0024's #354 amendment), and checked as written, says which."""
     planned = await _planning(run)
     plan = None if isinstance(planned, _Unplanned) else planned.plan
     judged = planned if isinstance(planned, _Unplanned) else _explorable(run, planned)
@@ -364,6 +365,7 @@ async def _planned(run: Run) -> Explorable | Explored:
             "plan.json",
             _plan_document(run, plan, stop),
             check=require_clean(run.redactor, "plan.json"),
+            escape_unprintable=True,
         )
     except OSError, RefusedWriteError:
         return _unplanned(run, plan, _Unplanned("record_error", UNWRITTEN))
