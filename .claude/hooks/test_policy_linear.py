@@ -3,21 +3,91 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 HOOKS = Path(__file__).parent
-_MEASURE = """import json, sys, time
-import policy_commands
-name, command = json.loads(sys.stdin.read())
-predicate = getattr(policy_commands, name)
-start = time.perf_counter()
-matched = predicate(command)
-print(json.dumps([matched, time.perf_counter() - start]))
+# The growth check (ADR-0028's #356 amendment). Each timed case runs at both lengths,
+# smallest first, in one child per sample, and fails when its CPU time grows more than
+# GROWTH_LIMIT times between them: midway, on a log scale, between linear (4x) and
+# quadratic (16x) growth.
+LENGTHS = (25_000, 100_000)
+GROWTH_LIMIT = 8.0  # (100_000 / 25_000) ** 1.5
+NOISE_FLOOR = 0.005  # CPU seconds at the largest length; a faster case passes unchecked
+SAMPLES = 3  # children per case at most; another sample can only lower a minimum
+
+
+def timed_script(binding: str) -> str:
+    """A child script: `binding` reads stdin and binds `texts` and `timed`.
+
+    The script then calls `timed` once per text, smallest first, and prints the
+    last result and each call's CPU seconds.
+    """
+    return (
+        "import json, sys, time\n"
+        + binding
+        + """seconds = []
+for text in texts:
+    start = time.process_time()
+    result = timed(text)
+    seconds.append(time.process_time() - start)
+print(json.dumps([result, seconds]))
 """
+    )
+
+
+@dataclass(frozen=True)
+class Growth:
+    """A case's least CPU time at each of two lengths, smallest first."""
+
+    lengths: tuple[int, int]
+    minima: tuple[float, float]
+
+    @property
+    def linear(self) -> bool:
+        """Whether the time grew slowly enough, or was too short to time."""
+        small, large = self.minima
+        return large < NOISE_FLOOR or large <= GROWTH_LIMIT * small
+
+    def __str__(self) -> str:
+        (short, long), (small, large) = self.lengths, self.minima
+        ratio = large / small if small else math.inf
+        return (
+            f"CPU time grew {ratio:.1f}x, from {small:.6f} s at {short:,} "
+            f"repetitions to {large:.6f} s at {long:,} (each the least of up to "
+            f"{SAMPLES} samples); the limit is {GROWTH_LIMIT:g}x"
+        )
+
+
+def growth(lengths: tuple[int, int], sample: Callable[[], list[float]]) -> Growth:
+    """Time a case with `sample`, one child's CPU seconds at each length.
+
+    Each length keeps its least time over at most SAMPLES samples, and sampling
+    stops once the case passes. A child that fails, or passes its deadline, raises
+    out of `sample` and is never sampled again.
+    """
+    found = Growth(lengths, (math.inf, math.inf))
+    for _ in range(SAMPLES):
+        small, large = sample()
+        found = Growth(
+            lengths, (min(found.minima[0], small), min(found.minima[1], large))
+        )
+        if found.linear:
+            break
+    return found
+
+
+_MEASURE = timed_script("""import policy_commands
+name, texts = json.loads(sys.stdin.read())
+timed = getattr(policy_commands, name)
+""")
 
 
 class LinearCommandTests(unittest.TestCase):
@@ -35,6 +105,14 @@ class LinearCommandTests(unittest.TestCase):
             timeout=5,
             check=False,
         )
+
+    def measured(self, name: str, texts: list[str], expected: object) -> list[float]:
+        """One sample: `name`'s CPU seconds on each text, in one child."""
+        result = self.child(["-c", _MEASURE], json.dumps([name, texts]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual, seconds = json.loads(result.stdout)
+        self.assertEqual(actual, expected)
+        return list(seconds)
 
     def decision(self, command: str) -> str:
         payload = {
@@ -82,12 +160,11 @@ class LinearCommandTests(unittest.TestCase):
         for name, trigger, option in cases:
             for tail, expected in (("", False), (option, True), ("; " + option, False)):
                 with self.subTest(name=name, trigger=trigger, tail=tail):
-                    payload = json.dumps([name, trigger * 100_000 + tail])
-                    result = self.child(["-c", _MEASURE], payload)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    matched, seconds = json.loads(result.stdout)
-                    self.assertEqual(matched, expected)
-                    self.assertLess(seconds, 0.5)
+                    texts = [trigger * n + tail for n in LENGTHS]
+                    found = growth(
+                        LENGTHS, partial(self.measured, name, texts, expected)
+                    )
+                    self.assertTrue(found.linear, found)
 
     def test_command_classifications_match_the_preserved_corpus(self) -> None:
         cases = (
@@ -227,11 +304,12 @@ class LinearCommandTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.decision(command), expected)
 
-    def test_message_masking_finishes_on_long_adversarial_input(self) -> None:
-        n = 100_000
+    @staticmethod
+    def masking_cases(n: int) -> tuple[tuple[str, str], ...]:
+        """Each long masking shape at `n` repetitions, and its masked text."""
         opened = "cat <<EOF\n" * n
         distinct = "<<Z\n" + "".join(f"L{i}\n" for i in range(n))
-        cases = (
+        return (
             (opened, opened),
             (opened + "EOF", "cat \n"),
             (opened + "EOF\r\n", opened + "EOF\r\n"),
@@ -248,15 +326,17 @@ class LinearCommandTests(unittest.TestCase):
             ("\\" * n, "''" * (n // 2)),
             ("<<A\nA\n" * n, "\n\n" * n),
         )
-        for index, (command, expected) in enumerate(cases):
+
+    def test_message_masking_finishes_on_long_adversarial_input(self) -> None:
+        tables = [self.masking_cases(n) for n in LENGTHS]
+        for index, cases in enumerate(zip(*tables, strict=True)):
+            command, expected = cases[-1]
             with self.subTest(case=index, start=command[:12]):
-                result = self.child(
-                    ["-c", _MEASURE], json.dumps(["mask_messages", command])
+                texts = [text for text, _ in cases]
+                found = growth(
+                    LENGTHS, partial(self.measured, "mask_messages", texts, expected)
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                masked, seconds = json.loads(result.stdout)
-                self.assertEqual(masked, expected)
-                self.assertLess(seconds, 0.5)
+                self.assertTrue(found.linear, found)
 
     def test_message_back_off_holds_with_eight_or_nine_closing_lengths(self) -> None:
         cases = (
@@ -279,14 +359,13 @@ class LinearCommandTests(unittest.TestCase):
                     self.assertEqual(actual, decoys + expected)
 
     def test_long_delimiter_backs_off_quickly_with_nine_closing_lengths(self) -> None:
-        n = 100_000
         decoys = "".join("Q" * k + "\n" for k in range(1, 10))
-        command = decoys + "<<" + "A" * n + "\nA"
-        result = self.child(["-c", _MEASURE], json.dumps(["mask_messages", command]))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        masked, seconds = json.loads(result.stdout)
-        self.assertEqual(masked, decoys + "A" * (n - 1) + "\n")
-        self.assertLess(seconds, 0.5)
+        texts = [decoys + "<<" + "A" * n + "\nA" for n in LENGTHS]
+        expected = decoys + "A" * (LENGTHS[-1] - 1) + "\n"
+        found = growth(
+            LENGTHS, partial(self.measured, "mask_messages", texts, expected)
+        )
+        self.assertTrue(found.linear, found)
 
     def test_long_messages_keep_their_decisions(self) -> None:
         n = 100_000
@@ -477,18 +556,28 @@ class ContractTests(unittest.TestCase):
 unittest.main(argv=[sys.argv[0], sys.argv[1]])
 """
 
-_RULE_MEASURE = r"""import json, sys, time
-import policy_rules as r
-name, text = json.loads(sys.stdin.read())
+_RULE_MEASURE = timed_script(r"""import policy_rules as r
+name, texts = json.loads(sys.stdin.read())
 pattern = (r.path_pattern(r.NameShapes(dirs=('a','a/b'), under=r'[^/]+\.ya?ml')) if name == 'directory_prefix' else
            dict(r.SECRET_SLOTS)['secret-named variable'] if name == 'variable' else
            {x.label: x.pattern for x in r.CONTENT_RULES}['`--disable-*sandbox`'] if name == 'sandbox' else
            {x.label: x.pattern for x in r.CONTENT_RULES}['tautological assertion'] if name == 'tautology' else getattr(r, name))
-start = time.perf_counter()
-result = (len(list(pattern.finditer(text))) if name in
-          ('ASSERTION', 'TEST_DEF', 'variable') else bool(pattern.search(text)))
-print(json.dumps([result, time.perf_counter() - start]))
-"""
+timed = lambda text: (len(list(pattern.finditer(text))) if name in
+                      ('ASSERTION', 'TEST_DEF', 'variable') else bool(pattern.search(text)))
+""")
+# The planted proof's script. `a*b` searches "a" * n on from every start, about
+# n * n / 2 steps; the windowed search runs it on windows of the smallest text's
+# length, so it grows like the length.
+_PLANTED_MEASURE = timed_script("""import re
+name, texts = json.loads(sys.stdin.read())
+pattern = re.compile("a*b")
+window = len(texts[0])
+timed = {
+    "quadratic": lambda text: bool(pattern.search(text)),
+    "windowed": lambda text: any(pattern.search(text, start, start + window)
+                                 for start in range(0, len(text), window)),
+}[name]
+""")
 
 
 class LinearPatternTests(unittest.TestCase):
@@ -505,6 +594,21 @@ class LinearPatternTests(unittest.TestCase):
             timeout=timeout,
             check=False,
         )
+
+    def measured(
+        self,
+        script: str,
+        name: str,
+        texts: list[str],
+        expected: object,
+        msg: object = None,
+    ) -> list[float]:
+        """One sample: `script` times `name` on each text in one child."""
+        result = self.child(["-c", script], json.dumps([name, texts]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual, seconds = json.loads(result.stdout)
+        self.assertEqual(actual, expected, msg)
+        return list(seconds)
 
     def contract(self, name: str) -> None:
         result = self.child(["-c", _CONTRACT_CHECK, "ContractTests.test_" + name], "")
@@ -545,15 +649,15 @@ class LinearPatternTests(unittest.TestCase):
                 ("x\ny" if name == "PROTECTED" else "", False),
                 (tail, expected),
             ):
-                text = trigger * 100_000 + suffix
+                texts = [trigger * n + suffix for n in LENGTHS]
                 if name == "SECTION_HEADER":
-                    text = "[a" + text
+                    texts = ["[a" + text for text in texts]
                 with self.subTest(name=name, tail=suffix):
-                    result = self.child(["-c", _RULE_MEASURE], json.dumps([name, text]))
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    actual, seconds = json.loads(result.stdout)
-                    self.assertEqual(actual, wanted)
-                    self.assertLess(seconds, 0.5)
+                    found = growth(
+                        LENGTHS,
+                        partial(self.measured, _RULE_MEASURE, name, texts, wanted),
+                    )
+                    self.assertTrue(found.linear, found)
         for trigger in [
             "$Dtest_",
             "$1test_",
@@ -564,23 +668,51 @@ class LinearPatternTests(unittest.TestCase):
         ]:
             for tail in ("", ".py", ".py.bak"):
                 expected = tail == ".py" and trigger != "-otest_"
-                result = self.child(
-                    ["-c", _RULE_MEASURE],
-                    json.dumps(["TEST_PATH_IN_SHELL", trigger * 100_000 + tail]),
+                texts = [trigger * n + tail for n in LENGTHS]
+                found = growth(
+                    LENGTHS,
+                    partial(
+                        self.measured,
+                        _RULE_MEASURE,
+                        "TEST_PATH_IN_SHELL",
+                        texts,
+                        expected,
+                        (trigger, tail),
+                    ),
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                actual, seconds = json.loads(result.stdout)
-                self.assertEqual(actual, expected, (trigger, tail))
-                self.assertLess(seconds, 0.5)
+                self.assertTrue(found.linear, f"{(trigger, tail)}: {found}")
         for tail in ("", ".py", ".py.bak"):
-            result = self.child(
-                ["-c", _RULE_MEASURE],
-                json.dumps(["TEST_PATH_IN_SHELL", "$D" + "test_" * 100_000 + tail]),
+            texts = ["$D" + "test_" * n + tail for n in LENGTHS]
+            found = growth(
+                LENGTHS,
+                partial(
+                    self.measured,
+                    _RULE_MEASURE,
+                    "TEST_PATH_IN_SHELL",
+                    texts,
+                    tail == ".py",
+                ),
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            actual, seconds = json.loads(result.stdout)
-            self.assertEqual(actual, tail == ".py")
-            self.assertLess(seconds, 0.5)
+            self.assertTrue(found.linear, f"{tail!r}: {found}")
+
+    def test_growth_check_rejects_a_planted_quadratic_and_accepts_a_linear_one(
+        self,
+    ) -> None:
+        # The same 4x step as LENGTHS, at lengths that keep the quadratic far inside
+        # the child's deadline.
+        lengths = (5_000, 20_000)
+        texts = ["a" * n for n in lengths]
+        quadratic = growth(
+            lengths,
+            partial(self.measured, _PLANTED_MEASURE, "quadratic", texts, False),
+        )
+        self.assertFalse(quadratic.linear, quadratic)
+        self.assertGreaterEqual(quadratic.minima[1], 5 * NOISE_FLOOR)
+        windowed = growth(
+            lengths, partial(self.measured, _PLANTED_MEASURE, "windowed", texts, False)
+        )
+        self.assertTrue(windowed.linear, windowed)
+        self.assertGreater(windowed.minima[1], NOISE_FLOOR)
 
     def test_literal_inventory_covers_each_rule_entry(self) -> None:
         self.contract("inventory")
