@@ -24,6 +24,7 @@ from aqa_core.config import ProjectConfig
 from aqa_core.project import SpecError
 from aqa_runner import executor, explore, publication, settling
 from aqa_runner.egress_proxy import EgressProxy
+from aqa_runner.explore_result import ExploreEnd, present
 from aqa_runner.explore_turns import Turning, take_turns
 from aqa_runner.locator_generation import snapshot_elements
 from aqa_runner.navigator_tools import Attempt
@@ -283,6 +284,42 @@ def test_a_run_whose_egress_record_is_written_says_it_was_saved(
     ]
 
 
+def test_explore_json_and_its_egress_record_hold_controls_only_as_escapes(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No page puts a control in either today: reasons are cut to one line
+    # and hosts are IDNA. So the document is given them, to show what the
+    # writes do with one (#354).
+    marked = "a page's\u202e words\x9b"
+    documents: list[dict[str, object]] = []
+
+    def marking(end: ExploreEnd) -> dict[str, object]:
+        document = present(end)
+        egress = document["egress"]
+        assert isinstance(egress, dict)
+        document |= {"marked": marked, "egress": egress | {"marked": marked}}
+        documents.append(document)
+        return document
+
+    monkeypatch.setattr(explore, "present", marking)
+    away = tool("navigate", lambda _: {"path": "/page/refused-script"})
+
+    run = confirming(app, tmp_path, Scripted(planned(), away, FILL))
+
+    assert (run.outcome, run.exit_code, run.egress_saved) == ("egress_blocked", 6, True)
+    assert run.record is not None
+    texts = {
+        name: (run.record / name).read_text(encoding="utf-8")
+        for name in ("explore.json", "egress.json")
+    }
+    for text in texts.values():
+        assert {"\u202e", "\x9b"}.isdisjoint(text)
+        assert (r"\u202e" in text, r"\u009b" in text) == (True, True)
+    written_document = json.loads(texts["explore.json"])
+    assert written_document == documents[0]
+    assert json.loads(texts["egress.json"]) == written_document["egress"]
+
+
 def test_a_run_whose_egress_record_could_not_be_written_says_it_was_not_saved(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -422,8 +459,9 @@ def test_a_pages_controls_reach_the_published_script_only_as_escapes(
     assert {"testid": TESTID} in locators
     meanings = {target.semantic for target in script.targets.values()}
     assert {NAME_MEANING, SAVE_MEANING} <= meanings
-    # What explore's record still holds raw, pinned for the follow-up after
-    # #350 (SECURITY.md §5, #334's residual).
+    # What explore's record holds raw, pinned: the evidence's snapshots, YAML
+    # text that #350 and #354 leave raw; its JSON files hold the escapes (#354;
+    # SECURITY.md §5, #334's residual).
     assert run.record is not None
     assert sorted(
         path.relative_to(run.record).as_posix()
@@ -437,11 +475,29 @@ def test_a_pages_controls_reach_the_published_script_only_as_escapes(
         "confirmation/evidence/0/a11y_snapshot.yaml",
         "confirmation/evidence/1/a11y_snapshot.yaml",
         "confirmation/evidence/2/a11y_snapshot.yaml",
-        "turns/1.json",
-        "turns/2.json",
-        "turns/3.json",
-        "turns/4.json",
     ]
+
+
+def test_a_pages_controls_reach_the_turn_files_only_as_escapes(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(PAGES, "shop", MARKED_SHOP)
+    client = Scripted(planned(), *MARKED_PATH)
+
+    run = confirming(app, tmp_path, client)
+
+    assert (run.outcome, run.exit_code) == ("compiled", 0)
+    assert run.record is not None
+    turns = sorted((run.record / "turns").iterdir(), key=lambda path: int(path.stem))
+    assert [path.name for path in turns] == ["1.json", "2.json", "3.json", "4.json"]
+    for path in turns:
+        data = path.read_bytes()
+        assert (b"\xe2\x80\xae" in data, b"\xc2\x9b" in data) == (False, False)
+        assert (rb"\u202e" in data, rb"\u009b" in data) == (True, True)
+    # Each turn's request, the plan's aside, as the model was sent it.
+    sent = [request[-1].text for request in client.requests[1:]]
+    assert all(set(text) >= CONTROLS for text in sent)
+    assert [json.loads(path.read_text())["sent"] for path in turns] == sent
 
 
 # A value the status paragraph's ID and test ID spell, bound as the test
