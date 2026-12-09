@@ -21,11 +21,12 @@ from aqa_cli import common as replay_module
 from aqa_cli.main import app as aqa
 from aqa_core.compiled import CompiledScript
 from aqa_core.project import load_project
-from aqa_runner import executor, text_search
+from aqa_runner import executor, strict_replay, text_search
 from aqa_runner.anthropic_client import AnthropicClient
 from aqa_runner.loopback_server import LoopbackServer
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.publication import published_text
+from aqa_runner.replay_result import ReplayEnd, present
 from aqa_runner.run_record import RefusedWriteError, RunRecord
 from aqa_runner.sandbox import HOST_FIXES, OTHER_FIX
 from langchain_anthropic import ChatAnthropic
@@ -1037,6 +1038,37 @@ def test_a_document_that_spells_a_bound_value_isnt_written(
     record = record_in(root)
     assert re.fullmatch(
         rf"record_error \[SECRET:TEST_PASSWORD\]: {SECONDS}, \$0, run record: "
+        rf"{record}\n  replay.json could not be written to the run record\n",
+        result.stderr,
+    )
+    assert not (record / "replay.json").exists()
+
+
+@pytest.mark.parametrize("gap", ["\u202e", "\x9b"], ids=["bidi", "c1"])
+def test_a_document_that_spells_a_split_bound_value_isnt_written(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap: str
+) -> None:
+    # `replay.json` writes `gap` as JSON's escape (#354), and its check still
+    # reads the value past it.
+    hermetic_environment(monkeypatch)
+    monkeypatch.setenv("AQA_SECRET_TEST_PASSWORD", FAKE_VALUE)
+
+    def splitting(end: ReplayEnd) -> dict[str, object]:
+        # A document whose scan let through a value a page split, as none of
+        # present's may.
+        return present(end) | {"split": FAKE_VALUE[:6] + gap + FAKE_VALUE[6:]}
+
+    monkeypatch.setattr(strict_replay, "present", splitting)
+    root = tmp_path / "qa"
+    spec = shop(root, preconditions=ACCOUNT, config=SECRETS, page="/page/form")
+    committed(spec, compiled([]))
+
+    result = replay(monkeypatch, on(app, spec))
+
+    assert result.exit_code == 15, result.output
+    record = record_in(root)
+    assert re.fullmatch(
+        rf"record_error shop: {SECONDS}, \$0, run record: "
         rf"{record}\n  replay.json could not be written to the run record\n",
         result.stderr,
     )

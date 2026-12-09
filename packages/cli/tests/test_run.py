@@ -25,7 +25,7 @@ from aqa_core.config import ModelRoleName
 from aqa_core.heal_patch import heal_patch_problems
 from aqa_core.model_roles import resolve_roles
 from aqa_core.price_map import vendored
-from aqa_core.project import load_project, parse_compiled
+from aqa_core.project import load_project, parse_compiled, read_compiled
 from aqa_runner.publication import published_text
 from aqa_runner.strict_replay import Replayed
 from playwright._impl._browser_type import BrowserType
@@ -61,6 +61,7 @@ from packages.runner.tests.secret_fixtures import (
     OTHER_FAKE_VALUE,
     copies_found,
 )
+from packages.runner.tests.test_heal_uncover import MARKED, dismissing, marked
 
 MOVED = page("moved")
 RENAMED = page("renamed")
@@ -342,6 +343,37 @@ def test_a_covered_step_heals_into_a_click_it_inserts_and_exits_7(
             aqa, ["replay", str(spec), "--url", app.origin]
         )
         assert replayed.exit_code == 0, replayed.output
+
+
+def test_a_proposal_whose_name_holds_controls_applies_and_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the modal page whose dismiss button's name holds a bidi override and a
+    C1 control, the proposal `aqa run` printed applies, and its record reports:
+    both read `replay.json`, which writes them as escapes (#354)."""
+    spec = order_at(tmp_path / "qa")
+
+    with serving(marked(MARKED)) as app:
+        result = run(
+            monkeypatch, [str(spec), "--url", app.origin], Scripted(dismissing(MARKED))
+        )
+
+    assert result.exit_code == 7, result.output
+    printed = re.search(r"^  heal proposal (\S+):$", result.stderr, re.MULTILINE)
+    assert printed is not None, result.stderr
+    monkeypatch.chdir(spec.parent)
+    applied = typer.testing.CliRunner().invoke(aqa, ["heal", "apply", printed[1]])
+    assert applied.exit_code == 0, applied.output
+    config = load_project(spec.parent).config
+    script, _ = read_compiled(compiled_of(spec), config)
+    locators = [
+        locator.model_dump(exclude_none=True)
+        for locator in script.targets["uncover_2"].locators
+    ]
+    assert [each["name"] for each in locators if "name" in each] == [MARKED]
+    reported = typer.testing.CliRunner().invoke(aqa, ["report", record_of(spec).name])
+    assert reported.exit_code == 0, reported.output
+    assert (record_of(spec) / "report.html").is_file()
 
 
 def test_a_run_line_says_the_outcome_time_cost_and_record(
