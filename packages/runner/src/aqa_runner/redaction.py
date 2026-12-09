@@ -29,11 +29,15 @@ VALUE_WHITESPACE = (
 # it for the value. Unicode 16's Default_Ignorable_Code_Point shows nothing,
 # and the private-use areas mean nothing of their own (icon fonts draw them
 # as pictures): Chromium's /[\p{Default_Ignorable_Code_Point}\p{Co}]/u,
-# measured equal over every code point (#53 P19, #195). Plus the C1 controls,
-# U+0080 to U+009F, which Playwright's snapshot and Python's repr write as
-# `\x9b` (#347).
+# measured equal over every code point (#53 P19, #195). Plus every control
+# character JavaScript doesn't take for whitespace, the C0 controls but tab,
+# line feed, vertical tab, form feed and carriage return, U+007F and the C1
+# controls, which Playwright's snapshot writes as `\x01`, `\b` or `\x9b`
+# (#347, #355).
 _GAP_RANGES = (
-    (0x0080, 0x009F),
+    (0x0000, 0x0008),
+    (0x000E, 0x001F),
+    (0x007F, 0x009F),
     (0x00AD, 0x00AD),
     (0x034F, 0x034F),
     (0x061C, 0x061C),

@@ -910,6 +910,10 @@ def test_a_parts_text_is_cut_only_after_what_shows_nothing_is_taken_out() -> Non
         f'<span class="spaces" style="white-space: pre">{" " * 45}(1)</span>'
         # Raw: HTML reads `&#155;` as Windows-1252 does, as U+203A.
         f'<span class="c1-control">{"\x9b" * 45}(1)</span>'
+        # Raw too: HTML reads `&#1;` as U+0001, but `&#0;` as U+FFFD (#355).
+        f'<span class="c0-control">{"\x01" * 45}(1)</span>'
+        # A non-breaking space isn't a gap, so it still reads as a space.
+        '<span class="no-break">10&nbsp;items</span>'
         "</button>"
     )
 
@@ -919,6 +923,12 @@ def test_a_parts_text_is_cut_only_after_what_shows_nothing_is_taken_out() -> Non
             ".c1-control", "span => span.textContent"
         )
         assert held == "\x9b" * 45 + "(1)"
+        assert await session.page.eval_on_selector(
+            ".c0-control", "span => span.textContent"
+        ) == ("\x01" * 45 + "(1)")
+        assert await session.page.eval_on_selector(
+            ".no-break", "span => span.textContent"
+        ) == ("10\N{NO-BREAK SPACE}items")
         return described
 
     assert in_session(scenario) == (
@@ -928,7 +938,9 @@ def test_a_parts_text_is_cut_only_after_what_shows_nothing_is_taken_out() -> Non
         '- p1.3 span.selector "(1)"\n'
         '- p1.4 span.private "(1)"\n'
         '- p1.5 span.spaces "(1)"\n'
-        '- p1.6 span.c1-control "(1)"'
+        '- p1.6 span.c1-control "(1)"\n'
+        '- p1.7 span.c0-control "(1)"\n'
+        '- p1.8 span.no-break "10 items"'
     )
 
 

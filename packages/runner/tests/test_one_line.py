@@ -55,6 +55,25 @@ def test_a_value_a_c1_control_splits_is_redacted_before_the_escape() -> None:
     assert kept == "said [SECRET:FAKE_ESCAPE]"
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        pytest.param("said pass\x01word", id="c0"),
+        pytest.param("said pass\x7fword", id="delete"),
+    ],
+)
+def test_a_value_a_c0_control_or_delete_splits_is_redacted_before_the_escape(
+    said: str,
+) -> None:
+    assert one_line(said, bound("password")) == "said [SECRET:FAKE_ESCAPE]"
+
+
+def test_a_c0_control_never_stands_in_for_whitespace_the_value_holds() -> None:
+    kept = one_line("said fake\x01secret", bound("fake secret"))
+
+    assert kept == r"said fake\x01secret"
+
+
 def test_a_value_a_next_line_splits_is_redacted_before_the_fold() -> None:
     # U+0085 is a C1 control, and whitespace to str.split: the value holds no
     # whitespace, so the folded `fake secret` alone would be kept.

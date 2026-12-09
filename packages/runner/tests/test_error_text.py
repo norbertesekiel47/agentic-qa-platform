@@ -129,6 +129,15 @@ CASES = {
         False,
         "Error: Page.goto: [SECRET:FAKE_SPLIT]",
     ),
+    # So is a C0 control that isn't whitespace (#355), so the value is found
+    # before the escape would write it as `fake\x01tail`.
+    "c0_control_split": Case(
+        ("FAKE_SPLIT", "faketail"),
+        "Page.goto: fake\x01tail",
+        None,
+        False,
+        "Error: Page.goto: [SECRET:FAKE_SPLIT]",
+    ),
 }
 
 BENIGN = {

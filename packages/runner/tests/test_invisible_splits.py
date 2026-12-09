@@ -1,13 +1,15 @@
-"""A bound value a page splits with gaps (#53 ZW, #195, #347; ADR-0026's #53
-ZW and #347 amendments): Unicode's default-ignorable code points, which show
-nothing, and its private-use code points, which mean nothing of their own,
-the set Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches; and
-the C1 control characters, U+0080 to U+009F, which Playwright's snapshot and
-Python's repr write as `\\x9b`. The scan finds the value with any run of them
-between any two of its characters, each in any spelling the scan finds a
-value's own characters in, and replaces only the value's span. So only the
-marker reaches the model: in a snapshot, a field the page reflects, a part's
-line, a request and a tool's refusal."""
+"""A bound value a page splits with gaps (#53 ZW, #195, #347, #355; ADR-0026's
+#53 ZW, #347 and #355 amendments): Unicode's default-ignorable code points,
+which show nothing, and its private-use code points, which mean nothing of
+their own, the set Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]`
+matches; and every control character JavaScript doesn't take for whitespace,
+U+0000 to U+0008, U+000E to U+001F and U+007F to U+009F, which Playwright's
+snapshot and Python's repr write as `\\x01` or `\\x9b`, and JSON as `\\u0001`
+or `\\b`. The scan finds the value with any run of them between any two of
+its characters, each in any spelling the scan finds a value's own characters
+in, and replaces only the value's span. So only the marker reaches the model:
+in a snapshot, a field the page reflects, a part's line, a request and a
+tool's refusal."""
 
 import asyncio
 import json
@@ -42,6 +44,9 @@ BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
 # C1 controls: #347's, and the one Python's str.split takes for whitespace.
 CSI = "\N{CONTROL SEQUENCE INTRODUCER}"
 NEL = "\N{NEXT LINE}"
+# A C0 control that isn't whitespace, and U+007F (#355).
+SOH = "\N{START OF HEADING}"
+DEL = "\N{DELETE}"
 # Private-use characters: one of the BMP's, one of plane 15's.
 PUA = chr(0xE001)
 PLANE15 = chr(0xF0041)
@@ -136,7 +141,8 @@ def test_a_run_of_them_between_every_two_characters_is_still_the_value() -> None
     assert [
         scan().redact((ZWJ + ZWSP).join(VALUE)),
         scan().redact(split(ZWJ * 3 + SHY + "%E2%81%A0")),
-    ] == [MARKER, MARKER]
+        scan().redact(f"x{SOH}{(SOH + DEL).join(VALUE)}{DEL}y"),
+    ] == [MARKER, MARKER, f"x{SOH}{MARKER}{DEL}y"]
 
 
 def test_a_near_value_or_a_visible_separator_is_left_alone() -> None:
@@ -145,6 +151,9 @@ def test_a_near_value_or_a_visible_separator_is_left_alone() -> None:
         split("."),
         split(" "),
         split("\N{BRAILLE PATTERN BLANK}"),
+        split("\t"),
+        split("\n"),
+        split("\r"),
     ]
 
     assert [scan().redact(text) for text in near] == near
@@ -338,8 +347,17 @@ def test_saved_evidence_holds_the_marker(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "between",
-    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI],
-    ids=["U+200D", "U+200B", "U+00AD", "U+E001", "U+F0041", "U+009B"],
+    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI, SOH, DEL],
+    ids=[
+        "U+200D",
+        "U+200B",
+        "U+00AD",
+        "U+E001",
+        "U+F0041",
+        "U+009B",
+        "U+0001",
+        "U+007F",
+    ],
 )
 def test_a_tool_error_quoting_a_split_value_says_only_its_marker(between: str) -> None:
     quoted = RefError(f"{split(between)!r} isn't a ref in the current snapshot")
@@ -564,19 +582,23 @@ def test_an_action_argument_holding_a_split_value_is_refused_before_its_intent(
     assert read_steps(app.record) == []
 
 
-def test_the_scans_gaps_are_chromiums_default_ignorable_and_private_use_sets_and_the_c1_controls() -> (
+def test_the_scans_gaps_are_chromiums_default_ignorable_and_private_use_sets_and_the_controls_javascript_doesnt_take_for_whitespace() -> (
     None
 ):
     """`GAP` matches exactly the code points, every one but the surrogates,
-    that Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches, and
-    U+0080 to U+009F, the C1 controls (#347), named by their range since
-    `\\p{Cc}` would take in the C0 controls and U+007F too."""
+    that Chromium's
+    `[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u009f]`
+    matches: its default-ignorable and private-use sets, and every control
+    character JavaScript doesn't take for whitespace, the C0 controls but
+    tab, line feed, vertical tab, form feed and carriage return, U+007F and
+    the C1 controls (#347, #355), named by their ranges since `\\p{Cc}` would
+    take in those five too."""
 
     async def scenario(session: BrowserSession) -> list[list[int]]:
         await put(session, "<p>x</p>")
         ranges: list[list[int]] = await session.page.evaluate(
             """() => {
-                const gap = /[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0080-\\u009f]/u,
+                const gap = /[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u009f]/u,
                     ranges = [];
                 for (let point = 0; point <= 0x10ffff; point++) {
                     if (point >= 0xd800 && point <= 0xdfff) continue;
@@ -617,6 +639,9 @@ def test_a_gap_inside_a_whitespace_run_is_still_the_value() -> None:
     )
     assert scan("fake secret-49").redact(f"fake{CSI}secret-49") == (
         f"fake{CSI}secret-49"
+    )
+    assert scan("fake secret-49").redact(f"fake{SOH}secret-49") == (
+        f"fake{SOH}secret-49"
     )
 
 
