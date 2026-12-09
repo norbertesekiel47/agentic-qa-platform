@@ -310,10 +310,10 @@ def test_the_runs_replay_json_holds_the_names_controls_only_as_escapes(
     assert run.outcome == "drift_consistent"
     assert run.record is not None
     text = (run.record / "replay.json").read_text(encoding="utf-8")
-    assert {"\u202e", "\x9b"}.isdisjoint(text)
-    assert (r"\u202e" in text, r"\u009b" in text) == (True, True)
     document = json.loads(text)
     assert document == run.document
+    assert {"\u202e", "\x9b"}.isdisjoint(text)
+    assert (r"\u202e" in text, r"\u009b" in text) == (True, True)
     proposal = document["heal_proposal"]
     held = run.document["heal_proposal"]
     assert isinstance(held, dict)
