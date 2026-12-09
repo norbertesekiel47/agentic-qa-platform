@@ -13,7 +13,9 @@ verifier (`aqa_runner.verification`) all save it here.
 - `console_log.json` and `network_log.json`: the step's window's console
   messages and request metadata as they stand when this runs, after the
   step settled and before the next action. A request or message later in
-  the window is in the result's window, not here.
+  the window is in the result's window, not here. Each character
+  `str.isprintable` rejects is written as JSON's escape (ADR-0024's #354
+  amendment).
 - `screenshot.png`, only when its caller asks: the page as `take_screenshot`
   captures it, masked, and OCR-checked in a run that binds a secret
   (ADR-0034, ADR-0035). Replay asks for one at a step that drifted or
@@ -154,7 +156,7 @@ async def capture_evidence(
     }
     for name, document in documents.items():
         with suppress(RefusedWriteError):
-            record.write(f"{folder}/{name}", document)
+            record.write(f"{folder}/{name}", document, escape_unprintable=True)
     before = asked.before
     ahead = (
         None if before is None else _saved(record, folder, "before_screenshot", before)
