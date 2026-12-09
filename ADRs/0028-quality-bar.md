@@ -154,3 +154,8 @@ Consequences:
 - The tests no longer catch a linear but slow implementation below the child deadline, as the 0.5-second bound did on 2026-10-06 (LAB_NOTES). The 5-second child deadline, 10 seconds for the whole-hook cases, is now the only absolute limit, and past its 10-second timeout the hook fails open.
 - Growth slower than about n ** 1.5 passes, n log n included.
 - This supersedes the #86 amendment's 0.5-second statements: PR A's "bounds each changed predicate at 0.5 seconds", PR B's "bounds 16 long shapes at 0.5 seconds" and PR C's "Appended tests keep the 0.5-second elapsed assertions". That text is left as it was.
+
+The maintainer's answers (2026-12-08):
+1. **The floor is approved.** `factory/bin/job approve-floor` recorded the approval of `policy_guard --diff`'s finding for `.claude/hooks/test_policy_linear.py`. It holds only while the branch's change to that file stays exactly as approved.
+2. **This amendment is accepted, with no CPU-time ceiling.** The review suggested a loose ceiling at 100,000 repetitions, such as about 2 seconds of CPU time. It isn't added. A guard pattern that is slow but still linear stays caught only at the child deadline, as the consequences above say.
+3. **The efficiency-core evidence is accepted as it stands.** The one passing `taskpolicy -b` run came before the load window. The run inside the window was starved and stopped. The run after it timed out at the unchanged 5- and 10-second whole-hook deadlines, in tests this change doesn't touch. #356's pull request has all three.
