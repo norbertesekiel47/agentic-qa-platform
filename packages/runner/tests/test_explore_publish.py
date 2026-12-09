@@ -398,6 +398,8 @@ KEPT = {
     "semantic": "meaning",
 }
 WRITTEN = re.compile(r'"(name|label|placeholder|testid|semantic)": "((?:[^"\\]|\\.)*)"')
+# JSON's escape of either control, not after a backslash that is itself escaped.
+ESCAPED = re.compile(r"(?<!\\)\\u(202e|009b)")
 
 
 def named(messages: Sequence[BaseMessage], role: str, name: str) -> str:
@@ -493,7 +495,9 @@ def test_a_pages_controls_reach_the_turn_files_only_as_escapes(
     for path in turns:
         data = path.read_bytes()
         assert (b"\xe2\x80\xae" in data, b"\xc2\x9b" in data) == (False, False)
-        assert (rb"\u202e" in data, rb"\u009b" in data) == (True, True)
+        # JSON's own escapes: `call` and the log already spell the meanings'
+        # as text, after an escaped backslash.
+        assert set(ESCAPED.findall(data.decode())) == {"202e", "009b"}
     # Each turn's request, the plan's aside, as the model was sent it.
     sent = [request[-1].text for request in client.requests[1:]]
     assert all(set(text) >= CONTROLS for text in sent)
