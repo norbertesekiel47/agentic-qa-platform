@@ -3,13 +3,87 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
 import unittest
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 HOOKS = Path(__file__).parent
+# The growth check (ADR-0028's #356 amendment). Each timed case runs at both lengths,
+# smallest first, in one child per sample, and fails when its CPU time grows more than
+# GROWTH_LIMIT times between them: midway, on a log scale, between linear (4x) and
+# quadratic (16x) growth.
+LENGTHS = (25_000, 100_000)
+GROWTH_LIMIT = 8.0  # (100_000 / 25_000) ** 1.5
+NOISE_FLOOR = 0.005  # CPU seconds at the largest length; a faster case passes unchecked
+SAMPLES = 3  # children per case at most; another sample can only lower a minimum
+
+
+def timed_script(binding: str) -> str:
+    """A child script: `binding` reads stdin and binds `texts` and `timed`.
+
+    The script then calls `timed` once per text, smallest first, and prints the
+    last result and each call's CPU seconds.
+    """
+    return (
+        "import json, sys, time\n"
+        + binding
+        + """seconds = []
+for text in texts:
+    start = time.process_time()
+    result = timed(text)
+    seconds.append(time.process_time() - start)
+print(json.dumps([result, seconds]))
+"""
+    )
+
+
+@dataclass(frozen=True)
+class Growth:
+    """A case's least CPU time at each of two lengths, smallest first."""
+
+    lengths: tuple[int, int]
+    minima: tuple[float, float]
+
+    @property
+    def linear(self) -> bool:
+        """Whether the time grew slowly enough, or was too short to time."""
+        small, large = self.minima
+        return large < NOISE_FLOOR or large <= GROWTH_LIMIT * small
+
+    def __str__(self) -> str:
+        (short, long), (small, large) = self.lengths, self.minima
+        ratio = large / small if small else math.inf
+        return (
+            f"CPU time grew {ratio:.1f}x, from {small:.6f} s at {short:,} "
+            f"repetitions to {large:.6f} s at {long:,} (each the least of up to "
+            f"{SAMPLES} samples); the limit is {GROWTH_LIMIT:g}x"
+        )
+
+
+def growth(lengths: tuple[int, int], sample: Callable[[], list[float]]) -> Growth:
+    """Time a case with `sample`, one child's CPU seconds at each length.
+
+    Each length keeps its least time over at most SAMPLES samples, and sampling
+    stops once the case passes. A child that fails, or passes its deadline, raises
+    out of `sample` and is never sampled again.
+    """
+    found = Growth(lengths, (math.inf, math.inf))
+    for _ in range(SAMPLES):
+        small, large = sample()
+        found = Growth(
+            lengths, (min(found.minima[0], small), min(found.minima[1], large))
+        )
+        if found.linear:
+            break
+    return found
+
+
 _MEASURE = """import json, sys, time
 import policy_commands
 name, command = json.loads(sys.stdin.read())
@@ -489,6 +563,19 @@ result = (len(list(pattern.finditer(text))) if name in
           ('ASSERTION', 'TEST_DEF', 'variable') else bool(pattern.search(text)))
 print(json.dumps([result, time.perf_counter() - start]))
 """
+# The planted proof's script. `a*b` searches "a" * n on from every start, about
+# n * n / 2 steps; the windowed search runs it on windows of the smallest text's
+# length, so it grows like the length.
+_PLANTED_MEASURE = timed_script("""import re
+name, texts = json.loads(sys.stdin.read())
+pattern = re.compile("a*b")
+window = len(texts[0])
+timed = {
+    "quadratic": lambda text: bool(pattern.search(text)),
+    "windowed": lambda text: any(pattern.search(text, start, start + window)
+                                 for start in range(0, len(text), window)),
+}[name]
+""")
 
 
 class LinearPatternTests(unittest.TestCase):
@@ -505,6 +592,21 @@ class LinearPatternTests(unittest.TestCase):
             timeout=timeout,
             check=False,
         )
+
+    def measured(
+        self,
+        script: str,
+        name: str,
+        texts: list[str],
+        expected: object,
+        msg: object = None,
+    ) -> list[float]:
+        """One sample: `script` times `name` on each text in one child."""
+        result = self.child(["-c", script], json.dumps([name, texts]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual, seconds = json.loads(result.stdout)
+        self.assertEqual(actual, expected, msg)
+        return list(seconds)
 
     def contract(self, name: str) -> None:
         result = self.child(["-c", _CONTRACT_CHECK, "ContractTests.test_" + name], "")
@@ -581,6 +683,25 @@ class LinearPatternTests(unittest.TestCase):
             actual, seconds = json.loads(result.stdout)
             self.assertEqual(actual, tail == ".py")
             self.assertLess(seconds, 0.5)
+
+    def test_growth_check_rejects_a_planted_quadratic_and_accepts_a_linear_one(
+        self,
+    ) -> None:
+        # The same 4x step as LENGTHS, at lengths that keep the quadratic far inside
+        # the child's deadline.
+        lengths = (5_000, 20_000)
+        texts = ["a" * n for n in lengths]
+        quadratic = growth(
+            lengths,
+            partial(self.measured, _PLANTED_MEASURE, "quadratic", texts, False),
+        )
+        self.assertFalse(quadratic.linear, quadratic)
+        self.assertGreaterEqual(quadratic.minima[1], 5 * NOISE_FLOOR)
+        windowed = growth(
+            lengths, partial(self.measured, _PLANTED_MEASURE, "windowed", texts, False)
+        )
+        self.assertTrue(windowed.linear, windowed)
+        self.assertGreater(windowed.minima[1], NOISE_FLOOR)
 
     def test_literal_inventory_covers_each_rule_entry(self) -> None:
         self.contract("inventory")
