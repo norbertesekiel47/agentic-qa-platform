@@ -502,12 +502,25 @@ def test_an_archive_the_scrub_cant_read_withholds_it(
             "h.value = 'hid\\nden'",
             0,
         ),
-        # The render's parser drops a NUL in text.
+        # The render's parser drops a NUL in text, but a NUL is a gap (#355),
+        # so the scrub cuts the value it splits and the render shows none of it.
         (
             RED_VALUE,
             STYLE + FIELD + f"<p id=p style='{RED}'></p>",
             "#f",
             f"p.textContent = {json.dumps(RED_VALUE[:4] + chr(0) + RED_VALUE[4:])}",
+            0,
+        ),
+        # The scrub reads an empty <b> between a value's halves as markup, and
+        # the render's text joins them.
+        (
+            RED_VALUE,
+            STYLE + FIELD + f"<p id=p style='{RED}'></p>",
+            "#f",
+            (
+                f"p.replaceChildren({json.dumps(RED_VALUE[:4])}, "
+                f"document.createElement('b'), {json.dumps(RED_VALUE[4:])})"
+            ),
             "the render spells a bound value",
         ),
         # Cutting the value makes a customizable select of two chosen options
@@ -545,6 +558,7 @@ def test_an_archive_the_scrub_cant_read_withholds_it(
         "value-contenteditable",
         "value-hidden-split-by-a-newline",
         "split-by-a-nul",
+        "split-by-an-element",
         "value-multiple-copied",
         "value-multiple",
     ],

@@ -1,13 +1,18 @@
-"""A bound value a page splits with gaps (#53 ZW, #195, #347; ADR-0026's #53
-ZW and #347 amendments): Unicode's default-ignorable code points, which show
-nothing, and its private-use code points, which mean nothing of their own,
-the set Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches; and
-the C1 control characters, U+0080 to U+009F, which Playwright's snapshot and
-Python's repr write as `\\x9b`. The scan finds the value with any run of them
-between any two of its characters, each in any spelling the scan finds a
-value's own characters in, and replaces only the value's span. So only the
-marker reaches the model: in a snapshot, a field the page reflects, a part's
-line, a request and a tool's refusal."""
+"""A bound value a page splits with gaps (#53 ZW, #195, #347, #355; ADR-0026's
+#53 ZW, #347 and #355 amendments): Unicode's default-ignorable code points,
+which show nothing, and its private-use code points, which mean nothing of
+their own, the set Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]`
+matches; and every control character JavaScript doesn't take for whitespace,
+U+0000 to U+0008, U+000E to U+001F and U+007F to U+009F, which Playwright's
+snapshot and Python's repr write as `\\x01` or `\\x9b`, and JSON as `\\u0001`
+or `\\b`. The scan finds the value with any run of them between any two of
+its characters, each in any spelling the scan finds a value's own characters
+in, and replaces only the value's span. So only the marker reaches the model:
+in a snapshot, a field the page reflects, a part's line, a request and a
+tool's refusal. U+0085 and U+001C to U+001F, whitespace to Python's
+`str.split`, also stand for whitespace the value holds. U+00A0 splits a value
+for the scan alone, not in `GAP`, so admission, `Redactor.overlaps` and a
+part's text still read it as a space."""
 
 import asyncio
 import json
@@ -23,6 +28,7 @@ from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession, RefError, open_browser_session
 from aqa_runner.navigator import Click, Fill, Prefix, Turn, navigator_request
 from aqa_runner.navigator_tools import ActionResult, Attempt
+from aqa_runner.publication import document_text
 from aqa_runner.redaction import GAP, Redactor
 from aqa_runner.run_record import RefusedWriteError, RunRecord, require_clean
 from playwright.async_api import async_playwright
@@ -42,6 +48,14 @@ BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
 # C1 controls: #347's, and the one Python's str.split takes for whitespace.
 CSI = "\N{CONTROL SEQUENCE INTRODUCER}"
 NEL = "\N{NEXT LINE}"
+# A C0 control that isn't whitespace, and U+007F (#355).
+SOH = "\N{START OF HEADING}"
+DEL = "\N{DELETE}"
+# C0 controls Python's str.split takes for whitespace, as it does U+0085.
+FS = "\N{INFORMATION SEPARATOR FOUR}"
+US = "\N{INFORMATION SEPARATOR ONE}"
+# A gap to the scan alone (#355).
+NBSP = "\N{NO-BREAK SPACE}"
 # Private-use characters: one of the BMP's, one of plane 15's.
 PUA = chr(0xE001)
 PLANE15 = chr(0xF0041)
@@ -66,10 +80,20 @@ def exactly(text: str) -> str:
     return f"^{re.escape(text)}$"
 
 
-# The first and last code point of the C1 controls (with U+009B, #347's),
-# and of each range of Unicode 16's Default_Ignorable_Code_Point
-# (DerivedCoreProperties.txt) and of its private-use areas.
+# The first and last code point of the controls that aren't JavaScript
+# whitespace, U+0000 to U+0008, U+000E to U+001F and U+007F to U+009F, with
+# U+0001, U+001C (#355's), U+0080 and U+009B (#347's), and of each range of
+# Unicode 16's Default_Ignorable_Code_Point (DerivedCoreProperties.txt) and of
+# its private-use areas. JSON writes U+0008 as `\b`, and percent-encoding
+# U+0000 as `%00`.
 EDGES = [
+    0x0000,
+    0x0001,
+    0x0008,
+    0x000E,
+    0x001C,
+    0x001F,
+    0x007F,
     0x0080,
     0x009B,
     0x009F,
@@ -136,7 +160,8 @@ def test_a_run_of_them_between_every_two_characters_is_still_the_value() -> None
     assert [
         scan().redact((ZWJ + ZWSP).join(VALUE)),
         scan().redact(split(ZWJ * 3 + SHY + "%E2%81%A0")),
-    ] == [MARKER, MARKER]
+        scan().redact(f"x{SOH}{(SOH + DEL).join(VALUE)}{DEL}y"),
+    ] == [MARKER, MARKER, f"x{SOH}{MARKER}{DEL}y"]
 
 
 def test_a_near_value_or_a_visible_separator_is_left_alone() -> None:
@@ -145,6 +170,9 @@ def test_a_near_value_or_a_visible_separator_is_left_alone() -> None:
         split("."),
         split(" "),
         split("\N{BRAILLE PATTERN BLANK}"),
+        split("\t"),
+        split("\n"),
+        split("\r"),
     ]
 
     assert [scan().redact(text) for text in near] == near
@@ -338,8 +366,18 @@ def test_saved_evidence_holds_the_marker(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "between",
-    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI],
-    ids=["U+200D", "U+200B", "U+00AD", "U+E001", "U+F0041", "U+009B"],
+    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI, SOH, DEL, NBSP],
+    ids=[
+        "U+200D",
+        "U+200B",
+        "U+00AD",
+        "U+E001",
+        "U+F0041",
+        "U+009B",
+        "U+0001",
+        "U+007F",
+        "U+00A0",
+    ],
 )
 def test_a_tool_error_quoting_a_split_value_says_only_its_marker(between: str) -> None:
     quoted = RefError(f"{split(between)!r} isn't a ref in the current snapshot")
@@ -488,6 +526,115 @@ def test_a_value_a_c1_control_splits_on_the_page_reaches_the_snapshot_as_its_mar
     )
 
 
+SPACED = "fake secret-49"
+SPACED_MARKER = "[SECRET:SPACED]"
+BS = "\N{BACKSPACE}"
+# Written raw, as C1_PAGE's are: HTML reads `&#0;` as U+FFFD, and drops a raw
+# U+0000, so the unit tests above cover it. Each value is `fake-secret-49`
+# split by a control, or `fake secret-49` with one for its space; and a link
+# holds `fake-secret-49` split by U+00A0, the one place Playwright doesn't
+# write it as a plain space.
+CONTROLS = (
+    ("SOH", split(SOH)),
+    ("BS", split(BS)),
+    ("US", split(US)),
+    ("DEL", split(DEL)),
+    ("NEL", f"fake{NEL}secret-49"),
+    ("FS", f"fake{FS}secret-49"),
+)
+CONTROLS_PAGE = (
+    UTF8
+    + "".join(
+        f"<p>{name}: {shown}</p>"
+        f'<button aria-label="{shown}">b {name}</button>'
+        f'<input aria-label="f {name}" value="{shown}">'
+        f'<a href="/q?v={shown}">l {name}</a>'
+        for name, shown in CONTROLS
+    )
+    + f'<a href="/q?v={split("&nbsp;")}">l NBSP</a>'
+)
+
+
+def test_a_value_a_control_or_a_no_break_space_splits_on_the_page_reaches_the_snapshot_as_its_marker() -> (
+    None
+):
+    redactor = Redactor(
+        [
+            BoundSecret(
+                name, SecretStr(value), SecretDestination((ORIGIN,), "password")
+            )
+            for name, value in (("FAKE", VALUE), ("SPACED", SPACED))
+        ]
+    )
+
+    async def scenario(session: BrowserSession) -> tuple[list[str], str]:
+        await put(session, CONTROLS_PAGE)
+        held: list[str] = await session.page.evaluate(
+            """() => [...document.querySelectorAll('p, button, input, a')].map(
+                (element) => ({
+                    P: element.textContent,
+                    BUTTON: element.getAttribute('aria-label'),
+                    INPUT: element.value,
+                    A: element.getAttribute('href'),
+                })[element.tagName]
+            )"""
+        )
+        return held, await session.snapshot()
+
+    held, snapshot = in_session(scenario, redactor)
+
+    # The page holds each control and U+00A0 themselves.
+    assert held == [
+        *(
+            written
+            for name, shown in CONTROLS
+            for written in (f"{name}: {shown}", shown, shown, f"/q?v={shown}")
+        ),
+        f"/q?v={split(NBSP)}",
+    ]
+    # Playwright writes a control in a value as `\x01`, `\b` or `\x7f`, inside
+    # double quotes; in a key's name as JSON does, `\u0001` or `\b`, but
+    # U+007F and U+0085 as themselves, inside single quotes; and U+00A0 in a
+    # link's `/url:` as itself, unquoted.
+    assert snapshot == "\n".join(
+        [
+            "- generic [active] [ref=e1]:",
+            f'  - paragraph [ref=e2]: "SOH: {MARKER}"',
+            f'  - button "{MARKER}" [ref=e3]: b SOH',
+            f'  - textbox "f SOH" [ref=e4]: "{MARKER}"',
+            '  - link "l SOH" [ref=e5] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e6]: "BS: {MARKER}"',
+            f'  - button "{MARKER}" [ref=e7]: b BS',
+            f'  - textbox "f BS" [ref=e8]: "{MARKER}"',
+            '  - link "l BS" [ref=e9] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e10]: "US: {MARKER}"',
+            f'  - button "{MARKER}" [ref=e11]: b US',
+            f'  - textbox "f US" [ref=e12]: "{MARKER}"',
+            '  - link "l US" [ref=e13] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e14]: "DEL: {MARKER}"',
+            f"  - 'button \"{MARKER}\" [ref=e15]': b DEL",
+            f'  - textbox "f DEL" [ref=e16]: "{MARKER}"',
+            '  - link "l DEL" [ref=e17] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e18]: "NEL: {SPACED_MARKER}"',
+            f"  - 'button \"{SPACED_MARKER}\" [ref=e19]': b NEL",
+            f'  - textbox "f NEL" [ref=e20]: "{SPACED_MARKER}"',
+            '  - link "l NEL" [ref=e21] [cursor=pointer]:',
+            f'    - /url: "/q?v={SPACED_MARKER}"',
+            f'  - paragraph [ref=e22]: "FS: {SPACED_MARKER}"',
+            f'  - button "{SPACED_MARKER}" [ref=e23]: b FS',
+            f'  - textbox "f FS" [ref=e24]: "{SPACED_MARKER}"',
+            '  - link "l FS" [ref=e25] [cursor=pointer]:',
+            f'    - /url: "/q?v={SPACED_MARKER}"',
+            '  - link "l NBSP" [ref=e26] [cursor=pointer]:',
+            f"    - /url: /q?v={MARKER}",
+        ]
+    )
+
+
 REFLECTS = (
     UTF8
     + '<label>Password <input id="password" type="password"></label>'
@@ -564,19 +711,23 @@ def test_an_action_argument_holding_a_split_value_is_refused_before_its_intent(
     assert read_steps(app.record) == []
 
 
-def test_the_scans_gaps_are_chromiums_default_ignorable_and_private_use_sets_and_the_c1_controls() -> (
+def test_the_scans_gaps_are_chromiums_default_ignorable_and_private_use_sets_and_the_controls_javascript_doesnt_take_for_whitespace() -> (
     None
 ):
     """`GAP` matches exactly the code points, every one but the surrogates,
-    that Chromium's `[\\p{Default_Ignorable_Code_Point}\\p{Co}]` matches, and
-    U+0080 to U+009F, the C1 controls (#347), named by their range since
-    `\\p{Cc}` would take in the C0 controls and U+007F too."""
+    that Chromium's
+    `[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u009f]`
+    matches: its default-ignorable and private-use sets, and every control
+    character JavaScript doesn't take for whitespace, the C0 controls but
+    tab, line feed, vertical tab, form feed and carriage return, U+007F and
+    the C1 controls (#347, #355), named by their ranges since `\\p{Cc}` would
+    take in those five too."""
 
     async def scenario(session: BrowserSession) -> list[list[int]]:
         await put(session, "<p>x</p>")
         ranges: list[list[int]] = await session.page.evaluate(
             """() => {
-                const gap = /[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0080-\\u009f]/u,
+                const gap = /[\\p{Default_Ignorable_Code_Point}\\p{Co}\\u0000-\\u0008\\u000e-\\u001f\\u007f-\\u009f]/u,
                     ranges = [];
                 for (let point = 0; point <= 0x10ffff; point++) {
                     if (point >= 0xd800 && point <= 0xdfff) continue;
@@ -611,13 +762,76 @@ def test_a_gap_inside_a_whitespace_run_is_still_the_value() -> None:
         f"<{MARKER}>"
     ] * 3
     assert scan("fake  secret-49").spells([shown]) is True
-    # A gap never stands in for whitespace the value holds.
+    # A gap never stands in for whitespace the value holds, but for U+0085
+    # and U+001C to U+001F, which Python's str.split takes for whitespace
+    # (#355).
     assert scan("fake secret-49").redact(f"fake{ZWJ}secret-49") == (
         f"fake{ZWJ}secret-49"
     )
     assert scan("fake secret-49").redact(f"fake{CSI}secret-49") == (
         f"fake{CSI}secret-49"
     )
+    assert scan("fake secret-49").redact(f"fake{SOH}secret-49") == (
+        f"fake{SOH}secret-49"
+    )
+    # U+00A0 is JavaScript whitespace, so it still stands for the value's.
+    assert scan("fake secret-49").redact(f"fake{NBSP}secret-49") == MARKER
+
+
+@pytest.mark.parametrize("space", [NEL, FS, US], ids=["U+0085", "U+001C", "U+001F"])
+def test_a_control_str_split_takes_for_whitespace_stands_for_the_values_in_every_spelling(
+    space: str,
+) -> None:
+    shown = f"fake{space}secret-49"
+    spellings = [
+        shown,
+        quote(shown, safe=""),
+        json.dumps(shown)[1:-1],
+        repr(shown.encode())[2:-1],
+        repr(shown)[1:-1],
+    ]
+    redactor = scan("fake secret-49")
+
+    assert [redactor.redact(f"<{spelled}>") for spelled in spellings] == [
+        f"<{MARKER}>"
+    ] * 5
+    assert [redactor.finds(spelled) for spelled in spellings] == [True] * 5
+
+
+# #351's probe value, which holds whitespace of its own.
+PROBE = "fake-p\N{LATIN SMALL LETTER A WITH DIAERESIS}ssword+/= for #49"
+
+
+def test_a_value_a_no_break_space_splits_is_found_in_every_spelling_and_the_published_text() -> (
+    None
+):
+    # U+00A0 is a gap to the scan, though not in `GAP`: a part's
+    # `10&nbsp;items` still reads `10 items`.
+    shown = PROBE[:6] + NBSP + PROBE[6:]
+    spellings = [
+        shown,
+        quote(shown, safe=""),
+        json.dumps(shown)[1:-1],
+        repr(shown.encode())[2:-1],
+        repr(shown)[1:-1],
+    ]
+    published = document_text({"semantic": shown})
+    redactor = scan(PROBE)
+
+    # Each escaped spelling writes U+00A0 in its own escape.
+    assert [
+        escape in spelled
+        for escape, spelled in zip(
+            ["%C2%A0", "\\u00a0", "\\xc2\\xa0", "\\xa0", "\\u00a0"],
+            [*spellings[1:], published],
+            strict=True,
+        )
+    ] == [True] * 5
+    assert [redactor.redact(f"<{spelled}>") for spelled in spellings] == [
+        f"<{MARKER}>"
+    ] * 5
+    assert [redactor.finds(spelled) for spelled in spellings] == [True] * 5
+    assert redactor.finds(published)
 
 
 @pytest.mark.parametrize(

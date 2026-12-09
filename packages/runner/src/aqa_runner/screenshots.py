@@ -848,8 +848,10 @@ async def _render(
                 "the snapshot's fields, frames, options and editable elements "
                 "don't match its render's"
             )
-        # What the render's parser and fields made of the scrubbed text: a
-        # NUL it drops, or a newline a text field takes out, can join a value.
+        # What the render's parser and fields made of the scrubbed text: text
+        # an element splits, which its text joins, or a newline a text field
+        # takes out, can join a value. A NUL it drops is a gap, which the
+        # scrub already reads through (#355).
         if any(
             session.redactor.finds(text) for text in (shown["text"], *shown["values"])
         ):

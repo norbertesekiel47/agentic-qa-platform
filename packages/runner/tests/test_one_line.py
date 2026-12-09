@@ -41,9 +41,10 @@ def test_a_value_only_the_escape_spells_is_redacted(value: str, said: str) -> No
 
 
 def test_a_value_the_fold_makes_whole_is_redacted_before_the_escape() -> None:
-    # The text writes the value's space as U+0085, and the value holds U+13430,
-    # whose escape no scan reads as the character: only a scan of the folded
-    # text, before the escape, finds it.
+    # The text writes the value's space as U+0085, which stands in for
+    # whitespace a value holds (#355), so the first scan finds it, as the scan
+    # of the folded text does. The value holds U+13430, whose escape no scan
+    # reads as the character, so a scan of the escaped text alone wouldn't.
     kept = one_line("said ab\U00013430\x85cd", bound("ab\U00013430 cd"))
 
     assert kept == "said [SECRET:FAKE_ESCAPE]"
@@ -53,6 +54,25 @@ def test_a_value_a_c1_control_splits_is_redacted_before_the_escape() -> None:
     kept = one_line("said pass\x9bword", bound("password"))
 
     assert kept == "said [SECRET:FAKE_ESCAPE]"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        pytest.param("said pass\x01word", id="c0"),
+        pytest.param("said pass\x7fword", id="delete"),
+    ],
+)
+def test_a_value_a_c0_control_or_delete_splits_is_redacted_before_the_escape(
+    said: str,
+) -> None:
+    assert one_line(said, bound("password")) == "said [SECRET:FAKE_ESCAPE]"
+
+
+def test_a_c0_control_never_stands_in_for_whitespace_the_value_holds() -> None:
+    kept = one_line("said fake\x01secret", bound("fake secret"))
+
+    assert kept == r"said fake\x01secret"
 
 
 def test_a_value_a_next_line_splits_is_redacted_before_the_fold() -> None:

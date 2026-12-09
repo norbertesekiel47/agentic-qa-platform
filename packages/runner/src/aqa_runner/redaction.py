@@ -29,11 +29,15 @@ VALUE_WHITESPACE = (
 # it for the value. Unicode 16's Default_Ignorable_Code_Point shows nothing,
 # and the private-use areas mean nothing of their own (icon fonts draw them
 # as pictures): Chromium's /[\p{Default_Ignorable_Code_Point}\p{Co}]/u,
-# measured equal over every code point (#53 P19, #195). Plus the C1 controls,
-# U+0080 to U+009F, which Playwright's snapshot and Python's repr write as
-# `\x9b` (#347).
+# measured equal over every code point (#53 P19, #195). Plus every control
+# character JavaScript doesn't take for whitespace, the C0 controls but tab,
+# line feed, vertical tab, form feed and carriage return, U+007F and the C1
+# controls, which Playwright's snapshot writes as `\x01`, `\b` or `\x9b`
+# (#347, #355).
 _GAP_RANGES = (
-    (0x0080, 0x009F),
+    (0x0000, 0x0008),
+    (0x000E, 0x001F),
+    (0x007F, 0x009F),
     (0x00AD, 0x00AD),
     (0x034F, 0x034F),
     (0x061C, 0x061C),
@@ -86,8 +90,8 @@ type _Tail = tuple["_Token", int | None]
 class _Token:
     groups: _Groups
     multiplicity: _Multiplicity = ""
-    # Whether gaps (`GAP`) may come before each of its units: a page can
-    # split a value with them (#195).
+    # Whether gaps (`_SCAN_GAP`) may come before each of its units: a page
+    # can split a value with them (#195).
     gapped: bool = False
 
 
@@ -449,8 +453,18 @@ def _character_forms(char: str) -> set[str]:
     return forms
 
 
+# The scan's whitespace unit: JavaScript's whitespace, and the controls
+# Python's str.split takes for whitespace too, U+001C to U+001F and U+0085,
+# which can stand for a value's whitespace though they are gaps (#355).
 _SPACE = _token(
-    ["+", *(form for c in VALUE_WHITESPACE for form in _character_forms(c))]
+    [
+        "+",
+        *(
+            form
+            for c in VALUE_WHITESPACE + "\x1c\x1d\x1e\x1f\x85"
+            for form in _character_forms(c)
+        ),
+    ]
 )
 _PARTIAL = _Token((_compile(1, "[a-z0-9+/_-]"), _compile(3, "%[0-9a-f]{2}")), "?")
 _PADDING = _token(("=", "%3d"), "*")
@@ -482,14 +496,18 @@ def _from_units(escaped: str) -> str:
 
 # A gap escaped, in each spelling the scan finds a value's own characters in
 # or Python's repr writes (a `RefError`'s quoted ref, `error_text`'s
-# escapes): UTF-8 bytes percent-encoded or as `\x`, JSON's `\u` and its
-# surrogate pairs, repr's `\x`, `\u` and `\U`. Each is decoded and kept
-# only when it is one character of `GAP`, so the private-use areas' 137,468
+# escapes): UTF-8 bytes percent-encoded or as `\x`, a percent-encoded byte
+# below 0x80 (`%01`), JSON's `\u` and its surrogate pairs, JSON's `\b`
+# (U+0008, which Python's json, JavaScript's JSON.stringify and Playwright's
+# snapshot write), repr's `\x`, `\u` and `\U`. Each is decoded and kept only
+# when it is one character of `_SCAN_GAP`, so the private-use areas' 137,468
 # code points cost no table.
 _ESCAPED = tuple(
     (re.compile(f"(?=({pattern}))", re.IGNORECASE), decode)
     for pattern, decode in (
         (_utf8("%"), _from_bytes),
+        ("%[0-7][0-9a-f]", lambda escaped: chr(int(escaped[1:], 16))),
+        (r"\\b", lambda _: "\b"),
         (_utf8(r"\\x"), _from_bytes),
         (
             r"\\x[0-9a-f]{2}",
@@ -501,14 +519,20 @@ _ESCAPED = tuple(
 )
 
 
+# The scan's gaps: `GAP`, and U+00A0, which a page can put inside a value
+# too. Only the scan reads U+00A0 as a gap: admission, `overlaps`, a part's
+# text and a value's own gaps keep it as the space it shows (#355).
+_SCAN_GAP = re.compile(GAP.pattern + "|\u00a0")
+
+
 def _gaps(text: str) -> dict[int, list[int]]:
     """Where a gap starts in `text`, as written or escaped, and where it ends."""
     edges: dict[int, list[int]] = {}
-    for found in GAP.finditer(text):
+    for found in _SCAN_GAP.finditer(text):
         edges.setdefault(found.start(), []).append(found.end())
     for pattern, decode in _ESCAPED:
         for found in pattern.finditer(text):
-            if GAP.fullmatch(decode(found[1])):
+            if _SCAN_GAP.fullmatch(decode(found[1])):
                 edges.setdefault(found.start(), []).append(found.end(1))
     return edges
 
