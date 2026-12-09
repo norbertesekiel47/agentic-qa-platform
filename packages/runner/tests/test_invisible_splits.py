@@ -526,6 +526,115 @@ def test_a_value_a_c1_control_splits_on_the_page_reaches_the_snapshot_as_its_mar
     )
 
 
+SPACED = "fake secret-49"
+SPACED_MARKER = "[SECRET:SPACED]"
+BS = "\N{BACKSPACE}"
+# Written raw, as C1_PAGE's are: HTML reads `&#0;` as U+FFFD, and drops a raw
+# U+0000, so the unit tests above cover it. Each value is `fake-secret-49`
+# split by a control, or `fake secret-49` with one for its space; and a link
+# holds `fake-secret-49` split by U+00A0, the one place Playwright doesn't
+# write it as a plain space.
+CONTROLS = (
+    ("SOH", split(SOH)),
+    ("BS", split(BS)),
+    ("US", split(US)),
+    ("DEL", split(DEL)),
+    ("NEL", f"fake{NEL}secret-49"),
+    ("FS", f"fake{FS}secret-49"),
+)
+CONTROLS_PAGE = (
+    UTF8
+    + "".join(
+        f"<p>{name}: {shown}</p>"
+        f'<button aria-label="{shown}">b {name}</button>'
+        f'<input aria-label="f {name}" value="{shown}">'
+        f'<a href="/q?v={shown}">l {name}</a>'
+        for name, shown in CONTROLS
+    )
+    + f'<a href="/q?v={split("&nbsp;")}">l NBSP</a>'
+)
+
+
+def test_a_value_a_control_or_a_no_break_space_splits_on_the_page_reaches_the_snapshot_as_its_marker() -> (
+    None
+):
+    redactor = Redactor(
+        [
+            BoundSecret(
+                name, SecretStr(value), SecretDestination((ORIGIN,), "password")
+            )
+            for name, value in (("FAKE", VALUE), ("SPACED", SPACED))
+        ]
+    )
+
+    async def scenario(session: BrowserSession) -> tuple[list[str], str]:
+        await put(session, CONTROLS_PAGE)
+        held: list[str] = await session.page.evaluate(
+            """() => [...document.querySelectorAll('p, button, input, a')].map(
+                (element) => ({
+                    P: element.textContent,
+                    BUTTON: element.getAttribute('aria-label'),
+                    INPUT: element.value,
+                    A: element.getAttribute('href'),
+                })[element.tagName]
+            )"""
+        )
+        return held, await session.snapshot()
+
+    held, snapshot = in_session(scenario, redactor)
+
+    # The page holds each control and U+00A0 themselves.
+    assert held == [
+        *(
+            written
+            for name, shown in CONTROLS
+            for written in (f"{name}: {shown}", shown, shown, f"/q?v={shown}")
+        ),
+        f"/q?v={split(NBSP)}",
+    ]
+    # Playwright writes a control in a value as `\x01`, `\b` or `\x7f`, inside
+    # double quotes; in a key's name as JSON does, `\u0001` or `\b`, but
+    # U+007F and U+0085 as themselves, inside single quotes; and U+00A0 in a
+    # link's `/url:` as itself, unquoted.
+    assert snapshot == "\n".join(
+        [
+            "- generic [active] [ref=e1]:",
+            f'  - paragraph [ref=e2]: "SOH: {MARKER}"',
+            f'  - button "{MARKER}" [ref=e3]: b SOH',
+            f'  - textbox "f SOH" [ref=e4]: "{MARKER}"',
+            '  - link "l SOH" [ref=e5] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e6]: "BS: {MARKER}"',
+            f'  - button "{MARKER}" [ref=e7]: b BS',
+            f'  - textbox "f BS" [ref=e8]: "{MARKER}"',
+            '  - link "l BS" [ref=e9] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e10]: "US: {MARKER}"',
+            f'  - button "{MARKER}" [ref=e11]: b US',
+            f'  - textbox "f US" [ref=e12]: "{MARKER}"',
+            '  - link "l US" [ref=e13] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e14]: "DEL: {MARKER}"',
+            f"  - 'button \"{MARKER}\" [ref=e15]': b DEL",
+            f'  - textbox "f DEL" [ref=e16]: "{MARKER}"',
+            '  - link "l DEL" [ref=e17] [cursor=pointer]:',
+            f'    - /url: "/q?v={MARKER}"',
+            f'  - paragraph [ref=e18]: "NEL: {SPACED_MARKER}"',
+            f"  - 'button \"{SPACED_MARKER}\" [ref=e19]': b NEL",
+            f'  - textbox "f NEL" [ref=e20]: "{SPACED_MARKER}"',
+            '  - link "l NEL" [ref=e21] [cursor=pointer]:',
+            f'    - /url: "/q?v={SPACED_MARKER}"',
+            f'  - paragraph [ref=e22]: "FS: {SPACED_MARKER}"',
+            f'  - button "{SPACED_MARKER}" [ref=e23]: b FS',
+            f'  - textbox "f FS" [ref=e24]: "{SPACED_MARKER}"',
+            '  - link "l FS" [ref=e25] [cursor=pointer]:',
+            f'    - /url: "/q?v={SPACED_MARKER}"',
+            '  - link "l NBSP" [ref=e26] [cursor=pointer]:',
+            f"    - /url: /q?v={MARKER}",
+        ]
+    )
+
+
 REFLECTS = (
     UTF8
     + '<label>Password <input id="password" type="password"></label>'
