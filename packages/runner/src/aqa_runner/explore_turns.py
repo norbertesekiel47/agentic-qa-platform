@@ -316,7 +316,8 @@ def _kept(
     """Write `turns/<n>.json`, numbered on across the run's attempts: the
     turn as sent, the reply's first tool call and notes, and the lines of
     the cost records it added to `costs.jsonl`, past the `priced` before
-    it; then the reply's decision, if a reply came."""
+    it, each non-printable character as JSON's escape (ADR-0024's #354
+    amendment); then the reply's decision, if a reply came."""
     redactor = context.redactor
     routed = reply.routed
     chosen = None if routed is None else decision(routed)
@@ -337,6 +338,7 @@ def _kept(
             "costs": list(range(priced + 1, len(context.spending.calls) + 1)),
         },
         check=require_clean(redactor, name),
+        escape_unprintable=True,
     )
     return chosen
 

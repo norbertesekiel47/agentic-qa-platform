@@ -228,6 +228,81 @@ def test_a_run_that_binds_a_secret_saves_no_url_method_or_console_text(
         assert any(e["size"] and e["timing"]["duration_ms"] for e in network)
 
 
+def logged_line(
+    app: App, tmp_path: Path, line: str
+) -> tuple[Path, str, dict[str, Any]]:
+    """Evidence of a step in a run that binds no secret, after which the page
+    logged `line` and fetched a path: the step's folder, the one text its console
+    log kept, and its network log as captured, in the form its file writes."""
+    redactor = Redactor([])
+    record = RunRecord.create(tmp_path).redacting(redactor)
+
+    async def scenario() -> tuple[str, dict[str, Any]]:
+        async with browsing(app, redactor) as session:
+            await session.navigate(f"{app.origin}/page/start")
+            window = await session.press("a")
+            await session.page.evaluate(
+                "(line) => { console.log(line); fetch('/did/logged'); }", line
+            )
+            await until(
+                lambda: (
+                    session.console_log(window).total == 1
+                    and window.requests.total == 1
+                    and not window.open
+                )
+            )
+            await capture_evidence(record, session, "evidence/1", window, None)
+            [entry] = session.console_log(window).kept
+            network = await session.network_log(window)
+            entries = [
+                {
+                    "method": each.method,
+                    "url": each.url,
+                    "status": each.status,
+                    "timing": {"start": each.start, "duration_ms": each.duration_ms},
+                    "size": each.size,
+                }
+                for each in network.kept
+            ]
+            return entry.text, {"entries": entries, "total": network.total}
+
+    text, network = asyncio.run(scenario())
+    return record.path / "evidence/1", text, network
+
+
+def test_a_pages_controls_reach_the_logs_only_as_escapes(
+    app: App, tmp_path: Path
+) -> None:
+    # A bidi override and a C1 control, beside printable non-ASCII text (#354).
+    line = "café No\u202e thanks\x9b"
+
+    folder, logged, network = logged_line(app, tmp_path, line)
+
+    assert logged == line
+    text = (folder / "console_log.json").read_text(encoding="utf-8")
+    assert {"\u202e", "\x9b"}.isdisjoint(text)
+    assert r"\u202e" in text
+    assert r"\u009b" in text
+    assert "café" in text
+    assert json.loads(text)["entries"] == [{"type": "log", "text": line}]
+    assert json.loads((folder / "network_log.json").read_text()) == network
+    assert network["total"] == 1
+
+
+def test_a_log_with_nothing_to_escape_is_written_as_before(
+    app: App, tmp_path: Path
+) -> None:
+    folder, logged, _ = logged_line(app, tmp_path, "café")
+
+    assert logged == "café"
+    text = (folder / "console_log.json").read_text(encoding="utf-8")
+    assert text == (
+        json.dumps(json.loads(text), indent=2, sort_keys=True, ensure_ascii=False)
+        + "\n"
+    )
+    assert "café" in text
+
+
 def test_capturing_evidence_changes_no_observation_a_caller_takes(
     app: App, tmp_path: Path
 ) -> None:

@@ -676,6 +676,34 @@ def test_a_navigator_request_that_still_spells_a_bound_value_is_never_sent(
     assert sorted(path.name for path in record_of(context).iterdir()) == ["attempt-1"]
 
 
+@pytest.mark.parametrize("gap", ["\u202e", "\x9b"], ids=["bidi", "c1"])
+def test_a_turn_whose_sent_text_spells_a_split_bound_value_is_never_kept(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap: str
+) -> None:
+    # `turns/<n>.json` writes `gap` as JSON's escape (#354), and its check
+    # still reads the value past it.
+    built = navigator.navigator_request
+
+    def leaking(*args: Any, **kwargs: Any) -> list[BaseMessage]:
+        # A gap in the builder's scans: a bound value a page split, left in
+        # the turn's message.
+        *before, last = built(*args, **kwargs)
+        split = FAKE_VALUE[:6] + gap + FAKE_VALUE[6:]
+        return [*before, HumanMessage(content=f"{last.text}\n{split}")]
+
+    monkeypatch.setattr(explore_turns, "navigator_request", leaking)
+    # And in the request's own check, so the request is sent.
+    monkeypatch.setattr(explore_turns, "unspelled", lambda _: lambda _messages: None)
+    client = Scripted(FILL)
+
+    context = turned(app, tmp_path, client, secrets=[bound(app.origin, FAKE_VALUE)])
+
+    assert len(client.requests) == 1
+    assert gap in client.requests[0][-1].text
+    assert stops(context) == [("record_error", explore_turns.UNWRITTEN)]
+    assert not (record_of(context) / "turns").exists()
+
+
 def test_a_cost_line_not_on_disk_stops_the_turns_with_no_further_call(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

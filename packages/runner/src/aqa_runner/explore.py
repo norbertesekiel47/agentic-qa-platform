@@ -354,7 +354,8 @@ class _Unplanned:
 
 async def _planned(run: Run) -> Explorable | Explored:
     """The plan the run explores by, or how planning ended; `plan.json`,
-    written either way and checked as written, says which."""
+    written either way, each non-printable character as JSON's escape
+    (ADR-0024's #354 amendment), and checked as written, says which."""
     planned = await _planning(run)
     plan = None if isinstance(planned, _Unplanned) else planned.plan
     judged = planned if isinstance(planned, _Unplanned) else _explorable(run, planned)
@@ -364,6 +365,7 @@ async def _planned(run: Run) -> Explorable | Explored:
             "plan.json",
             _plan_document(run, plan, stop),
             check=require_clean(run.redactor, "plan.json"),
+            escape_unprintable=True,
         )
     except OSError, RefusedWriteError:
         return _unplanned(run, plan, _Unplanned("record_error", UNWRITTEN))
@@ -956,7 +958,8 @@ async def _turns(run: Run, attempt: Attempt, plan: CoveragePlan) -> None:
 
 def _ended(run: Run, end: ExploreEnd) -> Explored:
     """Write the run's document, and its egress record when blocked, each
-    checked as written, and say how the run ended. A record that doesn't
+    non-printable character as JSON's escape (ADR-0024's #354 amendment),
+    each checked as written, and say how the run ended. A record that doesn't
     scan with the run's redactor is refused before anything is written,
     with or without a browser (`ValueError`). One the record refuses or
     can't write adds a record error, which decides unless a more decisive
@@ -968,11 +971,16 @@ def _ended(run: Run, end: ExploreEnd) -> Explored:
     saved = False
     try:
         end.record.write(
-            "explore.json", document, check=require_clean(run.redactor, "explore.json")
+            "explore.json",
+            document,
+            check=require_clean(run.redactor, "explore.json"),
+            escape_unprintable=True,
         )
         if (egress := document["egress"]) is not None:
             check = require_clean(run.redactor, "egress.json")
-            end.record.write("egress.json", egress, check=check)
+            end.record.write(
+                "egress.json", egress, check=check, escape_unprintable=True
+            )
             saved = True
     except OSError, RefusedWriteError:
         run.stopped("record_error", UNWRITTEN)

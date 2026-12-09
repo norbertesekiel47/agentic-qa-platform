@@ -15,6 +15,7 @@ from typing import cast
 
 import pytest
 from aqa_core.compiled import Click, CompiledScript, Target
+from aqa_core.heal_patch import blob_sha, proposal_id
 from aqa_core.project import load_config, load_spec
 from aqa_runner.healer import (
     HEAL_INSTRUCTIONS,
@@ -26,6 +27,7 @@ from aqa_runner.healer import (
 )
 from aqa_runner.locator_generation import snapshot_elements
 from aqa_runner.model_router import ModelRouter, Routed
+from aqa_runner.publication import published_text
 from aqa_runner.redaction import NO_SECRETS, Redacted
 from langchain_core.messages import AIMessage, BaseMessage
 
@@ -258,9 +260,10 @@ def test_a_pages_control_characters_in_an_added_locator_are_kept_escaped(
 def test_the_runs_other_files_still_hold_the_names_raw_characters(
     tmp_path: Path,
 ) -> None:
-    """What #350 leaves raw, pinned: the name case as `aqa run` records it,
-    through `strict_replay`, which also writes `run.json` and `replay.json`,
-    as `healed` doesn't. Screenshots aside, which hold no text."""
+    """What #350 and #354 leave raw, pinned: the name case as `aqa run` records
+    it, through `strict_replay`, which also writes `run.json` and `replay.json`,
+    as `healed` doesn't. `replay.json` holds the name's escapes (#354).
+    Screenshots aside, which hold no text."""
     path = order_spec(tmp_path / "qa", SHIPPING)
     (path.parent / "config.yaml").write_text(BUDGETS)
     config = load_config(path.parent / "config.yaml")
@@ -285,8 +288,45 @@ def test_the_runs_other_files_still_hold_the_names_raw_characters(
         "evidence/0/a11y_snapshot.yaml",
         "heals/1/1.json",
         "heals/1/a11y_snapshot.yaml",
-        "replay.json",
     ]
+
+
+def test_the_runs_replay_json_holds_the_names_controls_only_as_escapes(
+    tmp_path: Path,
+) -> None:
+    """The name case as `aqa run` records it: `replay.json` reads back as the
+    run's document, and its proposal's id is the id of the patch it holds
+    (#354)."""
+    path = order_spec(tmp_path / "qa", SHIPPING)
+    (path.parent / "config.yaml").write_text(BUDGETS)
+    config = load_config(path.parent / "config.yaml")
+    router = ModelRouter.from_config(config, Scripted(dismissing(MARKED)))
+    spec = load_spec(path, config)
+
+    run, _ = asyncio.run(
+        heal_recorded(DETAILS, marked(MARKED), spec, router, lambda *_: None)
+    )
+
+    assert run.outcome == "drift_consistent"
+    assert run.record is not None
+    text = (run.record / "replay.json").read_text(encoding="utf-8")
+    document = json.loads(text)
+    assert document == run.document
+    assert {"\u202e", "\x9b"}.isdisjoint(text)
+    assert (r"\u202e" in text, r"\u009b" in text) == (True, True)
+    proposal = document["heal_proposal"]
+    held = run.document["heal_proposal"]
+    assert isinstance(held, dict)
+    assert proposal["id"] == held["id"]
+    base = blob_sha(published_text(fx.for_spec(DETAILS, spec)).encode())
+    assert proposal["base"]["blob_sha"] == base
+    assert proposal["id"] == proposal_id(spec.frontmatter.id, base, proposal["patch"])
+    [added] = [
+        change["value"]
+        for change in proposal["patch"]
+        if change["path"] == "/targets/uncover_2"
+    ]
+    assert [each["name"] for each in added["locators"] if "name" in each] == [MARKED]
 
 
 def test_the_heal_names_the_target_it_adds_and_the_click_it_inserts(
