@@ -453,8 +453,18 @@ def _character_forms(char: str) -> set[str]:
     return forms
 
 
+# The scan's whitespace unit: JavaScript's whitespace, and the controls
+# Python's str.split takes for whitespace too, U+001C to U+001F and U+0085,
+# which can stand for a value's whitespace though they are gaps (#355).
 _SPACE = _token(
-    ["+", *(form for c in VALUE_WHITESPACE for form in _character_forms(c))]
+    [
+        "+",
+        *(
+            form
+            for c in VALUE_WHITESPACE + "\x1c\x1d\x1e\x1f\x85"
+            for form in _character_forms(c)
+        ),
+    ]
 )
 _PARTIAL = _Token((_compile(1, "[a-z0-9+/_-]"), _compile(3, "%[0-9a-f]{2}")), "?")
 _PADDING = _token(("=", "%3d"), "*")

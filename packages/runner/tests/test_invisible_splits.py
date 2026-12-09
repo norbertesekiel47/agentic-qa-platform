@@ -47,6 +47,9 @@ NEL = "\N{NEXT LINE}"
 # A C0 control that isn't whitespace, and U+007F (#355).
 SOH = "\N{START OF HEADING}"
 DEL = "\N{DELETE}"
+# C0 controls Python's str.split takes for whitespace, as it does U+0085.
+FS = "\N{INFORMATION SEPARATOR FOUR}"
+US = "\N{INFORMATION SEPARATOR ONE}"
 # Private-use characters: one of the BMP's, one of plane 15's.
 PUA = chr(0xE001)
 PLANE15 = chr(0xF0041)
@@ -643,7 +646,9 @@ def test_a_gap_inside_a_whitespace_run_is_still_the_value() -> None:
         f"<{MARKER}>"
     ] * 3
     assert scan("fake  secret-49").spells([shown]) is True
-    # A gap never stands in for whitespace the value holds.
+    # A gap never stands in for whitespace the value holds, but for U+0085
+    # and U+001C to U+001F, which Python's str.split takes for whitespace
+    # (#355).
     assert scan("fake secret-49").redact(f"fake{ZWJ}secret-49") == (
         f"fake{ZWJ}secret-49"
     )
@@ -653,6 +658,26 @@ def test_a_gap_inside_a_whitespace_run_is_still_the_value() -> None:
     assert scan("fake secret-49").redact(f"fake{SOH}secret-49") == (
         f"fake{SOH}secret-49"
     )
+
+
+@pytest.mark.parametrize("space", [NEL, FS, US], ids=["U+0085", "U+001C", "U+001F"])
+def test_a_control_str_split_takes_for_whitespace_stands_for_the_values_in_every_spelling(
+    space: str,
+) -> None:
+    shown = f"fake{space}secret-49"
+    spellings = [
+        shown,
+        quote(shown, safe=""),
+        json.dumps(shown)[1:-1],
+        repr(shown.encode())[2:-1],
+        repr(shown)[1:-1],
+    ]
+    redactor = scan("fake secret-49")
+
+    assert [redactor.redact(f"<{spelled}>") for spelled in spellings] == [
+        f"<{MARKER}>"
+    ] * 5
+    assert [redactor.finds(spelled) for spelled in spellings] == [True] * 5
 
 
 @pytest.mark.parametrize(
