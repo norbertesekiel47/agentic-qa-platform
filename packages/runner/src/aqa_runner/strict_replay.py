@@ -260,7 +260,8 @@ def _kept(end: ReplayEnd, seconds: float, models: dict[str, object]) -> ReplayEn
 
 
 def _ended(end: ReplayEnd, seconds: float) -> Replayed:
-    """Write the run's `replay.json`, checked as written, and say how the
+    """Write the run's `replay.json`, each non-printable character as JSON's
+    escape (ADR-0024's #354 amendment), checked as written, and say how the
     run ended. A document the record refuses or can't write adds a record
     error, which decides unless a more decisive outcome holds."""
     document = present(end)
@@ -269,6 +270,7 @@ def _ended(end: ReplayEnd, seconds: float) -> Replayed:
             "replay.json",
             document,
             check=require_clean(end.record.redactor, "replay.json"),
+            escape_unprintable=True,
         )
     except OSError, RefusedWriteError:
         unsaved = Stop("record_error", end.record.redactor.redact(_UNSAVED))
