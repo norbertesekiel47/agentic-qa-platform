@@ -359,10 +359,9 @@ class LinearCommandTests(unittest.TestCase):
                     self.assertEqual(actual, decoys + expected)
 
     def test_long_delimiter_backs_off_quickly_with_nine_closing_lengths(self) -> None:
-        n = LENGTHS[-1]
         decoys = "".join("Q" * k + "\n" for k in range(1, 10))
-        texts = [decoys + "<<" + "A" * length + "\nA" for length in LENGTHS]
-        expected = decoys + "A" * (n - 1) + "\n"
+        texts = [decoys + "<<" + "A" * n + "\nA" for n in LENGTHS]
+        expected = decoys + "A" * (LENGTHS[-1] - 1) + "\n"
         found = growth(
             LENGTHS, partial(self.measured, "mask_messages", texts, expected)
         )
