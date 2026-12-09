@@ -134,7 +134,8 @@ def _write_record(
 ) -> Path:
     """Write the run's plan.json: the outcome and why, the plan the model
     wrote, if any, and the cost record of every response, so a billed
-    response is always kept."""
+    response is always kept; each non-printable character as JSON's
+    escape (ADR-0024's #354 amendment)."""
     record.write(
         "plan.json",
         {
@@ -149,6 +150,7 @@ def _write_record(
             "plan_hash": None if plan is None else plan_hash(plan),
             "calls": [call.model_dump(mode="json") for call in calls],
         },
+        escape_unprintable=True,
     )
     return record.path
 
