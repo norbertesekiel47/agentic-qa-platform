@@ -519,14 +519,20 @@ _ESCAPED = tuple(
 )
 
 
+# The scan's gaps: `GAP`, and U+00A0, which a page can put inside a value
+# too. Only the scan reads U+00A0 as a gap: admission, `overlaps`, a part's
+# text and a value's own gaps keep it as the space it shows (#355).
+_SCAN_GAP = re.compile(GAP.pattern + "|\u00a0")
+
+
 def _gaps(text: str) -> dict[int, list[int]]:
     """Where a gap starts in `text`, as written or escaped, and where it ends."""
     edges: dict[int, list[int]] = {}
-    for found in GAP.finditer(text):
+    for found in _SCAN_GAP.finditer(text):
         edges.setdefault(found.start(), []).append(found.end())
     for pattern, decode in _ESCAPED:
         for found in pattern.finditer(text):
-            if GAP.fullmatch(decode(found[1])):
+            if _SCAN_GAP.fullmatch(decode(found[1])):
                 edges.setdefault(found.start(), []).append(found.end(1))
     return edges
 

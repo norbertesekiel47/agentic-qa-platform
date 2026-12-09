@@ -9,7 +9,10 @@ or `\\b`. The scan finds the value with any run of them between any two of
 its characters, each in any spelling the scan finds a value's own characters
 in, and replaces only the value's span. So only the marker reaches the model:
 in a snapshot, a field the page reflects, a part's line, a request and a
-tool's refusal."""
+tool's refusal. U+0085 and U+001C to U+001F, whitespace to Python's
+`str.split`, also stand for whitespace the value holds. U+00A0 splits a value
+for the scan alone, not in `GAP`, so admission, `Redactor.overlaps` and a
+part's text still read it as a space."""
 
 import asyncio
 import json
@@ -25,6 +28,7 @@ from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession, RefError, open_browser_session
 from aqa_runner.navigator import Click, Fill, Prefix, Turn, navigator_request
 from aqa_runner.navigator_tools import ActionResult, Attempt
+from aqa_runner.publication import document_text
 from aqa_runner.redaction import GAP, Redactor
 from aqa_runner.run_record import RefusedWriteError, RunRecord, require_clean
 from playwright.async_api import async_playwright
@@ -50,6 +54,8 @@ DEL = "\N{DELETE}"
 # C0 controls Python's str.split takes for whitespace, as it does U+0085.
 FS = "\N{INFORMATION SEPARATOR FOUR}"
 US = "\N{INFORMATION SEPARATOR ONE}"
+# A gap to the scan alone (#355).
+NBSP = "\N{NO-BREAK SPACE}"
 # Private-use characters: one of the BMP's, one of plane 15's.
 PUA = chr(0xE001)
 PLANE15 = chr(0xF0041)
@@ -360,7 +366,7 @@ def test_saved_evidence_holds_the_marker(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "between",
-    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI, SOH, DEL],
+    [ZWJ, ZWSP, SHY, PUA, PLANE15, CSI, SOH, DEL, NBSP],
     ids=[
         "U+200D",
         "U+200B",
@@ -370,6 +376,7 @@ def test_saved_evidence_holds_the_marker(tmp_path: Path) -> None:
         "U+009B",
         "U+0001",
         "U+007F",
+        "U+00A0",
     ],
 )
 def test_a_tool_error_quoting_a_split_value_says_only_its_marker(between: str) -> None:
@@ -658,6 +665,8 @@ def test_a_gap_inside_a_whitespace_run_is_still_the_value() -> None:
     assert scan("fake secret-49").redact(f"fake{SOH}secret-49") == (
         f"fake{SOH}secret-49"
     )
+    # U+00A0 is JavaScript whitespace, so it still stands for the value's.
+    assert scan("fake secret-49").redact(f"fake{NBSP}secret-49") == MARKER
 
 
 @pytest.mark.parametrize("space", [NEL, FS, US], ids=["U+0085", "U+001C", "U+001F"])
@@ -678,6 +687,42 @@ def test_a_control_str_split_takes_for_whitespace_stands_for_the_values_in_every
         f"<{MARKER}>"
     ] * 5
     assert [redactor.finds(spelled) for spelled in spellings] == [True] * 5
+
+
+# #351's probe value, which holds whitespace of its own.
+PROBE = "fake-p\N{LATIN SMALL LETTER A WITH DIAERESIS}ssword+/= for #49"
+
+
+def test_a_value_a_no_break_space_splits_is_found_in_every_spelling_and_the_published_text() -> (
+    None
+):
+    # U+00A0 is a gap to the scan, though not in `GAP`: a part's
+    # `10&nbsp;items` still reads `10 items`.
+    shown = PROBE[:6] + NBSP + PROBE[6:]
+    spellings = [
+        shown,
+        quote(shown, safe=""),
+        json.dumps(shown)[1:-1],
+        repr(shown.encode())[2:-1],
+        repr(shown)[1:-1],
+    ]
+    published = document_text({"semantic": shown})
+    redactor = scan(PROBE)
+
+    # Each escaped spelling writes U+00A0 in its own escape.
+    assert [
+        escape in spelled
+        for escape, spelled in zip(
+            ["%C2%A0", "\\u00a0", "\\xc2\\xa0", "\\xa0", "\\u00a0"],
+            [*spellings[1:], published],
+            strict=True,
+        )
+    ] == [True] * 5
+    assert [redactor.redact(f"<{spelled}>") for spelled in spellings] == [
+        f"<{MARKER}>"
+    ] * 5
+    assert [redactor.finds(spelled) for spelled in spellings] == [True] * 5
+    assert redactor.finds(published)
 
 
 @pytest.mark.parametrize(
