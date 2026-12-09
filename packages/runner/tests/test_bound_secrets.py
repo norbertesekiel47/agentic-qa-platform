@@ -436,6 +436,8 @@ def test_a_value_with_four_bytes_in_every_supported_encoding_is_usable(
         chr(0xE001) * 4 + "ab",
         "abc \N{ZERO WIDTH JOINER}",
         "\N{CONTROL SEQUENCE INTRODUCER}" * 4 + "a",
+        "\N{START OF HEADING}" * 4 + "a",
+        "abc\N{DELETE}",
     ],
     ids=[
         "one-shown",
@@ -444,14 +446,17 @@ def test_a_value_with_four_bytes_in_every_supported_encoding_is_usable(
         "private-use",
         "space-before-gap",
         "c1-control",
+        "c0-control",
+        "delete",
     ],
 )
 def test_a_value_showing_under_four_bytes_is_refused_before_the_browser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     # Deliberately unusable fake values: under 4 bytes besides their gaps,
-    # Unicode's default-ignorable, private-use and C1 control characters
-    # (#53 ZW, #347).
+    # Unicode's default-ignorable, private-use and control characters, other
+    # than tab, line feed, vertical tab, form feed and carriage return
+    # (#53 ZW, #347, #355).
     monkeypatch.setenv("AQA_SECRET_TEST_PASSWORD", value)
 
     with pytest.raises(MissingSecretError) as raised:
@@ -461,9 +466,10 @@ def test_a_value_showing_under_four_bytes_is_refused_before_the_browser(
     assert raised.value.problems == (
         (
             "AQA_SECRET_TEST_PASSWORD must have at least 4 bytes without "
-            "Unicode's default-ignorable, private-use and C1 control characters "
-            "in UTF-8 and, when encodable, Latin-1, since a page can leave them "
-            "out"
+            "Unicode's default-ignorable, private-use and control characters, "
+            "other than tab, line feed, vertical tab, form feed and carriage "
+            "return, in UTF-8 and, when encodable, Latin-1, since a page can "
+            "leave them out"
         ),
     )
 
