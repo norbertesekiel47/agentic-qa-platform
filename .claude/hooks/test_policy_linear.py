@@ -557,18 +557,15 @@ class ContractTests(unittest.TestCase):
 unittest.main(argv=[sys.argv[0], sys.argv[1]])
 """
 
-_RULE_MEASURE = r"""import json, sys, time
-import policy_rules as r
-name, text = json.loads(sys.stdin.read())
+_RULE_MEASURE = timed_script(r"""import policy_rules as r
+name, texts = json.loads(sys.stdin.read())
 pattern = (r.path_pattern(r.NameShapes(dirs=('a','a/b'), under=r'[^/]+\.ya?ml')) if name == 'directory_prefix' else
            dict(r.SECRET_SLOTS)['secret-named variable'] if name == 'variable' else
            {x.label: x.pattern for x in r.CONTENT_RULES}['`--disable-*sandbox`'] if name == 'sandbox' else
            {x.label: x.pattern for x in r.CONTENT_RULES}['tautological assertion'] if name == 'tautology' else getattr(r, name))
-start = time.perf_counter()
-result = (len(list(pattern.finditer(text))) if name in
-          ('ASSERTION', 'TEST_DEF', 'variable') else bool(pattern.search(text)))
-print(json.dumps([result, time.perf_counter() - start]))
-"""
+timed = lambda text: (len(list(pattern.finditer(text))) if name in
+                      ('ASSERTION', 'TEST_DEF', 'variable') else bool(pattern.search(text)))
+""")
 # The planted proof's script. `a*b` searches "a" * n on from every start, about
 # n * n / 2 steps; the windowed search runs it on windows of the smallest text's
 # length, so it grows like the length.
@@ -653,15 +650,15 @@ class LinearPatternTests(unittest.TestCase):
                 ("x\ny" if name == "PROTECTED" else "", False),
                 (tail, expected),
             ):
-                text = trigger * 100_000 + suffix
+                texts = [trigger * n + suffix for n in LENGTHS]
                 if name == "SECTION_HEADER":
-                    text = "[a" + text
+                    texts = ["[a" + text for text in texts]
                 with self.subTest(name=name, tail=suffix):
-                    result = self.child(["-c", _RULE_MEASURE], json.dumps([name, text]))
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    actual, seconds = json.loads(result.stdout)
-                    self.assertEqual(actual, wanted)
-                    self.assertLess(seconds, 0.5)
+                    found = growth(
+                        LENGTHS,
+                        partial(self.measured, _RULE_MEASURE, name, texts, wanted),
+                    )
+                    self.assertTrue(found.linear, found)
         for trigger in [
             "$Dtest_",
             "$1test_",
@@ -672,23 +669,32 @@ class LinearPatternTests(unittest.TestCase):
         ]:
             for tail in ("", ".py", ".py.bak"):
                 expected = tail == ".py" and trigger != "-otest_"
-                result = self.child(
-                    ["-c", _RULE_MEASURE],
-                    json.dumps(["TEST_PATH_IN_SHELL", trigger * 100_000 + tail]),
+                texts = [trigger * n + tail for n in LENGTHS]
+                found = growth(
+                    LENGTHS,
+                    partial(
+                        self.measured,
+                        _RULE_MEASURE,
+                        "TEST_PATH_IN_SHELL",
+                        texts,
+                        expected,
+                        (trigger, tail),
+                    ),
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                actual, seconds = json.loads(result.stdout)
-                self.assertEqual(actual, expected, (trigger, tail))
-                self.assertLess(seconds, 0.5)
+                self.assertTrue(found.linear, f"{(trigger, tail)}: {found}")
         for tail in ("", ".py", ".py.bak"):
-            result = self.child(
-                ["-c", _RULE_MEASURE],
-                json.dumps(["TEST_PATH_IN_SHELL", "$D" + "test_" * 100_000 + tail]),
+            texts = ["$D" + "test_" * n + tail for n in LENGTHS]
+            found = growth(
+                LENGTHS,
+                partial(
+                    self.measured,
+                    _RULE_MEASURE,
+                    "TEST_PATH_IN_SHELL",
+                    texts,
+                    tail == ".py",
+                ),
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            actual, seconds = json.loads(result.stdout)
-            self.assertEqual(actual, tail == ".py")
-            self.assertLess(seconds, 0.5)
+            self.assertTrue(found.linear, f"{tail!r}: {found}")
 
     def test_growth_check_rejects_a_planted_quadratic_and_accepts_a_linear_one(
         self,
