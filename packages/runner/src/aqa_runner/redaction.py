@@ -486,14 +486,18 @@ def _from_units(escaped: str) -> str:
 
 # A gap escaped, in each spelling the scan finds a value's own characters in
 # or Python's repr writes (a `RefError`'s quoted ref, `error_text`'s
-# escapes): UTF-8 bytes percent-encoded or as `\x`, JSON's `\u` and its
-# surrogate pairs, repr's `\x`, `\u` and `\U`. Each is decoded and kept
-# only when it is one character of `GAP`, so the private-use areas' 137,468
-# code points cost no table.
+# escapes): UTF-8 bytes percent-encoded or as `\x`, a percent-encoded byte
+# below 0x80 (`%01`), JSON's `\u` and its surrogate pairs, JSON's `\b`
+# (U+0008, which Python's json, JavaScript's JSON.stringify and Playwright's
+# snapshot write), repr's `\x`, `\u` and `\U`. Each is decoded and kept only
+# when it is one character of `GAP`, so the private-use areas' 137,468 code
+# points cost no table.
 _ESCAPED = tuple(
     (re.compile(f"(?=({pattern}))", re.IGNORECASE), decode)
     for pattern, decode in (
         (_utf8("%"), _from_bytes),
+        ("%[0-7][0-9a-f]", lambda escaped: chr(int(escaped[1:], 16))),
+        (r"\\b", lambda _: "\b"),
         (_utf8(r"\\x"), _from_bytes),
         (
             r"\\x[0-9a-f]{2}",

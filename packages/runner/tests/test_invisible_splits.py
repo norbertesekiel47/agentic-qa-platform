@@ -71,10 +71,20 @@ def exactly(text: str) -> str:
     return f"^{re.escape(text)}$"
 
 
-# The first and last code point of the C1 controls (with U+009B, #347's),
-# and of each range of Unicode 16's Default_Ignorable_Code_Point
-# (DerivedCoreProperties.txt) and of its private-use areas.
+# The first and last code point of the controls that aren't JavaScript
+# whitespace, U+0000 to U+0008, U+000E to U+001F and U+007F to U+009F, with
+# U+0001, U+001C (#355's), U+0080 and U+009B (#347's), and of each range of
+# Unicode 16's Default_Ignorable_Code_Point (DerivedCoreProperties.txt) and of
+# its private-use areas. JSON writes U+0008 as `\b`, and percent-encoding
+# U+0000 as `%00`.
 EDGES = [
+    0x0000,
+    0x0001,
+    0x0008,
+    0x000E,
+    0x001C,
+    0x001F,
+    0x007F,
     0x0080,
     0x009B,
     0x009F,
