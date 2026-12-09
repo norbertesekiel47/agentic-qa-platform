@@ -84,14 +84,10 @@ def growth(lengths: tuple[int, int], sample: Callable[[], list[float]]) -> Growt
     return found
 
 
-_MEASURE = """import json, sys, time
-import policy_commands
-name, command = json.loads(sys.stdin.read())
-predicate = getattr(policy_commands, name)
-start = time.perf_counter()
-matched = predicate(command)
-print(json.dumps([matched, time.perf_counter() - start]))
-"""
+_MEASURE = timed_script("""import policy_commands
+name, texts = json.loads(sys.stdin.read())
+timed = getattr(policy_commands, name)
+""")
 
 
 class LinearCommandTests(unittest.TestCase):
@@ -109,6 +105,14 @@ class LinearCommandTests(unittest.TestCase):
             timeout=5,
             check=False,
         )
+
+    def measured(self, name: str, texts: list[str], expected: object) -> list[float]:
+        """One sample: `name`'s CPU seconds on each text, in one child."""
+        result = self.child(["-c", _MEASURE], json.dumps([name, texts]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual, seconds = json.loads(result.stdout)
+        self.assertEqual(actual, expected)
+        return list(seconds)
 
     def decision(self, command: str) -> str:
         payload = {
@@ -156,12 +160,11 @@ class LinearCommandTests(unittest.TestCase):
         for name, trigger, option in cases:
             for tail, expected in (("", False), (option, True), ("; " + option, False)):
                 with self.subTest(name=name, trigger=trigger, tail=tail):
-                    payload = json.dumps([name, trigger * 100_000 + tail])
-                    result = self.child(["-c", _MEASURE], payload)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    matched, seconds = json.loads(result.stdout)
-                    self.assertEqual(matched, expected)
-                    self.assertLess(seconds, 0.5)
+                    texts = [trigger * n + tail for n in LENGTHS]
+                    found = growth(
+                        LENGTHS, partial(self.measured, name, texts, expected)
+                    )
+                    self.assertTrue(found.linear, found)
 
     def test_command_classifications_match_the_preserved_corpus(self) -> None:
         cases = (
@@ -301,11 +304,12 @@ class LinearCommandTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.decision(command), expected)
 
-    def test_message_masking_finishes_on_long_adversarial_input(self) -> None:
-        n = 100_000
+    @staticmethod
+    def masking_cases(n: int) -> tuple[tuple[str, str], ...]:
+        """Each long masking shape at `n` repetitions, and its masked text."""
         opened = "cat <<EOF\n" * n
         distinct = "<<Z\n" + "".join(f"L{i}\n" for i in range(n))
-        cases = (
+        return (
             (opened, opened),
             (opened + "EOF", "cat \n"),
             (opened + "EOF\r\n", opened + "EOF\r\n"),
@@ -322,15 +326,17 @@ class LinearCommandTests(unittest.TestCase):
             ("\\" * n, "''" * (n // 2)),
             ("<<A\nA\n" * n, "\n\n" * n),
         )
-        for index, (command, expected) in enumerate(cases):
+
+    def test_message_masking_finishes_on_long_adversarial_input(self) -> None:
+        tables = [self.masking_cases(n) for n in LENGTHS]
+        for index, cases in enumerate(zip(*tables, strict=True)):
+            command, expected = cases[-1]
             with self.subTest(case=index, start=command[:12]):
-                result = self.child(
-                    ["-c", _MEASURE], json.dumps(["mask_messages", command])
+                texts = [text for text, _ in cases]
+                found = growth(
+                    LENGTHS, partial(self.measured, "mask_messages", texts, expected)
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                masked, seconds = json.loads(result.stdout)
-                self.assertEqual(masked, expected)
-                self.assertLess(seconds, 0.5)
+                self.assertTrue(found.linear, found)
 
     def test_message_back_off_holds_with_eight_or_nine_closing_lengths(self) -> None:
         cases = (
@@ -353,14 +359,14 @@ class LinearCommandTests(unittest.TestCase):
                     self.assertEqual(actual, decoys + expected)
 
     def test_long_delimiter_backs_off_quickly_with_nine_closing_lengths(self) -> None:
-        n = 100_000
+        n = LENGTHS[-1]
         decoys = "".join("Q" * k + "\n" for k in range(1, 10))
-        command = decoys + "<<" + "A" * n + "\nA"
-        result = self.child(["-c", _MEASURE], json.dumps(["mask_messages", command]))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        masked, seconds = json.loads(result.stdout)
-        self.assertEqual(masked, decoys + "A" * (n - 1) + "\n")
-        self.assertLess(seconds, 0.5)
+        texts = [decoys + "<<" + "A" * length + "\nA" for length in LENGTHS]
+        expected = decoys + "A" * (n - 1) + "\n"
+        found = growth(
+            LENGTHS, partial(self.measured, "mask_messages", texts, expected)
+        )
+        self.assertTrue(found.linear, found)
 
     def test_long_messages_keep_their_decisions(self) -> None:
         n = 100_000
