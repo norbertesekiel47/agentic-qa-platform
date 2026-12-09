@@ -958,7 +958,8 @@ async def _turns(run: Run, attempt: Attempt, plan: CoveragePlan) -> None:
 
 def _ended(run: Run, end: ExploreEnd) -> Explored:
     """Write the run's document, and its egress record when blocked, each
-    checked as written, and say how the run ended. A record that doesn't
+    non-printable character as JSON's escape (ADR-0024's #354 amendment),
+    each checked as written, and say how the run ended. A record that doesn't
     scan with the run's redactor is refused before anything is written,
     with or without a browser (`ValueError`). One the record refuses or
     can't write adds a record error, which decides unless a more decisive
@@ -970,11 +971,16 @@ def _ended(run: Run, end: ExploreEnd) -> Explored:
     saved = False
     try:
         end.record.write(
-            "explore.json", document, check=require_clean(run.redactor, "explore.json")
+            "explore.json",
+            document,
+            check=require_clean(run.redactor, "explore.json"),
+            escape_unprintable=True,
         )
         if (egress := document["egress"]) is not None:
             check = require_clean(run.redactor, "egress.json")
-            end.record.write("egress.json", egress, check=check)
+            end.record.write(
+                "egress.json", egress, check=check, escape_unprintable=True
+            )
             saved = True
     except OSError, RefusedWriteError:
         run.stopped("record_error", UNWRITTEN)
