@@ -11,7 +11,9 @@ each stop with its exit code (API.md §7):
    for an engine left unregistered), load the start URL as step 0, and,
    unless something stopped or interrupted the run, take the navigator's
    turns (`explore_turns`). Between the reset and the engines, each probe a
-   `probe_equals` check reads is read once for its options (3 for none).
+   `probe_equals` check reads is read for its options (3 for none); one
+   that answers 404 awaits them, read again before each turn (3 when the
+   turns end with none).
 2. Close the browser and end the phase (14 for uncertain traffic), then
    infer the flags from its evidence (ADR-0025's #54 amendment). When the
    attempt compiled a path and nothing stopped or interrupted it, drop
@@ -46,6 +48,7 @@ each stop with its exit code (API.md §7):
    opened."""
 
 from asyncio import get_running_loop, timeout_at
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -772,9 +775,11 @@ async def _phase(
     """Reset, open the browser, load the start URL and take the turns, all
     within the minutes budget: each planned check's last evaluation, None
     while never bound, kept however the phase ended, and how many policy
-    events the session recorded. The probes are read after the reset."""
+    events the session recorded. The probes are read after the reset, and
+    those awaiting their options again before each turn, each read counted."""
     session: BrowserSession | None = None
     attempt: Attempt | None = None
+    reads: Counter[str] = Counter()
     limit = timeout_at(run.deadline)
     # Once Chromium has launched, the browser closes after the budget's span
     # has ended, so the budget never cancels that close and never takes the
@@ -782,7 +787,9 @@ async def _phase(
     # reaches the close before it becomes a stop (#204).
     try:
         async with AsyncExitStack() as browser, limit:
-            if await _reset(run) and (offered := await _offered(run, explorable)):
+            if await _reset(run) and (
+                offered := await _offered(run, explorable, reads)
+            ):
                 if run.attempts.made == 1:
                     # Once per Playwright: a second registration is refused.
                     await register_identity_engine(run.playwright)
@@ -804,7 +811,7 @@ async def _phase(
                 attempt = _attempt(run, session, explorable, interrupted, offered)
                 await _started(run, attempt)
                 if not run.stops and not interrupted():
-                    await _turns(run, attempt, explorable.plan)
+                    await _turns(run, attempt, explorable.plan, reads)
     except (SandboxUnavailableError, UnregisteredEngineError) as error:
         # The browser isn't as the run requires: launched, or prepared.
         run.stopped("no_sandbox", str(error))
@@ -820,37 +827,66 @@ async def _phase(
     return checks, 0 if session is None else session.policy_events.total
 
 
-async def _offered(run: Run, explorable: Explorable) -> navigator.Offered | None:
+async def _offered(
+    run: Run, explorable: Explorable, reads: Counter[str]
+) -> navigator.Offered | None:
     """What the probes `probe_equals` checks read offer: their values' JSON
-    paths, each read once now, after the reset and before the browser,
-    numbered o1, o2, ... in the plan's order (ADR-0025's #53 P20
+    paths, each probe read once now, after the reset and before the browser
+    (`_offering`), numbered o1, o2, ... in the plan's order (ADR-0025's #53
+    P20 amendment); a probe that answered 404 awaits its options (its #193
     amendment). None, with the run's stop, when a probe offers none."""
-    options: dict[str, navigator.ProbeOption] = {}
-    cut: list[str] = []
-    for name in dict.fromkeys(
+    names = dict.fromkeys(
         check.probe
         for _, check in planned_checks(explorable.plan).values()
         if check.check == "probe_equals" and check.probe is not None
-    ):
+    )
+    offered, why = await _offering(run, navigator.Offered(awaiting=(*names,)), reads)
+    if why is not None:
+        run.stopped("gave_up", why)
+        return None
+    return offered
+
+
+async def _offering(
+    run: Run, offered: navigator.Offered, reads: Counter[str]
+) -> tuple[navigator.Offered, str | None]:
+    """`offered` once each probe it awaits is read once more, in plan order
+    (`_leaves`, counted in `reads`): a probe that answered 404 still awaits
+    its options, and one that offers some awaits no more, its options
+    numbered on from those before, which keep their refs, with its line
+    when it held more than it offers. Also why, in fixed words, a probe
+    offers none, which then awaits no more and leaves those after it
+    unread (ADR-0025's #193 amendment)."""
+    for name in offered.awaiting:
+        reads[name] += 1
         leaves = await _leaves(run, name)
+        if leaves is None:
+            continue
+        rest = tuple(each for each in offered.awaiting if each != name)
         if isinstance(leaves, str):
-            run.stopped("gave_up", f"probe {name} offers no option: {leaves}")
-            return None
-        options |= {
-            f"o{n}": navigator.ProbeOption(name, path)
-            for n, path in enumerate(leaves.paths, start=len(options) + 1)
-        }
-        if leaves.cut:
-            cut.append(name)
-    return navigator.Offered(options, tuple(cut))
+            why = f"probe {name} offers no option: {leaves}"
+            return replace(offered, awaiting=rest), why
+        options = enumerate(leaves.paths, start=len(offered.options) + 1)
+        offered = navigator.Offered(
+            {
+                **offered.options,
+                **{f"o{n}": navigator.ProbeOption(name, path) for n, path in options},
+            },
+            (*offered.cut, name) if leaves.cut else offered.cut,
+            rest,
+        )
+    return offered, None
 
 
-async def _leaves(run: Run, name: str) -> probes.Leaves | str:
-    """The JSON paths probe `name` offers, from one read now, or why none."""
+async def _leaves(run: Run, name: str) -> probes.Leaves | str | None:
+    """The JSON paths probe `name` offers, from one read now; None when it
+    answered 404; or why none."""
     url = probe_url(run.spec, name, run.start)
     seconds = run.config.budgets.resolve_seconds
     try:
         body = await probes.read_once(run.gate, url, seconds=seconds)
+    except probes.ProbeNotFoundError:
+        return None
     except (
         probes.ProbeError,
         egress.EgressRefusedError,
@@ -937,10 +973,20 @@ async def _started(run: Run, attempt: Attempt) -> None:
         run.stopped("gave_up", f"the start URL didn't load: {step.error}")
 
 
-async def _turns(run: Run, attempt: Attempt, plan: CoveragePlan) -> None:
+async def _turns(
+    run: Run, attempt: Attempt, plan: CoveragePlan, reads: Counter[str]
+) -> None:
     """Take the navigator's turns (`explore_turns.take_turns`) with the
-    run's spend, turn budget and stops, and keep the script `finish`
-    compiled, if any."""
+    run's spend, turn budget and stops, each probe the attempt's options
+    await read again before each turn (`_offering`, counted in `reads`),
+    and keep the script `finish` compiled, if any. Unless they ended in a
+    restart, each probe still awaiting then stops the run (ADR-0025's #193
+    amendment)."""
+
+    async def reread() -> str | None:
+        attempt.offered, why = await _offering(run, attempt.offered, reads)
+        return why
+
     rows = subject_contracts(run.config, run.spec.frontmatter.id)
     turning = Turning(
         attempt,
@@ -950,10 +996,18 @@ async def _turns(run: Run, attempt: Attempt, plan: CoveragePlan) -> None:
         run.config.budgets.actions_per_attempt,
         run.stops,
         attempts=run.attempts,
+        reread=reread,
     )
     await take_turns(turning)
     if turning.script is not None:
         run.attempted = attempt
+    if not run.attempts.restarted:
+        for name in attempt.offered.awaiting:
+            run.stopped(
+                "gave_up",
+                f"probe {name} offers no option: it answered 404 on each of its "
+                f"{reads[name]} reads",
+            )
 
 
 def _ended(run: Run, end: ExploreEnd) -> Explored:

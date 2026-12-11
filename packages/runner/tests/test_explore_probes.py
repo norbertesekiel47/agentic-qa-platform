@@ -4,7 +4,9 @@ browser opens, each probe a `probe_equals` check reads is read once through
 the run's gate, and the JSON paths of its values reach the model as options
 in a `<probes>` block, never the values; a probe that offers none stops the
 attempt before the browser; a check bound to an option compiles, confirms
-and publishes with that path. Admission scans each probe's endpoint whole.
+and publishes with that path. A probe that answers 404 there awaits its
+options instead, read again before each turn under the same rules
+(ADR-0025's #193 amendment). Admission scans each probe's endpoint whole.
 Real Chromium against the executor's fixture app, with a scripted model."""
 
 import asyncio
@@ -28,6 +30,7 @@ from playwright.async_api import async_playwright
 
 from packages.runner.tests.executor_fixtures import App, serving_app
 from packages.runner.tests.explore_graph_fixtures import (
+    CLICK,
     Move,
     Scripted,
     answer,
@@ -583,3 +586,164 @@ def test_an_option_bound_first_publishes_its_path(app: App, tmp_path: Path) -> N
     assert [
         each.model_dump().get("json_path") for each in published(tmp_path).assertions
     ] == ["$.other"]
+
+
+# The probes block's line for the count probe while it answers 404, and the
+# finish that compiles the Save click, step 1.
+AWAITING = (
+    "count: offers no option yet, since it answered 404; it is read again "
+    "before each turn"
+)
+SAVED = calling("finish", {"steps": [1]})
+
+
+def test_a_probe_the_path_creates_is_offered_once_it_answers_200(
+    app: App, tmp_path: Path
+) -> None:
+    app.created["count"] = "/write/save"
+    client = Scripted(planned(COUNTED), CLICK, check("o1"), SAVED)
+
+    run = probed(app, tmp_path, client, RESET + COUNT)
+
+    assert blocks(client, "probes") == [
+        AWAITING,
+        "o1 count $.count",
+        "o1 count $.count",
+    ]
+    assert blocks(client, "results")[2] == BOUND
+    assert (run.outcome, run.exit_code) == ("compiled", 0)
+    assert (written(run)["published"], written(run)["reasons"]) == ("confirmed", [])
+    assert [
+        each.model_dump(mode="json") for each in published(tmp_path).assertions
+    ] == [
+        {
+            "id": "a1",
+            "expect_index": 0,
+            "check": "probe_equals",
+            "probe": "count",
+            "json_path": "$.count",
+            "value": 2,
+        }
+    ]
+    # The confirmation's reset makes the probe 404 again, and its replayed
+    # Save makes it answer.
+    assert [path for path, _ in app.bodies] == [
+        "/write/reset",
+        "/write/save",
+        "/write/reset",
+        "/write/save",
+    ]
+    # The capture's 404, the first turn's 404, the second turn's 200, the
+    # binding's two reads, finish's two, the replay's two.
+    assert app.probe_reads == {"count": 9}
+
+
+def test_late_probe_options_carry_no_value_to_the_model(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = "fakeP193secret"
+    monkeypatch.setenv("AQA_SECRET_TEST_PASSWORD", value)
+    app.created["count"] = "/write/save"
+    app.probe_bodies["count"] = [
+        json.dumps(
+            {"count": 2, "note": "fake-probe-sentinel", "total": 918273, value: 1}
+        ).encode()
+    ]
+    account = "  account: { email: reader@example.test, password: { secret: TEST_PASSWORD } }\n"
+    client = Scripted(planned(COUNTED), CLICK, check("o4"), check("o1"), SAVED)
+
+    run = probed(app, tmp_path, client, RESET + COUNT + account, config=SECRETS)
+
+    late = (
+        "o1 count $.count\no2 count $.note\no3 count $.total\n"
+        "o4 count $.[SECRET:TEST_PASSWORD]"
+    )
+    assert blocks(client, "probes") == [AWAITING, late, late, late]
+    assert blocks(client, "results")[2:] == [
+        "assert_check did not run: o4's path holds a test secret's value, so no check can read it",
+        BOUND,
+    ]
+    assert (run.outcome, written(run)["published"]) == ("compiled", "confirmed")
+    texts = [*sent(client), *record_texts(run), published(tmp_path).model_dump_json()]
+    assert [
+        copies_found(each, texts=texts)
+        for each in ("fake-probe-sentinel", "918273", value)
+    ] == [[], [], []]
+
+
+def test_a_probe_that_never_answers_200_ends_gave_up_after_its_bounded_reads(
+    app: App, tmp_path: Path
+) -> None:
+    app.probe_bodies["count"] = [404]
+    client = Scripted(planned(COUNTED), IDLE, IDLE)
+    budget = ProjectConfig.model_validate({"budgets": {"actions_per_attempt": 2}})
+
+    run = probed(app, tmp_path, client, COUNT, config=budget)
+
+    assert (run.outcome, run.exit_code) == ("gave_up", 3)
+    assert written(run)["reasons"] == [
+        "the attempt took all 2 of its turns",
+        "probe count offers no option: it answered 404 on each of its 3 reads",
+        "a1: never bound",
+    ]
+    assert blocks(client, "probes") == [AWAITING, AWAITING]
+    # The capture, then one before each of the two turns: actions_per_attempt + 1.
+    assert app.probe_reads == {"count": 3}
+
+
+LATER = {
+    "a 500": (500, UNREAD),
+    "over 64 KiB": (b'{"count": "' + b"x" * 70_000 + b'"}', UNREAD),
+    "101 values": (json.dumps(list(range(101))).encode(), NO_OPTION.format(101)),
+}
+
+
+@pytest.mark.parametrize(("later", "why"), LATER.values(), ids=LATER.keys())
+def test_a_later_read_that_fails_ends_the_turns_as_the_capture_would(
+    app: App, tmp_path: Path, later: bytes | int, why: str
+) -> None:
+    app.probe_bodies["count"] = [404, later]
+    client = Scripted(planned(COUNTED))
+
+    run = probed(app, tmp_path, client, COUNT)
+
+    assert (run.outcome, run.exit_code) == ("gave_up", 3)
+    assert written(run)["reasons"] == [why, "a1: never bound"]
+    # The browser opened and loaded the start URL; the read before the
+    # first turn's request ended the turns, so no request was sent.
+    assert app.paths()[:2] == ["/probe/count", "/page/shop"]
+    assert (app.probe_reads, len(client.requests)) == ({"count": 2}, 1)
+
+
+def test_a_refusal_at_a_later_read_is_exit_6(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gates: list[EgressGate] = []
+
+    def recording(policy: EgressPolicy) -> EgressGate:
+        gates.append(EgressGate(policy))
+        return gates[-1]
+
+    once = probes.read_once
+
+    async def refused_later(
+        gate: EgressGate, url: str, *, seconds: float
+    ) -> probes.JsonValue:
+        if app.probe_reads:
+            raise gates[0].record_refusal("analytics.example.test", 80, "host", "fake")
+        return await once(gate, url, seconds=seconds)
+
+    monkeypatch.setattr(explore, "EgressGate", recording)
+    monkeypatch.setattr(probes, "read_once", refused_later)
+    app.probe_bodies["count"] = [404]
+    client = Scripted(planned(COUNTED))
+
+    run = probed(app, tmp_path, client, COUNT)
+
+    assert (run.outcome, run.exit_code) == ("egress_blocked", 6)
+    assert written(run)["reasons"] == [
+        "probe count offers no option: the probe request was refused by the egress policy",
+        "a1: never bound",
+    ]
+    assert app.paths()[:2] == ["/probe/count", "/page/shop"]
+    assert (app.probe_reads, len(client.requests)) == ({"count": 1}, 1)
