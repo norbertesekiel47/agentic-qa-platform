@@ -9,7 +9,7 @@ dependencies = [
     "aqa-core",
     "h11==0.16.0",
     "langchain-anthropic==1.7.4",
-    "langgraph==1.2.12",
+    "langgraph==1.2.14",
     "langsmith==0.14.1",
     "onnxruntime==1.31.0",
     "pillow==13.0.0",
