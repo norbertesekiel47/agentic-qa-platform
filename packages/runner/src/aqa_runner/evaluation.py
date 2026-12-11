@@ -1,7 +1,9 @@
 """Evaluating a compiled script's assertions on the page as it stands
 (DATA_MODEL §7, Replay outcomes; ADR-0024's #48 amendment), a `model_verify`
-check by the verifier only a verified replay gives (`Evaluation.verify`,
-ADR-0024's #256 amendment), a `pixel_diff` check against the baseline below
+check by the verifier a verified replay or an explore attempt gives
+(`Evaluation.verify`, ADR-0024's #256 and #370 amendments), or, in explore's
+confirmation, by its target's binding alone (`Evaluation.binding_only`), a
+`pixel_diff` check against the baseline below
 the spec root (`Evaluation.spec_root`, ADR-0025's #324 amendment), and the
 bounded looks the executor shares with
 it: a target looked for within the run's `resolve_seconds`, a look cut off
@@ -70,13 +72,17 @@ MARGIN_SECONDS = 1
 # search ran out of time, which establishes neither (DATA_MODEL §7); or it
 # wasn't evaluated, since a step stopped the run first or a look at the page
 # raised, or, for a `model_verify` check, the verifier wasn't asked or its
-# reply decided nothing (`AssertionResult.verified` says why).
+# reply decided nothing (`AssertionResult.verified` says why); or, for a
+# `model_verify` check in explore's confirmation, its target resolved, which
+# confirms its binding and never establishes the expectation, so is never a
+# pass (ADR-0024's #370 amendment).
 type AssertionOutcome = Literal[
-    "pass", "failed", "binding_unresolved", "check_timed_out", "not_evaluated"
+    "pass", "failed", "binding_unresolved", "check_timed_out", "not_evaluated", "bound"
 ]
 
 # Why a `model_verify` check reached with no verifier isn't evaluated: only
-# `aqa replay --mode verified` has one (ADR-0024's #256 amendment).
+# `aqa replay --mode verified` and an explore attempt have one (ADR-0024's
+# #256 and #370 amendments).
 NO_VERIFIER: Final = "model_verify needs a verified replay"
 
 
@@ -108,8 +114,9 @@ class Verified:
 
 
 # What judges a `model_verify` check whose target resolved, in a verified
-# replay (`aqa_runner.verification`): given the session, the check and the
-# element its target resolved to, which it doesn't dispose of.
+# replay or an explore attempt (`aqa_runner.verification`): given the
+# session, the check and the element its target resolved to, which it doesn't
+# dispose of.
 type Verify = Callable[
     [BrowserSession, ModelVerify, ElementHandle], Awaitable[Verified]
 ]
@@ -135,12 +142,16 @@ class Evaluation:
     the run's egress gate; the run's `resolve_seconds`; the scan of every
     value the run binds; the probe baselines, captured into
     `baseline_values` as the run goes; whether every locator of a target
-    must resolve at each use; in a verified replay, the verifier a
-    `model_verify` check goes to; the spec root a `pixel_diff` check's
+    must resolve at each use; in a verified replay or an explore attempt,
+    the verifier a `model_verify` check goes to; whether, as in explore's
+    confirmation, a `model_verify` check is confirmed by its target's
+    binding alone, with no verifier (`binding_only`, ADR-0024's #370
+    amendment); the spec root a `pixel_diff` check's
     baseline is read below, none in explore's confirmation and the bench
     pilot, which have no baselines place; and what saves a `pixel_diff`
     check's crop, in strict replay. Captured baselines stay in memory; they
-    never enter a result or the run record."""
+    never enter a result or the run record. An evaluation that confirms
+    only a binding with a verifier is refused (`ValueError`)."""
 
     targets: Mapping[str, Target]
     spec: Spec
@@ -152,8 +163,15 @@ class Evaluation:
     baseline_values: dict[str, probes.JsonValue] = field(default_factory=dict)
     every_locator: bool = False
     verify: Verify | None = None
+    binding_only: bool = False
     spec_root: Path | None = None
     keep_crop: KeepCrop | None = None
+
+    def __post_init__(self) -> None:
+        if self.binding_only and self.verify is not None:
+            raise ValueError(
+                "an evaluation that confirms only a binding has no verifier"
+            )
 
     @property
     def withheld(self) -> bool:
@@ -273,7 +291,7 @@ class _Located:
     that locator's index, and, for a `model_verify` check, what the verifier
     came to."""
 
-    outcome: Literal["pass", "failed", "check_timed_out", "not_evaluated"]
+    outcome: Literal["pass", "failed", "check_timed_out", "not_evaluated", "bound"]
     locator_index: int
     verified: Verified | None = None
 
@@ -333,10 +351,11 @@ async def _verified(
     session: BrowserSession, evaluation: Evaluation, check: ModelVerify
 ) -> _Located | Unresolved | Verified:
     """What the verifier came to on `check`'s target, resolved as a
-    `text_in_target` target is; the drift that kept it from being found,
-    with no evidence and no call; or, with no verifier, why it isn't
-    evaluated, never a pass."""
-    if evaluation.verify is None:
+    `text_in_target` target is; in explore's confirmation, `bound` once it
+    resolved, with no evidence and no call (`Evaluation.binding_only`); the
+    drift that kept it from being found, with no evidence and no call; or,
+    with no verifier, why it isn't evaluated, never a pass."""
+    if evaluation.verify is None and not evaluation.binding_only:
         return Verified("inconclusive", NO_VERIFIER)
     budget = evaluation.budget
     found = _answered(
@@ -346,6 +365,8 @@ async def _verified(
     if not isinstance(found, Resolved):
         return found
     try:
+        if evaluation.verify is None:
+            return _Located("bound", found.locator_index)
         verified = await evaluation.verify(session, check, found.element)
     finally:
         await found.element.dispose()

@@ -357,6 +357,14 @@ VIOLATED = (InvariantResult("js_exceptions", "violated", ("boom",), 1),)
             "a2",
             ("inconclusive", "the page stopped"),
         ),
+        # Only explore's confirmation gives `bound`, and no replay document
+        # holds one; were one given it, it would be no pass (#370).
+        (
+            {"assertions": (AssertionResult("a2", "bound", locator_index=0),)},
+            "assertion",
+            "a2",
+            ("inconclusive", None),
+        ),
         ({}, "invariant", "console_errors", ("pass", None)),
         (
             {"invariants": VIOLATED},
