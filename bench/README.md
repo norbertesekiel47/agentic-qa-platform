@@ -30,7 +30,7 @@ uv run python bench/harness/pilot.py conduit --out .scratch/<new dir> --repeat 3
 uv run python bench/harness/pilot_read_article.py <dir>/report.json --report .scratch/<new file> [--root DIR]
 ```
 
-The flag commands need the app's images built (`docker compose build` in `apps/<app>/`). The self-test proves flag delivery to both tiers.
+The flag commands need the app's images built (`docker compose build` in `apps/<app>/`). The self-test proves flag delivery to both tiers. `toggle.py` proves each case's planted change, and that the case's flag switches nothing else (ADR-0023). It builds the app's images from the working tree and the checks image, then runs every case's check (`toggle_checks.py`, as a non-root user with Chromium's sandbox on) on the clean app and under each case's flag. It fails when a case has no check, or when a check sees anything other than its exact expected state: planted under its own flag, clean otherwise. A pull request that adds or changes cases includes its output.
 
 ### Two stacks side by side
 
@@ -59,7 +59,7 @@ uv run python bench/harness/flags.py show conduit          # conduit: conduit-bu
 uv run aqa replay bench/apps/conduit/qa/read-article.spec.md --url http://127.0.0.1:4120
 ```
 
-`aqa replay`, `run` and `explore` don't read the variables. On a port other than 4100, pass the stack's origin as `--url`: the QA project's `base_url` stays `http://127.0.0.1:4100`. `toggle.py` proves each case's planted change, and that the case's flag switches nothing else (ADR-0023). It builds the app's images from the working tree and the checks image, then runs every case's check (`toggle_checks.py`, as a non-root user with Chromium's sandbox on) on the clean app and under each case's flag. It fails when a case has no check, or when a check sees anything other than its exact expected state: planted under its own flag, clean otherwise. A pull request that adds or changes cases includes its output.
+`aqa replay`, `run` and `explore` don't read the variables. On a port other than 4100, pass the stack's origin as `--url`: the QA project's `base_url` stays `http://127.0.0.1:4100`.
 
 ## Pilot acceptance
 
