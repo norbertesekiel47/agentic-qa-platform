@@ -89,3 +89,17 @@ The `python` job took 42.5 minutes at `da41055` (run 39913532874), 42 of them in
   - `actions/upload-artifact` and `actions/download-artifact` join the actions CI uses; both are GitHub-owned.
   - Each shard repeats the setup, about 35 seconds. That's free on GitHub-hosted runners and paid on Blacksmith (ADR-0019).
   - When the shards drift apart, rewrite the table from a main run's records with `check_shards.py --durations`.
+
+## Amendment (2026-12-10): the benchmark's PR smoke and nightly run move to M5 (#366, D6)
+
+TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, and this ADR's "Not yet in CI" list puts the benchmark smoke at M3. This settles when either reaches CI. Neither exists today, and no workflow changes here.
+
+- **Options** (#366):
+  - (a) A keyless PR smoke: Conduit dev cases in Docker on CI with heal cassettes. It needs a small paid recording, a new required job and workflow approval.
+  - (b) Defer both to M5, and amend TESTING.md §1 and §8.
+  - (c) Also a nightly live run on a budget-capped key in CI secrets.
+- **Chosen: (b)** (the maintainer, 2026-12-10, #366): both the PR smoke and the nightly run move to M5. (a) stays an optional ticket, #366's T40, which has no issue yet.
+- **Why** (#366): two apps' Docker builds in CI plus cassettes is a large job for a check the test suite mostly covers already, and a nightly live run needs a CI provider secret the project doesn't hold yet.
+- **Consequences:**
+  - It supersedes, without editing them: this ADR's "Not yet in CI: … the benchmark smoke, at M3 with the `bench/` runner", which is now M5; and ADR-0015's 2026-09-27 amendment's "for building and PR smoke tests", in so far as the dev split's PR smoke waits for M5.
+  - TESTING.md §1, §5 and §8 and ROADMAP's M5 say so.
