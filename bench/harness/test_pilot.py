@@ -18,14 +18,13 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import flags
 import pilot
 import pilot_report
 from aqa_core.project import SpecError, load_project
 from aqa_core.spec import canonical_hash
 from pilot_inputs import PilotInput, load_pilots
 from pilot_replay import FailedAttempt, ObservedAttempt, replay_pilot
-from test_flags import FakeDocker
+from test_flags import STACK_VARIABLES, FakeDocker
 from test_pilot_replay import ACCOUNT, BINDING, CLIENTS, COMPILED, SEND, Handler, Server
 from test_pilot_report import A0, DRIFTED, HEALTH, PASSED, PRIVATE
 from test_read_article import trapped
@@ -150,7 +149,7 @@ class PilotCommandTests(unittest.TestCase):
         self.patches: dict[str, object] = {}
         self.docker = FakeDocker()
         self.enterContext(patch.dict(os.environ))
-        for name in ("DEBUG", "DEBUGP", "AQA_SECRET_TEST_PASSWORD"):
+        for name in ("DEBUG", "DEBUGP", "AQA_SECRET_TEST_PASSWORD", *STACK_VARIABLES):
             os.environ.pop(name, None)
 
     def save(self, *, stale: bool = False) -> None:
@@ -448,8 +447,7 @@ class PilotCommandTests(unittest.TestCase):
         self.config["base_url"] = origin
         self.config["budgets"] = {"resolve_seconds": 1}
         if stack:
-            moved = replace(flags.STACKS["conduit"], host_origin=origin)
-            self.enterContext(patch.dict(flags.STACKS, conduit=moved))
+            os.environ["CONDUIT_BENCH_PORT"] = str(server.server_address[1])
         self.docker = FlagDocker(server)
         return server
 

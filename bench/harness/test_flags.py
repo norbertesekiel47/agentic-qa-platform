@@ -10,18 +10,47 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import unittest
 from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import flags
 import manifest
 from aqa_core import strict_yaml
 from aqa_core.project import load_config
-from aqa_core.schema import authority
 from test_manifest import Workspace, valid_data
+
+STACK_VARIABLES = (
+    "CONDUIT_BENCH_PROJECT",
+    "CONDUIT_BENCH_PORT",
+    "COMPOSE_PROJECT_NAME",
+)
+# What every harness Compose call carries for Conduit with the variables unset.
+PINNED = {"COMPOSE_PROJECT_NAME": "conduit-bench", "CONDUIT_BENCH_PORT": "4100"}
+OVERRIDE = {"CONDUIT_BENCH_PROJECT": "conduit-b", "CONDUIT_BENCH_PORT": "4110"}
+BAD_PORTS = (
+    *("0", "65536", "abc", "+4100", " 4100", "04100", "4_100"),
+    *("٤١٠٠", "4100\n", "1" * 5000),
+)
+BAD_PROJECTS = ("Bad", "-x", "_x", "a.b", "a b")
+# Each invalid value, with the variable that holds it.
+INVALID = [
+    *(("CONDUIT_BENCH_PORT", value) for value in BAD_PORTS),
+    *(("CONDUIT_BENCH_PROJECT", value) for value in BAD_PROJECTS),
+]
+
+
+def stack_environment(test: unittest.TestCase, **values: str) -> None:
+    """The rest of `test` runs with `values` as the only stack variables in
+    the environment, whatever the shell that runs it holds."""
+    test.enterContext(patch.dict(os.environ))
+    for name in STACK_VARIABLES:
+        os.environ.pop(name, None)
+    os.environ.update(values)
 
 
 class FakeDocker:
@@ -94,6 +123,7 @@ class ServedFlagsTest(unittest.TestCase):
 
 class SwitchTest(unittest.TestCase):
     def setUp(self) -> None:
+        stack_environment(self)
         self.docker = FakeDocker()
         self.root = Path("/repo")
 
@@ -149,17 +179,73 @@ class SwitchTest(unittest.TestCase):
 
 
 class StackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        stack_environment(self)
+
     def test_the_conduit_stack_is_where_compose_publishes_it(self) -> None:
-        """The committed files agree; a Compose override from the environment at
-        run time is outside what this can see (ADR-0023)."""
+        """The committed files agree on the default project and port. The
+        variables move both at run time, and every harness Compose call pins
+        them (ADR-0022's and ADR-0023's 2026-12-11 amendments)."""
         stack = flags.stack_for("conduit")
         app = manifest.REPO_ROOT / manifest.APPS / "conduit"
         compose: Any = strict_yaml.parse((app / "compose.yaml").read_text())
-        host, port = authority(stack.host_origin)
+        self.assertEqual(compose["name"], "${CONDUIT_BENCH_PROJECT:-conduit-bench}")
         published = compose["services"][stack.frontend]["ports"]
-        self.assertEqual(published, [f"{host}:{port}:{stack.frontend_port}"])
+        self.assertEqual(published, ["127.0.0.1:${CONDUIT_BENCH_PORT:-4100}:80"])
         base_url = load_config(app / "qa" / "config.yaml").base_url
-        self.assertEqual((stack.host_origin, base_url), ("http://127.0.0.1:4100",) * 2)
+        found = (stack.host_origin, stack.default_origin, base_url)
+        self.assertEqual(found, ("http://127.0.0.1:4100",) * 3)
+
+    def test_the_defaults(self) -> None:
+        for values in ({}, {"CONDUIT_BENCH_PROJECT": "", "CONDUIT_BENCH_PORT": ""}):
+            with self.subTest(values=values):
+                stack_environment(self, **values)
+                stack = flags.stack_for("conduit")
+                found = (stack.host_origin, stack.network, dict(stack.compose_env))
+                want = ("http://127.0.0.1:4100", "conduit-bench_default", PINNED)
+                self.assertEqual(found, want)
+                self.assertEqual(stack.default_origin, "http://127.0.0.1:4100")
+
+    def test_the_variables_move_the_project_and_port(self) -> None:
+        stack_environment(self, **OVERRIDE)
+        stack = flags.stack_for("conduit")
+        found = (stack.host_origin, stack.network, dict(stack.compose_env))
+        pinned = {"COMPOSE_PROJECT_NAME": "conduit-b", "CONDUIT_BENCH_PORT": "4110"}
+        self.assertEqual(found, ("http://127.0.0.1:4110", "conduit-b_default", pinned))
+        self.assertEqual(stack.default_origin, "http://127.0.0.1:4100")
+
+    def test_each_lookup_reads_the_environment_then(self) -> None:
+        before = flags.stack_for("conduit")
+        os.environ.update(OVERRIDE)
+        after = flags.stack_for("conduit")
+        origins = (before.host_origin, after.host_origin)
+        self.assertEqual(origins, ("http://127.0.0.1:4100", "http://127.0.0.1:4110"))
+
+    def test_compose_project_name_never_names_the_project(self) -> None:
+        stack_environment(self, COMPOSE_PROJECT_NAME="other")
+        stack = flags.stack_for("conduit")
+        found = (stack.network, dict(stack.compose_env))
+        self.assertEqual(found, ("conduit-bench_default", PINNED))
+
+    def test_the_rules_edges_are_valid(self) -> None:
+        for project, port in (("a", "1"), ("0", "65535"), ("a_b-c9", "80")):
+            with self.subTest(project=project, port=port):
+                values = {"CONDUIT_BENCH_PROJECT": project, "CONDUIT_BENCH_PORT": port}
+                stack_environment(self, **values)
+                stack = flags.stack_for("conduit")
+                found = (stack.host_origin, stack.network)
+                self.assertEqual(
+                    found, (f"http://127.0.0.1:{port}", f"{project}_default")
+                )
+
+    def test_an_invalid_value_is_refused_without_quoting_it(self) -> None:
+        for variable, value in INVALID:
+            with self.subTest(variable=variable, value=value[:8]):
+                stack_environment(self, **{variable: value})
+                with self.assertRaises(flags.FlagError) as caught:
+                    flags.stack_for("conduit")
+                self.assertIn(variable, str(caught.exception))
+                self.assertNotIn(value, str(caught.exception))
 
 
 class ManifestBackedTest(unittest.TestCase):
@@ -168,6 +254,7 @@ class ManifestBackedTest(unittest.TestCase):
         self.addCleanup(self.ws.close)
         self.ws.write_manifest(valid_data())
         self.docker = FakeDocker()
+        stack_environment(self)
 
     def test_set_case_switches_to_its_flag(self) -> None:
         result = flags.set_case(self.ws.root, "conduit-benign-001", self.docker)
@@ -217,6 +304,7 @@ class CliTest(unittest.TestCase):
         self.addCleanup(self.ws.close)
         self.ws.write_manifest(valid_data())
         self.docker = FakeDocker()
+        stack_environment(self)
 
     def run_cli(self, *args: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
