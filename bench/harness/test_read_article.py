@@ -39,7 +39,7 @@ from pilot_inputs import PilotInput, load_pilots, validate_pilot
 from pilot_rebinding import apply_rebinding
 from pilot_replay import AttemptHealth, ObservedAttempt, replay_pilot
 from pilot_results import observe
-from test_flags import FakeDocker
+from test_flags import INVALID, OVERRIDE, FakeDocker, stack_environment
 from test_pilot_replay import CLIENTS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -493,6 +493,7 @@ class ProofTests(unittest.TestCase):
         shutil.copy(ROOT / "bench/manifest.v1.json", self.root / "bench")
         self.git("init", "-q")
         self.commit()
+        stack_environment(self)
 
     def git(self, *args: str) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -788,6 +789,22 @@ class ProofTests(unittest.TestCase):
         listed.write_text(json.dumps(manifest))
         self.commit()
         self.assertEqual(self.verdict(self.pilot())[:2], (1, ["contract"]))
+
+    def test_a_moved_stack_proves_as_the_default_does(self) -> None:
+        """The proof admits the fixture as the pilot command does: from the
+        stack's derived origin, with base_url the default origin."""
+        stack_environment(self, **OVERRIDE)
+        self.assertEqual(self.verdict(self.pilot()), (0, [], []))
+
+    def test_an_invalid_variable_writes_nothing(self) -> None:
+        report = self.pilot()
+        for variable, value in INVALID:
+            label = {"variable": variable, "value": value[:8]}
+            with self.subTest(**label), patch.dict(os.environ, {variable: value}):
+                code, receipt, stderr = self.prove(report)
+                self.assertEqual((code, receipt), (2, None))
+                self.assertRegex(stderr, f"^error: {variable} must be [^\n]+\n$")
+                self.assertNotIn(value, stderr)
 
     def test_proof_preserves_existing_output(self) -> None:
         report, taken = self.pilot(), self.base / "proof-taken.json"
