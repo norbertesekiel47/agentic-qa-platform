@@ -1,6 +1,26 @@
 # Waivers for the dependency audit (CONSTRAINTS.md, "Dependency audit"; ADR-0029).
-# None yet. A waiver is an [[IgnoredVulns]] entry with an id, a reason and an
+# A waiver is an [[IgnoredVulns]] entry with an id, a reason and an
 # ignoreUntil date, plus a row in CONSTRAINTS.md's Exceptions; a test holds this
 # file to that rule. The audit passes this file to osv-scanner with --config for
 # every lockfile it scans, so it is the only waiver file osv-scanner reads: one
 # beside a lockfile, such as bench/harness/osv-scanner.toml, does nothing.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+ignoreUntil = 2027-01-10
+reason = "No orjson release fixes it: OSV lists 3.13.0, the latest, as affected too. orjson 3.12.0 reaches us only transitively, through langgraph-sdk (under langgraph) and langsmith, and no file in this repository imports it."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+ignoreUntil = 2027-01-10
+reason = "No orjson release fixes it: OSV lists 3.13.0, the latest, as affected too. orjson 3.12.0 reaches us only transitively, through langgraph-sdk (under langgraph) and langsmith, and no file in this repository imports it."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+ignoreUntil = 2027-01-10
+reason = "No orjson release fixes it: OSV lists 3.13.0, the latest, as affected too. orjson 3.12.0 reaches us only transitively, through langgraph-sdk (under langgraph) and langsmith, and no file in this repository imports it."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+ignoreUntil = 2027-01-10
+reason = "No orjson release fixes it: OSV lists 3.13.0, the latest, as affected too. orjson 3.12.0 reaches us only transitively, through langgraph-sdk (under langgraph) and langsmith, and no file in this repository imports it."
