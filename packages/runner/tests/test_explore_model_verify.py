@@ -23,8 +23,8 @@ import typer.testing
 from aqa_cli.main import app as aqa
 from aqa_core.config import ProjectConfig
 from aqa_core.coverage_plan import CoveragePlan
-from aqa_core.project import load_compiled, load_spec
-from aqa_runner import explore
+from aqa_core.project import SpecError, load_compiled, load_spec
+from aqa_runner import admission, explore
 from aqa_runner.chat_client import Reply
 from aqa_runner.explore import Explored
 from aqa_runner.model_router import ModelRouter
@@ -300,6 +300,21 @@ def test_each_explore_time_request_is_the_verified_replays_request(
             "screenshot.png",
         )
     ]
+
+
+def test_strict_admission_refuses_the_published_script_and_verified_admits_it(
+    green: Exploring,
+) -> None:
+    # As `aqa heal apply` admits a repair's script, and replay's strict default.
+    spec = load_spec(green.root / "badge.spec.md", CONFIG)
+    script = load_compiled(green.published, CONFIG)
+
+    with pytest.raises(SpecError) as refused:
+        admission.admissible(script, spec, CONFIG)
+    steps, checks = admission.admissible(script, spec, CONFIG, mode="verified")
+
+    assert [p for p in refused.value.problems if p.startswith("expect[0]")]
+    assert (steps, checks) == ([], list(script.assertions))
 
 
 def test_a_red_badge_compiles_nothing(tmp_path: Path) -> None:
