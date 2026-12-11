@@ -94,7 +94,7 @@ This settles who assigns the new cases' splits, what the freeze covers, and how 
   - (i) split and family only, as this ADR's split freeze has it;
   - (ii) also a content hash over the test split's cases' rows, their spec files and their toggle checks, so any edit after the freeze shows up in the results file.
 - **The guard** (#366): the runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version. A rerun needs a stated reason, which the results file records.
-- **Leakage** (#366): the test split's rows and planted code are public in this repository. Tuning tickets are told not to read them, and the dev runner never switches a test-split flag.
+- **Leakage** (#366): the test split's rows and planted code are public in this repository. Tuning tickets are told not to read them, and the dev runner must never switch a test-split flag.
 - **Chosen: (b) + (ii) + the guard** (the maintainer, 2026-12-10, #366):
   - #378 commits the full roster before any planting, with each case's split from a seeded draw grouped by family and stratified by category. Each planting PR (#381–#388) must match the roster.
   - #389, the freeze, commits a content hash over the test split's cases' rows, spec files and toggle checks beside `bench/manifest.v1.split.sha256`.

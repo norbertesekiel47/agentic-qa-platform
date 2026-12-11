@@ -4,7 +4,7 @@
 - Date: 2026-12-10
 
 ## Context
-Release 0.1, after M3, promises the CLI on PyPI and the benchmark beside it (ROADMAP). #366 asks two questions about them, D7 and D8, and the maintainer answered both on 2026-12-10.
+Release 0.1, after M3, promised "CLI on PyPI, benchmark repo, run viewer, README with cited numbers" (ROADMAP, before this ADR). #366 asks two questions about the first two, D7 and D8, and the maintainer answered both on 2026-12-10.
 - **The distributions today.** The workspace's three distributions are `aqa-core`, `aqa-runner` and `aqa-cli` (`packages/*/pyproject.toml`), imported as `aqa_core`, `aqa_runner` and `aqa_cli` (AGENTS.md §3). Nothing publishes them: `.github/workflows/` holds `ci.yml` and `floor.yml` only.
 - **Credentials for CI.** ADR-0013 chose GitHub OIDC for the Action's uploads over long-lived keys that can leak, and cites PyPI's trusted publishing as the practice it mirrors. AGENTS.md rule 9 keeps secrets out of code, logs and command-line arguments.
 - **The benchmark today.** It lives in this repository's `bench/`, and its harness imports runner internals: `aqa_runner.executor`, `aqa_runner.evaluation`, `aqa_runner.invariants`, `aqa_runner.egress_proxy` and others (`bench/harness/*.py`).

@@ -2322,7 +2322,7 @@ The #327 amendment left compiling a planned `pixel_diff`, "with its tolerances a
   - Chosen: (a) (the maintainer, 2026-12-10, #366).
 - **The first baseline.**
   - Options (#366): (a) explore's confirmation replay captures it, masked and OCR-checked, and writes it beside the script, for the person to review in the PR diff; (b) a separate `aqa baseline <spec>` that a person runs, with the script unconfirmed until then, which is #324's "a person makes baselines".
-  - Chosen: (a) (the maintainer, 2026-12-10, #366). Each baseline records the OS and browser it was made on.
+  - Chosen: (a) (the maintainer, 2026-12-10, #366). Each baseline is to record the OS and browser it was made on.
 - **The looser reading of #324.** #366 flagged that (a) reads #324 loosely, since explore, not a person, writes the first baseline into the repository. The maintainer explicitly accepted this reading on 2026-12-10 (#366).
 - **Why** (#366): #366 recommends config defaults with baseline (a) and gives no further reason; under (b), a script stays unconfirmed until a person runs `aqa baseline`.
 - **Consequences:**
