@@ -22,7 +22,8 @@ each stop with its exit code (API.md §7):
    confirmed within the minutes budget: the reset hook, when the spec has
    one (14), then, in the record's `confirmation` part (15 when it can't be
    made), in a phase of its own, the path replayed with every locator in a
-   fresh browser and no model, the reset and the replay through
+   fresh browser and no model, a `model_verify` check confirmed by its
+   target's binding alone (`bound`, #370), the reset and the replay through
    `replays.replay_run` (#237), whose replay ends that phase when it
    returns; otherwise the phase ends once the browser has closed (10, 15,
    3, 14). Once it passed, its runs can raise a flag, and one
@@ -46,6 +47,7 @@ each stop with its exit code (API.md §7):
    opened."""
 
 from asyncio import get_running_loop, timeout_at
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -53,7 +55,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Final, Literal
 
-from aqa_core.compiled import CompiledScript
+from aqa_core.compiled import CompiledScript, ModelVerify
 from aqa_core.compiler import CompileError, contracts_by_meaning, unsupported_features
 from aqa_core.config import ProjectConfig
 from aqa_core.coverage_plan import CoveragePlan, plan_hash, planned_checks
@@ -125,6 +127,7 @@ from aqa_runner.run_record import (
     require_clean,
 )
 from aqa_runner.sandbox import SandboxUnavailableError
+from aqa_runner.verification import EXPLORE_SPENT, Verifier
 
 # How a run ends: as `explore_result.final_outcome` says once the egress
 # proxy opened, or a spec error before it (#53 P15c).
@@ -686,7 +689,9 @@ async def _confirming(
     interrupted: Callable[[], bool],
 ) -> Confirmation | None:
     """Within the minutes budget, replay `script` with every locator and no
-    model through `replays.replay_run`: the reset, when the spec has a hook,
+    model through `replays.replay_run`, each `model_verify` check confirmed by
+    its target's binding alone, never a pass (`Replaying.binding_only`, #370):
+    the reset, when the spec has a hook,
     then what `_Opening` opens. The confirmation's phase, None when it never
     began. The browser closes after the budget's span has ended, as the
     attempt's does. Replay ends the phase when it returns; otherwise this
@@ -695,7 +700,7 @@ async def _confirming(
     result: executor.RunResult | None = None
     limit = timeout_at(run.deadline)
     opening = _Opening(run, proxy, AsyncExitStack(), interrupted)
-    replaying = Replaying(run.spec, run.config, run.start, run.gate)
+    replaying = Replaying(run.spec, run.config, run.start, run.gate, binding_only=True)
     try:
         async with opening.browser, limit:
             result = await replay_run(script, replaying, opening, every_locator=True)
@@ -890,7 +895,8 @@ def _attempt(
     offered: navigator.Offered,
 ) -> Attempt:
     """The attempt the navigator acts through, interrupted as `interrupted`
-    says. The project's `resolve_seconds` bound its looks and the session's
+    says, its `model_verify` checks going to its verifier (`_verifier`). The
+    project's `resolve_seconds` bound its looks and the session's
     actions, and navigation keeps the executor's bound, as replay's does."""
     seconds = run.config.budgets.resolve_seconds
     session.limit_waits(
@@ -910,6 +916,35 @@ def _attempt(
         interrupted=interrupted,
         offered=offered,
         pinned=run.attempts.pinned,
+        verify=_verifier(run, interrupted).verify,
+    )
+
+
+def _verifier(run: Run, interrupted: Callable[[], bool]) -> Verifier:
+    """The verifier each evaluation of a bound `model_verify` check in the
+    attempt now under way goes to (ADR-0024's #370 amendment), as the
+    verified replay's does: on the run's router, its calls priced as
+    explore's out of the run's spend (`model_usd`), each look at a check
+    saved in the attempt's part as `verified/<check id>-<k>/`, its k-th look
+    there, and each stop its calls hit the run's."""
+    part = run.attempt
+    looks: Counter[str] = Counter()
+
+    def place(check: ModelVerify) -> tuple[RunRecord, str]:
+        # A planned check's id is `a<n>`, so it holds no `/`.
+        looks[check.id] += 1
+        return part, f"verified/{check.id}-{looks[check.id]}"
+
+    return Verifier(
+        run.router,
+        run.spending,
+        run.spec,
+        interrupted,
+        run.config.budgets.resolve_seconds,
+        "explore",
+        EXPLORE_SPENT,
+        place,
+        run.stopped,
     )
 
 
