@@ -17,7 +17,7 @@ from pathlib import Path
 
 import manifest
 import toggle
-from test_flags import FakeDocker
+from test_flags import PINNED, FakeDocker, stack_environment
 from test_manifest import Workspace, valid_data
 
 
@@ -64,6 +64,7 @@ class ToggleTestCase(unittest.TestCase):
         self.ws.write_manifest(valid_data())
         self.docker = FakeDocker()
         self.checks = FakeChecks(self.ws.root, self.docker)
+        stack_environment(self)
 
     def run_toggle(self, cycles: int = 1, only: Sequence[str] = ()) -> list[toggle.Row]:
         return toggle.toggle(
@@ -95,23 +96,25 @@ class ToggleRunTest(ToggleTestCase):
         self.assertEqual(
             [env for _, env in self.docker.up_calls()],
             [
-                {"BENCH_FLAGS": ""},
-                {"BENCH_FLAGS": "h3k8"},
-                {"BENCH_FLAGS": "k3q9"},
-                {"BENCH_FLAGS": ""},
+                {**PINNED, "BENCH_FLAGS": ""},
+                {**PINNED, "BENCH_FLAGS": "h3k8"},
+                {**PINNED, "BENCH_FLAGS": "k3q9"},
+                {**PINNED, "BENCH_FLAGS": ""},
             ],
         )
 
     def test_builds_the_app_images_before_switching(self) -> None:
         self.run_toggle(cycles=1)
-        self.assertEqual(self.docker.calls[0], ("conduit", ("build", "--quiet"), {}))
+        self.assertEqual(
+            self.docker.calls[0], ("conduit", ("build", "--quiet"), PINNED)
+        )
         builds = [args for _, args, _ in self.docker.calls if args[0] == "build"]
         self.assertEqual(len(builds), 1)
 
     def test_ends_on_the_clean_app(self) -> None:
         self.run_toggle(cycles=1)
         self.assertEqual(self.docker.bench_flags, "")
-        self.assertEqual(self.docker.up_calls()[-1][1], {"BENCH_FLAGS": ""})
+        self.assertEqual(self.docker.up_calls()[-1][1], {**PINNED, "BENCH_FLAGS": ""})
 
     def test_change_present_on_the_clean_app_fails(self) -> None:
         self.checks.always_planted.add("conduit-bug-001")
@@ -187,6 +190,9 @@ class ParseResultsTest(unittest.TestCase):
 
 
 class FixturePasswordTest(unittest.TestCase):
+    def setUp(self) -> None:
+        stack_environment(self)
+
     def test_reads_the_seed_build_argument(self) -> None:
         ws = Workspace()
         self.addCleanup(ws.close)
@@ -230,6 +236,7 @@ class DockerChecksTest(unittest.TestCase):
         self.addCleanup(self.ws.close)
         compose = self.ws.root / "bench" / "apps" / "conduit" / "compose.yaml"
         compose.write_text("args:\n  CONDUIT_SEED_PASSWORD: fake-fixture-pw\n")
+        stack_environment(self)
         self.checks = RecordingDockerChecks(self.ws.root, "conduit")
 
     def networks(self) -> list[str]:
