@@ -336,7 +336,9 @@ def _reasons(end: ExploreEnd) -> Iterator[Redacted]:
     """Why the run ended as it did, in the executor's outcome words:
     each stop's reason, scanned again; each planned check that never passed
     in the last attempt; and each step, assertion and invariant of each
-    confirmation that didn't, under its part. Each assembly is scanned
+    confirmation that didn't, under its part, but for a `model_verify` check
+    the confirmation confirmed by its binding, `bound` (#370), which is no
+    pass and no failure either. Each assembly is scanned
     whole, so a value spanning a join is found, as `redaction.error_text`
     scans its own. `REPEATED` follows the stops when it holds."""
     scan = end.record.redactor.redact
@@ -357,7 +359,7 @@ def _confirmation_words(replayed: RunResult, part: str) -> Iterator[str]:
         if step.outcome != "completed":
             yield f"{part} step {step.seq}: {_step_words(step)}"
     for assertion in replayed.assertions:
-        if assertion.outcome != "pass":
+        if assertion.outcome not in ("pass", "bound"):
             yield f"{part} {assertion.id}: {assertion_words(assertion)}"
     for invariant in replayed.invariants:
         if invariant.outcome == "violated":
@@ -365,10 +367,16 @@ def _confirmation_words(replayed: RunResult, part: str) -> Iterator[str]:
 
 
 def assertion_words(result: AssertionResult) -> str:
+    """`result` in outcome words, as the navigator and the run's reasons read
+    it: a `model_verify` check the verifier decided nothing of gives only its
+    fixed reason, never what the verifier said (ADR-0024's #370
+    amendment)."""
     if result.outcome == "binding_unresolved":
         return f"binding_unresolved ({', '.join(result.misses)})"
     if result.outcome == "not_evaluated" and result.error is not None:
         return f"not_evaluated: {result.error}"
+    if result.outcome == "not_evaluated" and result.verified is not None:
+        return f"not_evaluated: {result.verified.reason}"
     if result.outcome == "not_evaluated":
         return f"not_evaluated: step {result.stopped_at} stopped the run"
     return result.outcome
@@ -387,8 +395,9 @@ def feedback(
 ) -> Redacted:
     """What the attempts after a failed confirmation read of it, as their
     `<confirmation>` block (#56): each step replayed, by its number, with
-    what it did and how it ended, then each assertion that didn't pass and
-    each invariant violated, in the executor's outcome words; then the page
+    what it did and how it ended, then each assertion that didn't pass, but
+    for a `bound` one (#370), and each invariant violated, in the executor's
+    outcome words; then the page
     its evidence names (`RunResult.evidence`), its snapshot without its
     refs, scanned, then cut to `_EVIDENCE` characters, so no cut leaves part
     of a value. All of it is scanned again here, and the block's own scan,
@@ -401,7 +410,7 @@ def feedback(
     lines.extend(
         f"{assertion.id}: {assertion_words(assertion)}"
         for assertion in replayed.assertions
-        if assertion.outcome != "pass"
+        if assertion.outcome not in ("pass", "bound")
     )
     lines.extend(
         f"invariant {invariant.name}: violated"

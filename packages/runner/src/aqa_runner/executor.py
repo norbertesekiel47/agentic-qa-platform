@@ -4,7 +4,11 @@ recorded settings, each step's intent on disk before its action and its
 completion after (ARCHITECTURE §3.3). No model is involved: nothing here
 imports or builds a model client. In a verified replay, each `model_verify`
 check goes to the verifier the caller gives (`RunSetup.verify`, ADR-0024's
-#256 amendment), and the script is admitted as verified replay admits it.
+#256 amendment), and the script is admitted as verified replay admits it. In
+explore's confirmation, each is confirmed by its target's binding alone,
+`bound`, with no verifier and no screenshot, and the script is admitted as
+verified replay admits it too (`RunSetup.binding_only`, ADR-0024's #370
+amendment).
 
 Browser observations use the session methods, which check every document
 they touch (ADR-0026). Probe reads use the same egress gate as the browser."""
@@ -118,9 +122,11 @@ class RunSetup:
     (#251), whether each compiled step's page is captured before it runs
     and saved as the "before" of a step that fails, which only
     `strict_replay` asks for, when `--before-screenshots` does (#314), the
-    verifier of a verified replay, if this is one (#256), and the spec root
+    verifier of a verified replay, if this is one (#256), the spec root
     whose `.compiled/baselines/` holds each `pixel_diff` check's baseline,
-    which only `strict_replay` gives (#324). With `screenshots`, a
+    which only `strict_replay` gives (#324), and whether each `model_verify`
+    check is confirmed by its target's binding alone, which only explore's
+    confirmation asks for (#370). With `screenshots`, a
     `pixel_diff` check that fails or whose baseline is refused saves its
     crop too."""
 
@@ -133,6 +139,7 @@ class RunSetup:
     before_screenshots: bool = False
     verify: Verify | None = None
     spec_root: Path | None = None
+    binding_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -358,7 +365,9 @@ async def _replayed(
         setup.spec,
         setup.config,
         setup.start,
-        mode="strict" if setup.verify is None else "verified",
+        mode="strict"
+        if setup.verify is None and not setup.binding_only
+        else "verified",
     )
     if all(map(setup.record.redactor.covers, bound.values())):
         redactor = setup.record.redactor
@@ -381,6 +390,7 @@ async def _replayed(
             script.probe_baselines,
             every_locator=every_locator,
             verify=setup.verify,
+            binding_only=setup.binding_only,
             spec_root=setup.spec_root,
             keep_crop=_crops(setup, script),
         ),
@@ -636,9 +646,13 @@ def _run_result(replayed: _Replayed, proxy: EgressProxy, gate: EgressGate) -> Ru
         or any(step.outcome == "failed" for step in replayed.steps)
         or any(assertion.error is not None for assertion in replayed.assertions)
     )
+    # A `bound` check, which only explore's confirmation gives, confirmed its
+    # binding: the run can pass, and the check is still no pass (#370).
     passed = (
         all(step.outcome == "completed" for step in replayed.steps)
-        and all(assertion.outcome == "pass" for assertion in replayed.assertions)
+        and all(
+            assertion.outcome in ("pass", "bound") for assertion in replayed.assertions
+        )
         and all(invariant.outcome != "violated" for invariant in replayed.invariants)
     )
     # A saved file, so its own predicate: whatever a caller may one day let

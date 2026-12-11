@@ -9,7 +9,9 @@ first tool call. Each priced response is on disk in `costs.jsonl` before
 the next call, and each request sent leaves `turns/<n>.json`, whatever came
 back, unless its cost line isn't on disk or the call is cancelled. The
 turns stop, as when they are all taken, once the navigator makes the same
-refused call `REPEATS` times in a row (ADR-0024's #232 amendment)."""
+refused call `REPEATS` times in a row (ADR-0024's #232 amendment), and once
+a tool call made a stop of the run, as a verifier's call that got no
+response, or whose cost line isn't on disk, does (#370)."""
 
 import hashlib
 import json
@@ -222,7 +224,8 @@ async def _taken(context: Turning, state: Turns) -> Turns | Stop | None:
         done=context.script is not None
         or context.attempts.restarted
         or attempt.ended
-        or attempt.interrupted(),
+        or attempt.interrupted()
+        or bool(context.stops),
     )
 
 

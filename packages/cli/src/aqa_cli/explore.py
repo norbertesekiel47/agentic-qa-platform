@@ -5,15 +5,15 @@ browser.
 
 Everything the command line names is resolved first: the spec root, the
 spec and the project config, the start origin and each budget `--budget`
-lays over the config's. A problem with any of them is a spec error (exit 5),
-and so, unless `--plan-only`, is an expectation marked `visual: model`, which
-explore can plan but can't explore or confirm yet (`admission.explorable`).
+lays over the config's. A problem with any of them is a spec error (exit 5).
+An expectation marked `visual: model` is explored too, its `model_verify`
+check judged by the verifier in the attempt (ADR-0024's #370 amendment).
 Then, unless `--force`, a compiled script that is up to date is kept, with
 no model call and no browser: it loads, was compiled from the spec and the
 subject contracts as they are, agrees with them, as replay's contract check
-requires, and is one replay admits. Only a run that will call a model needs
-the provider's key. With `--plan-only`, one call on the navigator role writes
-the plan into the run record, with every response's cost record.
+requires, and is one verified admission admits. Only a run that will call a
+model needs the provider's key. With `--plan-only`, one call on the navigator
+role writes the plan into the run record, with every response's cost record.
 
 Everything this module prints goes through `aqa_cli.common.rendered`, which
 scans the whole text with the run's test secrets once they are bound; a text
@@ -44,7 +44,7 @@ from aqa_core.project import (
     with_budgets,
 )
 from aqa_core.spec import Spec
-from aqa_runner.admission import accepted, explorable
+from aqa_runner.admission import accepted
 from aqa_runner.anthropic_client import (
     KEY_VARIABLE,
     AnthropicClient,
@@ -355,7 +355,6 @@ def _explore(
     began = time.monotonic()
     try:
         root, spec, config, start = resolve(spec_path, url)
-        explorable(spec)
         config = with_budgets(config, budgets)
         kept = None if force else _kept(root, spec, config)
     except SpecError as error:
@@ -395,11 +394,12 @@ def _explore(
 def _kept(root: Path, spec: Spec, config: ProjectConfig) -> CompiledScript | None:
     """The spec's compiled script when it is up to date (D21): it loads, and
     was compiled from the spec and the subject contracts as they are, with
-    every target agreeing with them and every step and check one replay
-    admits (`accepted`), as replay requires. None when there is none, or it
-    is stale. Publication compares again under the spec's lock. A link on
-    its way is a spec error, as for exploring; one that can't be read stops
-    the run (15); one that loads but disagrees, or that replay refuses, is a
+    every target agreeing with them and every step and check one verified
+    replay admits (`accepted`), as explore's confirmation admits it
+    (ADR-0024's #370 amendment). None when there is none, or it is stale.
+    Publication compares again under the spec's lock. A link on its way is a
+    spec error, as for exploring; one that can't be read stops the run (15);
+    one that loads but disagrees, or that verified admission refuses, is a
     spec error."""
     try:
         at = publication(root, spec)
@@ -421,7 +421,7 @@ def _kept(root: Path, spec: Spec, config: ProjectConfig) -> CompiledScript | Non
     if problems := contract_problems(script, config):
         stop("spec_error", str(spec.path), _DISAGREES, problems)
     try:
-        accepted(script, spec)
+        accepted(script, spec, mode="verified")
     except SpecError as error:
         stop("spec_error", str(spec.path), _REFUSED, error.problems)
     return script
