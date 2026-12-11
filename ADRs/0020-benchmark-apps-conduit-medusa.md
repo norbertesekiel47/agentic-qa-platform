@@ -59,3 +59,81 @@ All three runtime dependencies are localized:
 The upstream backend's hard-coded development `JWT_SECRET` was also replaced with a fixture reference. Details and the Chromium evidence (every request to the app's own origin) are in `bench/apps/conduit/README.md`.
 
 Lesson for the Medusa spike at M3: check for external hosts in a real browser, not with a grep.
+
+## Amendment (2026-12-11): the M3 spike confirms Medusa (#367)
+
+The decision above made Medusa app 2 subject to a spike at the start of M3. The spike ran `medusajs/dtc-starter` @ `91f831e` (2026-12-10) under Docker Compose against this ADR's criteria and #367's acceptance. That is Medusa 2.23.2 on Node 22.24 and Postgres 17.12, with its Next.js 16.3.8 storefront, which lives in the same repository (`apps/storefront`), so one commit pins both. It ran in a gitignored scratch directory with this repository at `0e61a9b7` (the Chromium of its `.venv`'s Playwright 1.63), on an Apple M4 Pro with Docker Desktop 29.8.2 (6 CPUs, 5.8 GiB). No app code entered the repository. The spike's Dockerfiles, Compose files, scripts, dumps, browser logs and screenshots stay in the maintainer's `.scratch/medusa-spike/`, with an `EVIDENCE.md`.
+
+### Two configurations
+
+- **Upstream as shipped:** the backend on `127.0.0.1:9000` and the storefront on `127.0.0.1:9001`, seeded by the starter's own migration script.
+- **Localized:** one origin, `127.0.0.1:9000`. An nginx gateway routes `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to Medusa and everything else to Next.js. Postgres, the backend and the storefront sit on a Compose network with `internal: true`; only the gateway also joins a normal network, to publish its port. The changes to upstream files are the localizations below.
+
+### The criteria
+
+1. **Compose build on arm64: met.** Cold builds with `docker buildx build --platform linux/arm64` took 154 s for the backend (`pnpm install --frozen-lockfile` 12 s, `medusa build` 23 s) and 202 s for the storefront (`next build` 26 s); the rest is copying and exporting layers. The storefront's build needs no running backend, since no route has `generateStaticParams`. From built images, the four services are healthy in 11.1 s.
+2. **amd64: met.** Docker Desktop emulates amd64 here through Rosetta (`/proc/cpuinfo` reads `VirtualApple`). `--platform linux/amd64` builds took 120 s for the backend and 305 s for the storefront. In those images `node -p process.arch` prints `x64`, and they completed a full browser checkout. CI's x64 runners build natively.
+3. **External hosts, from a real browser: met, with a localization for each.** Playwright's Chromium ran a full guest checkout: home, the side menu's country selector, the store listing, the search drawer, a product page, add to cart, the cart, checkout (address, Standard Shipping, Manual Payment, review), place order and the confirmation page. It logged every request's origin.
+   - **Upstream as shipped: 237 requests to 7 origins.** Besides its own two, it reached five external hosts:
+     - `medusa-public-images.s3.eu-west-1.amazonaws.com`, 12 requests: the seed's product image URLs.
+     - `cdn.jsdelivr.net`, 7 requests: `react-country-flag`'s default CDN for its SVG flags, in the country selector.
+     - `js.stripe.com`, `m.stripe.network` and `m.stripe.com`, 8 requests: Stripe.js, its fraud-signals frame and its beacons. They load on the checkout page although no Stripe key is configured, because `payment-wrapper/index.tsx` imports `loadStripe` from `@stripe/stripe-js`, whose import loads Stripe.js as a side effect.
+     - A grep of the storefront's `src/` finds neither the CDN nor Stripe: both come from `node_modules`, which is this ADR's lesson again.
+   - **The localizations:**
+     - The product images are served from `/bench-media/`, and the fixture's `image.url` and `product.thumbnail` are rewritten before its first boot.
+     - `flag-icons` 7.8.0 from npm (MIT) is self-hosted, with `cdnUrl` set on the four `ReactCountryFlag` uses.
+     - The import comes from `@stripe/stripe-js/pure`, which loads Stripe.js only when `loadStripe()` runs: for a Stripe payment session, which the benchmark never creates.
+   - **Localized: 221 requests, every one to `http://127.0.0.1:9000`.** Six further checkouts in this configuration made 229 to 231 requests each, all to the same origin.
+   - **No egress either.** Inside the backend and storefront containers, `fetch('https://registry.npmjs.org/')` fails with `EAI_AGAIN`, so the stack runs a checkout with no egress at all. Telemetry is off (`MEDUSA_DISABLE_TELEMETRY`, `NEXT_TELEMETRY_DISABLED`).
+4. **Seed determinism: not met as shipped; met by a committed fixture.** The test was two fresh seeds, each `medusa db:migrate` (which runs the starter's `initial-data-seed` script; 14 to 17 s), dumped with `pg_dump`.
+   - **The differences:** 56 of 152 tables differ, in 90 ULID id columns and 106 timestamp columns. Three single values differ too: the publishable key's random token, which the storefront inlines at build time; one value that holds the region's id; and a ULID that a migration bakes into `workflow_execution.run_id`'s default. Row counts and row order agree.
+   - **The fixture:** the seed runs once. Then the publishable key gets a fixed public value, the image URLs are rewritten, the backend boots once (its first start fills the Postgres search index from 0 rows to 4), and the database is dumped and committed. Every image build restores the same bytes. Specs address products by handle, never by id.
+5. **Two resets in a row: met.** Each reset came after a full browser checkout, which writes a cart, a guest customer, an order and a payment.
+   - **Byte-equal:** by either method below, the dumps after two resets in a row are byte-equal. A dump taken at the stack's first start equals the dumps after each method, so a boot writes nothing. The order number shown starts again at 1.
+   - **The one named difference:** pg_dump prints the predicate of one partial index (`IDX_workflow_execution_updated_at_retention_time`) differently after a restore, so the committed dump and a dump of the restored database differ in that line. The index and all the data are the same.
+6. **Reset time and method: met.** Two methods:
+   - **Recreate:** `docker compose up -d --force-recreate --wait`. Postgres copies a pristine data directory, baked into its image, into a tmpfs, and the backend and storefront restart with empty in-memory state and Next.js caches. It took 10.40 and 11.01 s after a checkout.
+   - **In place:** `DROP DATABASE medusa WITH (FORCE)`, then `CREATE DATABASE medusa TEMPLATE medusa_pristine`, with every container running. It took 0.288 and 0.259 s. The backend's pool reconnected at once (the next store calls answered 200) and the next checkout passed. It doesn't touch Medusa's in-memory event bus, workflow engine and locks, or Next.js's caches, so it suits a spec's `reset` hook, and the recreate is the reset between cases.
+7. **Switch time: met.** Ten switches alternated three flags on and the clean app, each `BENCH_FLAGS=<ids> docker compose up -d --force-recreate --wait`, and every container ID changed each time. Median 5.83 s, range 5.41 to 8.90 s. Conduit's is 2.67 s (ADR-0022).
+8. **Flag delivery, leaking no more than Conduit: met.** ADR-0022's contract carries over:
+   - The backend reads `BENCH_FLAGS` once at start, and the storefront's server code reads it at render time.
+   - For client code, the storefront's root layout renders the list into an inline, non-executed `<script id="app-flags" type="application/json">`.
+   - One flag helper serves both sides, so a client component's server render and its hydration agree.
+   - **The checks:** there was one spike-only plant per tier: a backend route's status, a server component's text and a client component's button label. Each switched correctly in all ten switches, with no console message or page error.
+   - **The leak, checked in the browser:**
+     - The served HTML lists every active flag ID, as Conduit's `index.html` does, and so do the RSC payloads of client-side navigations.
+     - The client plant's flag ID sits in one script chunk next to its change, as in Conduit's bundle (ADR-0022's 2026-09-29 amendment).
+     - The backend's and the server component's flag IDs appear in no script the page loaded. A plant in server-side code therefore reveals less than Conduit's frontend plants do.
+     - No flag ID appears in a URL, a cookie or the console.
+   - **Limits:**
+     - The pages Next.js prerenders at build time (`/_not-found`, `/_global-error`) carry the build's empty list, so no plant can target them.
+     - A `force-static` page stays cached for 60 s once rendered, but a switch recreates the storefront, which empties its cache.
+9. **Offline fake card path: met (feasible).**
+   - **The provider:** a spike provider of about 70 lines (an `AbstractPaymentProvider`, with no network and no key). It was registered in `medusa-config.ts` beside the default manual provider, linked to the region, and driven through the Store API the storefront calls, on the stack with no egress.
+   - **The result:** a card ending in `4242` placed an order. One ending in `0002` was declined at authorization: the call returned 400 with "…was not authorized with the provider", and no order was made.
+   - **What the spike didn't build:** the storefront needs a card field and a payment button branch for the provider, in `lib/constants.tsx`, `payment-button/index.tsx` and `payment/index.tsx`. Today it disables the button for a provider it doesn't know.
+10. **License: met, with a localization.**
+    - **The starter** is MIT, and none of its 325 files is an Enterprise Edition path.
+    - **Its dependencies:** `@medusajs/medusa` 2.23.2 has hard dependencies on `@medusajs/audit`, `@medusajs/rbac` and `@medusajs/auth-oidc`, each under the proprietary "Medusa Enterprise Edition License". A plain install puts them in `node_modules`.
+    - **None of them is loaded by this starter.** `defineConfig` adds RBAC and audit only on Medusa Cloud, under a license that grants them, and never adds auth-oidc. The seeded database has no table of theirs. Its two link tables to RBAC roles (`user_rbac_role`, `invite_rbac_role`) are created with the three packages removed too, so they come from the MIT core.
+    - **The localization:** root `pnpm.overrides` set each of the three to `"-"`, which removes them. That install (`pnpm install --no-frozen-lockfile`, with a check that fails the build if any of the three packages, or their license text, remains) built on arm64 and amd64 and ran every localized check. Vendoring commits the regenerated lockfile.
+    - **The product images** on S3 carry no stated license: vendoring needs Medusa's confirmation, or images of our own.
+
+The rest of this ADR's criteria hold as the decision assumed: the starter is established and externally authored, its code is TypeScript in both tiers, and it has guest checkout, customer accounts and a seedable store.
+
+### Decision
+
+**Medusa is confirmed as app 2.** Every criterion is met. Three are missed as shipped: external hosts, seed determinism and the Enterprise Edition packages. Each of those has a stated localization that the spike applied and verified, which is the bar #367 set. Spree stays the unused fallback. The maintainer delegated the choice to the factory orchestrator on 2026-12-11; the orchestrator recorded it from this evidence.
+
+### Consequences for vendoring
+
+- **The localizations above become changes to upstream files,** listed in the app's README as Conduit's are:
+  - the gateway;
+  - the server-side backend URL: `src/lib/config.ts` and `src/middleware.ts` read `MEDUSA_INTERNAL_BACKEND_URL` and, when it is unset, behave as upstream does;
+  - the self-hosted images and flags, and the Stripe import;
+  - the pnpm overrides;
+  - the committed fixture dump, with its fixed publishable key. The key is a public value, since the browser sends it on every store call.
+- **Clean-app console errors.** All eight checkouts of the spike logged the same six `Failed to load resource: 404` messages. They come from Next.js 16's per-segment prefetches (`Next-Router-Segment-Prefetch`) of the product route, which is `force-static` without `generateStaticParams`. The `console_errors` invariant would count them on the clean app. Vendoring removes them, and shows a clean checkout with no console errors, before any case is written.
+- **Waiting for network idle.** In seven of the eight checkouts, a product page reached Playwright's `networkidle` only after 22 to 25 s. The cause is a segment prefetch whose stream the client holds open; curl completes the same request in 8 ms. The runner must not wait for network idle on this app.
+- **`DATABASE_URL` needs `?sslmode=disable`** on the Compose network (LAB_NOTES, 2026-12-11).
+- **Values fixed at build time.** Next.js inlines the `NEXT_PUBLIC_*` values, the browser's backend URL and the publishable key, at build time. So both are fixed per image, like the fixture they match.
