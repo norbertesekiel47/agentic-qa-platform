@@ -112,8 +112,11 @@ def _current(
     """The fixture as the pilot command admits it, with its plan checked, every
     other QA spec ID, the report's input hashes and the current Conduit dev cases."""
     qa = root / manifest.APPS / "conduit" / "qa"
-    origin = flags.stack_for("conduit").host_origin
-    (pilot,) = load_pilots(qa, root / FIXTURES, (SPEC,), origin=origin)
+    stack = flags.stack_for("conduit")
+    origin, base_origin = stack.host_origin, stack.default_origin
+    (pilot,) = load_pilots(
+        qa, root / FIXTURES, (SPEC,), origin=origin, base_origin=base_origin
+    )
     plan = CoveragePlan.model_validate_json(
         (root / FIXTURES / f"{SPEC}.plan.json").read_bytes()
     )
@@ -241,6 +244,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         receipt = prove_read_article(args.source, root=args.root)
+    except flags.StackVariableError as error:  # names the variable, never its value
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     except (*FAILURES, subprocess.SubprocessError):
         print(
             "error: the report or the fixture's inputs can't be read", file=sys.stderr

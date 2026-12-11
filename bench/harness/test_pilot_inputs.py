@@ -19,6 +19,8 @@ from pilot_inputs import PilotInput, load_pilots, validate_pilot
 from pilot_rebinding import apply_rebinding
 
 ORIGIN, FOREIGN = "http://127.0.0.1:4100", "http://127.0.0.1:4101"
+# A stack moved by CONDUIT_BENCH_PORT (flags.stack_for).
+MOVED = "http://127.0.0.1:4110"
 MISMATCH = "base_url is not the stack's origin"
 EXTRA = "declares an origin beyond the stack's"
 CONFIG = '{"base_url":"http://127.0.0.1:4100","secrets":{"TEST_PASSWORD":{"origins":["start"],"field":"password"}}}'
@@ -470,6 +472,50 @@ class PilotInputTests(unittest.TestCase):
                 self.refuses(self.load, EXTRA)
                 self.refuses(self.memory, EXTRA)
 
+    def test_a_moved_stack_starts_there_from_the_default_base_url(self) -> None:
+        """The run starts at `origin` and may reach it alone, while base_url
+        must be `base_origin` (ADR-0023's 2026-12-11 amendment)."""
+
+        def load() -> tuple[PilotInput, ...]:
+            moved = partial(load_pilots, origin=MOVED, base_origin=ORIGIN)
+            return moved(self.qa, self.compiled, ())
+
+        def memory() -> PilotInput:
+            project = load_project(self.qa)
+            text = self.source.read_text()
+            script = parse_compiled(text, project.config, source=self.source)
+            admit = partial(validate_pilot, origin=MOVED, base_origin=ORIGIN)
+            spec = project.specs["pilot"]
+            return admit(spec, project.config, script, source=self.source)
+
+        # A secret bound to the moved origin binds only for a run that starts there.
+        self.spec["preconditions"]["account"] = ACCOUNT
+        self.config["secrets"]["TEST_PASSWORD"]["origins"] = [MOVED]
+        self.save()
+        with patch.dict(os.environ, SECRET):
+            self.assertEqual((load()[0].start, memory().start), (MOVED, MOVED))
+            others = ("http://localhost:4100", "https://127.0.0.1:4100")
+            for base_url in (MOVED, FOREIGN, *others):
+                with self.subTest(base_url=base_url):
+                    self.config["base_url"] = base_url
+                    self.save()
+                    self.refuses(load, MISMATCH)
+                    self.refuses(memory, MISMATCH)
+        extra: dict[str, Callable[[], object]] = {
+            "allowed": lambda: self.spec.update(allowed_origins=[MOVED]),
+            "private": lambda: self.config.update(egress={"private_origins": [MOVED]}),
+            "subresource": lambda: self.config.update(
+                egress={"subresource_hosts": ["127.0.0.1"]}
+            ),
+        }
+        for name, change in extra.items():
+            with self.subTest(name):
+                self.config, self.spec = json.loads(CONFIG), json.loads(SPEC)
+                change()
+                self.save()
+                self.refuses(load, EXTRA)
+                self.refuses(memory, EXTRA)
+
     def test_subresource_hosts_do_not_widen_pilot_admission(self) -> None:
         declarations = (
             ["fake-cdn.test"],
@@ -550,8 +596,8 @@ class PilotInputTests(unittest.TestCase):
             tuple(inspect.signature(seam).parameters)
             for seam in (load_pilots, validate_pilot)
         ]
-        loads = ("qa_root", "compiled_dir", "selected_ids", "origin")
-        validates = ("spec", "config", "script", "source", "origin")
+        loads = ("qa_root", "compiled_dir", "selected_ids", "origin", "base_origin")
+        validates = ("spec", "config", "script", "source", "origin", "base_origin")
         self.assertEqual(parameters[0], loads)
         self.assertEqual(parameters[1], validates)
         self.source.write_text('{"fake-sensitive-sentinel": "fake-password-value"}')

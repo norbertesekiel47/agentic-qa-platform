@@ -32,14 +32,20 @@ class PilotInput:
 
 
 def load_pilots(
-    qa_root: Path, compiled_dir: Path, selected_ids: Sequence[str], *, origin: str
+    qa_root: Path,
+    compiled_dir: Path,
+    selected_ids: Sequence[str],
+    *,
+    origin: str,
+    base_origin: str | None = None,
 ) -> tuple[PilotInput, ...]:
     """Every selected pilot, or every pilot by ID when none is selected, each
     from `<compiled_dir>/<id>.json` and admitted to run on `origin` alone
-    (`validate_pilot`). Unless all are admitted, raises ValueError naming
-    `qa_root` or the script's path and a fixed category, never the problem's
-    text; an unusable test secret only once no selected input has another
-    problem, so the exit code doesn't depend on their order."""
+    from a base_url that is `base_origin` (`validate_pilot`). Unless all are
+    admitted, raises ValueError naming `qa_root` or the script's path and a
+    fixed category, never the problem's text; an unusable test secret only
+    once no selected input has another problem, so the exit code doesn't
+    depend on their order."""
     project = _quietly(partial(load_project, qa_root), OSError, SpecError)
     if project is None:
         raise ValueError(f"{qa_root}: invalid pilot input")
@@ -60,7 +66,9 @@ def load_pilots(
         )
         if script is None:
             raise ValueError(f"{source}: invalid compiled input")
-        admit = partial(validate_pilot, source=source, origin=origin)
+        admit = partial(
+            validate_pilot, source=source, origin=origin, base_origin=base_origin
+        )
         try:
             pilots.append(admit(project.specs[spec_id], project.config, script))
         except UnusableSecretError as error:
@@ -77,6 +85,7 @@ def validate_pilot(
     *,
     source: Path,
     origin: str,
+    base_origin: str | None = None,
 ) -> PilotInput:
     """`script`, already read strictly, admitted for `spec`: covering each of
     its expectations, reset by a valid hook when a step has side effects, and
@@ -84,16 +93,17 @@ def validate_pilot(
     from the spec as it is now, agreeing with the project's subject
     contracts, runnable by the executor, spelling no bound value where the
     run would use it, and with every test secret the spec references bound
-    for this run; values are read to check, never kept. The run may reach
-    `origin`, the app's stack, alone: base_url must be that origin, compared
-    as origins, and neither the spec nor the config may add another.
+    for this run; values are read to check, never kept. The run starts at
+    `origin`, the app's stack, and may reach it alone: base_url must be
+    `base_origin`, by default `origin`, compared as origins, and neither the
+    spec nor the config may add another.
     Otherwise raises ValueError naming `source` and a fixed category,
     checking the test secrets last (UnusableSecretError, the environment's)."""
-    prepared = _quietly(partial(_prepare, spec, config, script), SpecError)
+    prepared = _quietly(partial(_prepare, spec, config, script, origin), SpecError)
     if prepared is None or not _covered(spec, script):
         raise ValueError(f"{source}: invalid pilot input")
-    start, usable = prepared
-    if start != parse_origin(origin):
+    base, start, usable = prepared
+    if base != parse_origin(origin if base_origin is None else base_origin):
         raise ValueError(f"{source}: base_url is not the stack's origin")
     if (
         spec.frontmatter.allowed_origins
@@ -117,12 +127,13 @@ def _quietly[T](read: Callable[[], T], *errors: type[Exception]) -> T | None:
 
 
 def _prepare(
-    spec: Spec, config: ProjectConfig, script: CompiledScript
-) -> tuple[str, bool]:
-    """The run's start origin, and whether each test secret the spec
-    references binds for it once replay admits `script` (`_secrets_bind`)."""
-    start = start_origin(None, config)
-    return start, _secrets_bind(spec, config, script, start)
+    spec: Spec, config: ProjectConfig, script: CompiledScript, origin: str
+) -> tuple[str, str, bool]:
+    """The project's base_url, the run's start origin, `origin` as replay's
+    `--url` gives it, and whether each test secret the spec references binds
+    for that start once replay admits `script` (`_secrets_bind`)."""
+    base, start = start_origin(None, config), start_origin(origin, config)
+    return base, start, _secrets_bind(spec, config, script, start)
 
 
 def _secrets_bind(
