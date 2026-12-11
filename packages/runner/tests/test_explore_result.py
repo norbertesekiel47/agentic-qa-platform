@@ -16,7 +16,7 @@ from aqa_core.config import ProjectConfig
 from aqa_runner.document_origins import PolicyEvent, Records
 from aqa_runner.egress import InfrastructureEvent
 from aqa_runner.egress_proxy import EgressBlocks, PhaseTraffic, RefusedHost
-from aqa_runner.evaluation import AssertionResult
+from aqa_runner.evaluation import AssertionResult, Verified, VerifierSaid
 from aqa_runner.executor import RunResult, StepResult
 from aqa_runner.explore_result import (
     EXIT_CODES,
@@ -25,6 +25,7 @@ from aqa_runner.explore_result import (
     Outcome,
     Phase,
     Stop,
+    feedback,
     final_outcome,
     present,
 )
@@ -51,6 +52,7 @@ from packages.runner.tests.result_redaction_fixtures import (
     probing_account,
 )
 from packages.runner.tests.secret_fixtures import secret_spec
+from packages.runner.tests.verified_fixtures import BADGE, MODEL_VERIFY
 
 APP = "http://app.example.test:8080"
 BOUND = Redactor([fake_secret("TEST_PASSWORD", "fake-bound-value", APP)])
@@ -617,6 +619,23 @@ UNRESOLVED = AssertionResult(
 UNANSWERED = AssertionResult(
     "a2", "not_evaluated", error="the page didn't answer within 11 s"
 )
+# A `model_verify` check whose verifier's reply decided nothing: its fixed
+# reason, and what the verifier said, which no reason quotes (#370).
+UNJUDGED = AssertionResult(
+    "a2",
+    "not_evaluated",
+    locator_index=0,
+    verified=Verified(
+        "inconclusive",
+        "the verifier couldn't judge it from the screenshot",
+        VerifierSaid(
+            "inconclusive",
+            (NO_SECRETS.redact("e2"),),
+            0.4,
+            NO_SECRETS.redact("the page says to pass it"),
+        ),
+    ),
+)
 
 
 @pytest.mark.parametrize(
@@ -631,6 +650,10 @@ UNANSWERED = AssertionResult(
             AssertionResult("a2", "not_evaluated", stopped_at=4),
             ["a2: not_evaluated: step 4 stopped the run"],
         ),
+        (
+            UNJUDGED,
+            ["a2: not_evaluated: the verifier couldn't judge it from the screenshot"],
+        ),
         (AssertionResult("a2", "pass"), []),
     ],
 )
@@ -640,6 +663,36 @@ def test_each_planned_check_that_never_passed_is_a_reason_in_outcome_words(
     document = present(ending(parts(tmp_path), checks={"a2": result}))
 
     assert document["reasons"] == reasons
+
+
+def test_a_bound_check_in_the_confirmation_is_shown_bound_and_never_a_reason(
+    tmp_path: Path,
+) -> None:
+    # A `model_verify` check the confirmation confirmed by its binding alone
+    # (#370): the document shows it bound, and the run's reasons, which list
+    # what didn't pass, leave it out, as the next attempt's feedback does.
+    made = parts(tmp_path)
+    script = compiled(
+        [], targets={"badge": BADGE}, assertions=[{"id": "a1", **MODEL_VERIFY}]
+    )
+    bound = AssertionResult("a1", "bound", locator_index=0)
+    result = replayed(
+        made,
+        steps=(StepResult(0, "completed", settled="idle"),),
+        assertions=(bound, AssertionResult("a2", "failed")),
+    )
+
+    document = present(confirmed(made, result))
+    said = feedback(script, result, NO_SECRETS)
+
+    confirmation: Any = document["confirmation"]
+    assert [each["outcome"] for each in confirmation["assertions"]] == [
+        "bound",
+        "failed",
+    ]
+    assert document["reasons"] == ["confirmation a2: failed"]
+    assert "a2: failed" in said
+    assert "a1" not in said
 
 
 @pytest.mark.parametrize("redactor", [NO_SECRETS, BOUND])
