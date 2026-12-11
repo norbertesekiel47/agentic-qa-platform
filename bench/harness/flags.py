@@ -204,26 +204,28 @@ def stack_for(app: str) -> Stack:
 
 def _container_ids(app_dir: Path, stack: Stack, docker: Docker) -> dict[str, str]:
     return {
-        service: docker.compose(app_dir, ["ps", "-q", service]).strip()
+        service: docker.compose(
+            app_dir, ["ps", "-q", service], stack.compose_env
+        ).strip()
         for service in (stack.backend, stack.frontend)
     }
 
 
 def _backend_env(app_dir: Path, stack: Stack, docker: Docker) -> str:
     args = ["exec", "-T", stack.backend, "printenv", "BENCH_FLAGS"]
-    return docker.compose(app_dir, args).strip()
+    return docker.compose(app_dir, args, stack.compose_env).strip()
 
 
 def _frontend_flags(app_dir: Path, stack: Stack, docker: Docker) -> tuple[str, ...]:
     port_args = ["port", stack.frontend, str(stack.frontend_port)]
-    address = docker.compose(app_dir, port_args).strip()
+    address = docker.compose(app_dir, port_args, stack.compose_env).strip()
     return served_flags(docker.fetch(f"http://{address}/"))
 
 
 def build(root: Path, app: str, docker: Docker) -> None:
     """Build ``app``'s images from the working tree (quick when nothing changed)."""
-    stack_for(app)
-    docker.compose(root / manifest.APPS / app, ["build", "--quiet"])
+    stack = stack_for(app)
+    docker.compose(root / manifest.APPS / app, ["build", "--quiet"], stack.compose_env)
 
 
 def switch(root: Path, app: str, flag_ids: Sequence[str], docker: Docker) -> Switch:
@@ -239,7 +241,7 @@ def switch(root: Path, app: str, flag_ids: Sequence[str], docker: Docker) -> Swi
     before = _container_ids(app_dir, stack, docker)
     start = time.monotonic()
     up = ["up", "-d", "--wait", "--force-recreate"]
-    docker.compose(app_dir, up, env={"BENCH_FLAGS": value})
+    docker.compose(app_dir, up, env={**stack.compose_env, "BENCH_FLAGS": value})
     seconds = time.monotonic() - start
 
     after = _container_ids(app_dir, stack, docker)
