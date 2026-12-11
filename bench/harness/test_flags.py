@@ -97,6 +97,30 @@ class FakeDocker:
         return [(args, env) for _, args, env in self.calls if args[0] == "up"]
 
 
+class ProjectsDocker:
+    """Docker with an in-memory stack per Compose project, each published on
+    the port its calls pin, as two shells' stacks would be."""
+
+    def __init__(self) -> None:
+        self.stacks: dict[str, FakeDocker] = {}
+        self.published: dict[str, str] = {}
+
+    def compose(
+        self, app_dir: Path, args: Sequence[str], env: Mapping[str, str] | None = None
+    ) -> str:
+        pinned = dict(env or {})
+        project = pinned["COMPOSE_PROJECT_NAME"]
+        address = f"127.0.0.1:{pinned['CONDUIT_BENCH_PORT']}"
+        self.published[address] = project
+        stack = self.stacks.setdefault(project, FakeDocker())
+        answer = stack.compose(app_dir, args, env)
+        return f"{address}\n" if args[0] == "port" else answer
+
+    def fetch(self, url: str) -> str:
+        project = self.published[url.removeprefix("http://").removesuffix("/")]
+        return self.stacks[project].fetch(url)
+
+
 def page(flag_json: str) -> str:
     element = f'<script id="app-flags" type="application/json">{flag_json}</script>'
     return f"<!doctype html><html><head><title>Conduit</title>{element}</head></html>"
@@ -370,6 +394,54 @@ class CliTest(unittest.TestCase):
         code, out, _ = self.run_cli("selftest", "conduit", "--cycles", "2")
         self.assertEqual(code, 0)
         self.assertIn("4 switches, all verified", out)
+
+    def test_an_invalid_variable_exits_1_before_docker(self) -> None:
+        commands = [
+            ("set", "conduit-bug-001"),
+            ("clean", "conduit"),
+            ("show", "conduit"),
+            ("selftest", "conduit"),
+        ]
+        for variable, value in INVALID:
+            for command in commands:
+                label = {"variable": variable, "value": value[:8], "command": command}
+                with self.subTest(**label):
+                    stack_environment(self, **{variable: value})
+                    code, out, err = self.run_cli(*command)
+                    self.assertEqual((code, out, self.docker.calls), (1, "", []))
+                    self.assertTrue(err.startswith(f"error: {variable} must be"), err)
+                    self.assertNotIn(value, err)
+
+
+class TwoStacksTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace()
+        self.addCleanup(self.ws.close)
+        self.ws.write_manifest(valid_data())
+        self.docker = ProjectsDocker()
+        stack_environment(self)
+
+    def run_cli(self, values: Mapping[str, str], *args: str) -> str:
+        """flags.py's output for `args`, from a shell that sets `values`."""
+        out = io.StringIO()
+        with patch.dict(os.environ, values), redirect_stdout(out):
+            code = flags.main(["--root", str(self.ws.root), *args], self.docker)
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_each_environment_drives_its_own_stack(self) -> None:
+        a = {"CONDUIT_BENCH_PROJECT": "conduit-a", "CONDUIT_BENCH_PORT": "4110"}
+        b = {"CONDUIT_BENCH_PROJECT": "conduit-b", "CONDUIT_BENCH_PORT": "4120"}
+        for on, off in ((a, b), (b, a)):
+            with self.subTest(on=on["CONDUIT_BENCH_PROJECT"]):
+                self.docker = ProjectsDocker()
+                for values in (on, off):
+                    self.run_cli(values, "clean", "conduit")
+                self.run_cli(on, "set", "conduit-bug-001")
+                shown = [self.run_cli(v, "show", "conduit") for v in (on, off)]
+                case, clean = "conduit-bug-001 (flag k3q9)", "clean (no flags)"
+                self.assertEqual(shown, [f"conduit: {case}\n", f"conduit: {clean}\n"])
+                self.assertEqual(set(self.docker.stacks), {"conduit-a", "conduit-b"})
 
 
 if __name__ == "__main__":
