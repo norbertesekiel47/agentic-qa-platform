@@ -84,7 +84,7 @@ An element inside an element ref's element that the snapshot gives no ref of its
 _Avoid_: "part" alone for a contract's part selector or a run record's part (its phase directory)
 
 **Probe option**:
-One value in a probe's response that a `probe_equals` check reading that probe may bind while exploring: its JSON path, under a ref such as `o1`, never the value. Exploring reads each probe its checks read once, before the browser opens, and lists every option in the request's `<probes>` block; compiling turns the option a check bound into its `json_path`.
+One value in a probe's response that a `probe_equals` check reading that probe may bind while exploring: its JSON path, under a ref such as `o1`, never the value. Exploring reads each probe its checks read before the browser opens, and again before each turn while it answers 404, and lists every option in the request's `<probes>` block; compiling turns the option a check bound into its `json_path`.
 _Avoid_: "option" alone for a `select` element's option
 
 **Binding**:
