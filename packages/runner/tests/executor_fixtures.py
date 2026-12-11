@@ -414,6 +414,10 @@ class App:
     # a raw JSON body, or a status with no body; the last answer repeats.
     probe_bodies: dict[str, list[bytes | int]] = field(default_factory=dict)
     probe_reads: dict[str, int] = field(default_factory=dict)
+    # Each probe whose resource a write creates, by that POST's path: until
+    # it arrives after the last `POST /write/reset`, the probe answers 404,
+    # and each read counts.
+    created: dict[str, str] = field(default_factory=dict)
     cookies: list[tuple[str, str | None]] = field(default_factory=list)
 
     def hold(self, key: str) -> threading.Event:
@@ -487,8 +491,12 @@ class _Handler(BaseHTTPRequestHandler):
         with self.app.arrived:
             index = self.app.probe_reads.get(name, 0)
             self.app.probe_reads[name] = index + 1
+            made = _made(self.app, name)
             bodies = self.app.probe_bodies.get(name, [])
             values = [] if bodies else self.app.probes[name]
+        if not made:
+            self._empty(HTTPStatus.NOT_FOUND)
+            return
         if bodies:
             body = bodies[min(index, len(bodies) - 1)]
             if isinstance(body, int):
@@ -538,6 +546,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_: object) -> None:
         pass  # the test reads `seen`
+
+
+def _made(app: App, name: str) -> bool:
+    """Whether probe `name`'s resource exists: no write creates it
+    (`App.created`), or that write arrived after the last reset."""
+    made = name not in app.created
+    for path, _ in app.bodies:
+        if path == "/write/reset":
+            made = name not in app.created
+        elif path == app.created.get(name):
+            made = True
+    return made
 
 
 @contextmanager
