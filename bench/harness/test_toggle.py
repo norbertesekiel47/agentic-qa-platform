@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import unittest
 from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import manifest
 import toggle
-from test_flags import PINNED, FakeDocker, stack_environment
+from test_flags import INVALID, OVERRIDE, PINNED, FakeDocker, stack_environment
 from test_manifest import Workspace, valid_data
 
 
@@ -252,6 +254,14 @@ class DockerChecksTest(unittest.TestCase):
         self.checks.run(["conduit-bug-001"])
         self.assertEqual(self.networks(), ["conduit-bench_default"])
 
+    def test_checks_run_on_the_network_of_the_project_the_environment_names(
+        self,
+    ) -> None:
+        stack_environment(self, **OVERRIDE)
+        self.checks = RecordingDockerChecks(self.ws.root, "conduit")
+        self.checks.run(["conduit-bug-001"])
+        self.assertEqual(self.networks(), ["conduit-b_default"])
+
     def test_builds_the_checks_image_once(self) -> None:
         self.checks.registered()
         self.checks.run(["conduit-bug-001"])
@@ -300,6 +310,27 @@ class CliTest(ToggleTestCase):
         code, _, err = self.run_cli()
         self.assertEqual(code, 1)
         self.assertIn("no toggle check for", err)
+
+    def test_an_invalid_variable_exits_1_before_docker(self) -> None:
+        argv = ["--root", str(self.ws.root), "conduit"]
+        trap = AssertionError("a docker call")
+        for variable, value in INVALID:
+            for checks in (self.checks, None):
+                kind = "DockerChecks" if checks is None else "FakeChecks"
+                label = {"variable": variable, "value": value[:8], "checks": kind}
+                with self.subTest(**label), patch.object(subprocess, "run") as run:
+                    run.side_effect = trap
+                    stack_environment(self, **{variable: value})
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        code = toggle.main(argv, self.docker, checks)
+                    calls = (run.call_count, self.docker.calls, self.checks.runs)
+                    self.assertEqual(
+                        (code, out.getvalue(), calls), (1, "", (0, [], []))
+                    )
+                    shown = err.getvalue()
+                    self.assertTrue(shown.startswith(f"error: {variable} must be"))
+                    self.assertNotIn(value, shown)
 
 
 if __name__ == "__main__":
