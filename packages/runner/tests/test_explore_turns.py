@@ -788,6 +788,39 @@ def test_a_block_during_the_turns_observation_makes_no_call(
     assert not (record_of(context) / "turns").exists()
 
 
+def test_no_awaiting_probe_is_read_again_once_the_run_is_interrupted(
+    app: App, tmp_path: Path
+) -> None:
+    # Each turn reads again the probes the attempt's options await, but not
+    # once a block has interrupted the run (ADR-0025's #193 amendment).
+    egress = gate(allowed=(app.origin,))
+    reads: list[str] = []
+
+    async def reread() -> str | None:
+        reads.append("count")
+        return None
+
+    async def scenario(attempt: Attempt) -> Turning:
+        egress.record_refusal("analytics.example.test", 80, "host", "fake refusal")
+        context = turning(attempt, Scripted())
+        context.reread = reread
+        await take_turns(context)
+        return context
+
+    context = on_app(
+        app,
+        tmp_path,
+        scenario,
+        page="/page/shop",
+        plan=PLAN,
+        egress=egress,
+        offered=navigator.Offered(awaiting=("count",)),
+    )
+
+    assert (reads, context.stops) == ([], [])
+    assert context.attempt.offered.awaiting == ("count",)
+
+
 def test_a_block_during_a_turns_action_ends_the_turns_with_no_further_call(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
