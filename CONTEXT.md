@@ -117,7 +117,7 @@ One execution of one spec version in one mode (explore, strict or verified; `aqa
 The mode for a spec that has no compiled script yet: the agent drives the browser until every expectation's planned checks pass, then compiles the path it took and proves it with a confirmation replay.
 
 **Confirmation replay**:
-The strict replay that ends every explore run: in a fresh browser, after the spec's reset hook if it declares one, the newly compiled script must pass every assertion and every invariant the spec keeps enabled before it is written. A script whose path has side-effect steps, or whose start URL's load may change the app, but whose spec has no reset hook is written without one, marked unconfirmed, unless the person running explore allows the repeat.
+The strict replay that ends every explore run: in a fresh browser, after the spec's reset hook if it declares one, the newly compiled script must pass every assertion and every invariant the spec keeps enabled before it is written. A `model_verify` assertion, which the verifier judged in the attempt, is confirmed only by its target's binding, reported `bound`, never a pass (#370). A script whose path has side-effect steps, or whose start URL's load may change the app, but whose spec has no reset hook is written without one, marked unconfirmed, unless the person running explore allows the repeat.
 _Avoid_: verification run, since "verified" names a replay mode
 
 **Replay**:
@@ -210,7 +210,7 @@ The report of an `expectation_violated` verdict: category, title, repro steps an
 _Avoid_: bug report, issue
 
 **Evidence**:
-What a verdict cites: before and after screenshots, an accessibility-snapshot diff, network and console logs, and the model's rationale. Today a step that drifted or failed, and a heal's first look, keep one masked screenshot each, or say why it was withheld (#251); with `--before-screenshots`, a step that failed also keeps its "before", the page as the step found it (#314). In a verified replay, a `model_verify` assertion keeps its own screenshot, the one the verifier is sent, with the snapshot that gives the element ref its reply must cite (#256).
+What a verdict cites: before and after screenshots, an accessibility-snapshot diff, network and console logs, and the model's rationale. Today a step that drifted or failed, and a heal's first look, keep one masked screenshot each, or say why it was withheld (#251); with `--before-screenshots`, a step that failed also keeps its "before", the page as the step found it (#314). In a verified replay, a `model_verify` assertion keeps its own screenshot, the one the verifier is sent, with the snapshot that gives the element ref its reply must cite (#256), and so does each look at one in an explore attempt (#370).
 
 **Triage label**:
 A person's judgment on a verdict (correct, should have been `expectation_violated`, should have been `drift_consistent`, or not a bug). Triage labels are the ground truth for evaluating the healer.

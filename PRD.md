@@ -1,6 +1,6 @@
 # PRD — Agentic QA Platform (v1)
 
-Status: Draft (revised after external review) · Owner: Norbert Esekiel · Last updated: 2026-10-27
+Status: Draft (revised after external review) · Owner: Norbert Esekiel · Last updated: 2026-12-11
 
 Related: [VISION](VISION.md) · [ARCHITECTURE](ARCHITECTURE.md) · [DATA_MODEL](DATA_MODEL.md) · [API](API.md) · [UX_SPEC](UX_SPEC.md) · [ROADMAP](ROADMAP.md)
 
@@ -48,7 +48,7 @@ A multi-tenant SaaS, CLI, GitHub Action, and GitHub App that turns structured na
 - FR-5 **Explore mode (ADR-0024).**
   - *Coverage plan:* the agent first writes a coverage plan from the spec alone.
   - *Driving the browser:* it then drives the browser until every planned check passes, or it gives up with a reason. Hybrid perception applies: the accessibility tree for actions, screenshots for visual verification, and vision fallback for canvas, iframes and unlabeled widgets. M1 uses the tree only.
-  - *Confirmation:* the compiled path is confirmed by a strict replay with no model calls before it is written. A path with side-effect steps whose spec has no reset hook is written unconfirmed, unless the person running explore authorizes one confirmation that repeats them. In M1, specs with `visual: model` expectations are rejected as a spec error; M2 defines how they compile and confirm.
+  - *Confirmation:* the compiled path is confirmed by a strict replay with no model calls before it is written. A path with side-effect steps whose spec has no reset hook is written unconfirmed, unless the person running explore authorizes one confirmation that repeats them. A `visual: model` expectation compiles to a `model_verify` check the verifier judges during exploration, and the confirmation confirms only that check's target binding, never counting it as a pass (ADR-0024's #255 and #370 amendments).
   - *Never a bug report:* explore never files findings. An expectation it saw fail is a reason it gave up.
 - FR-6 **Compile:** a successful exploration produces `qa/.compiled/<spec>.json`. It contains:
   - **targets:** each element's meaning, which never names its current label, plus multi-strategy locators;
