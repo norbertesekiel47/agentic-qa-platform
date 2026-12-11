@@ -146,3 +146,20 @@ Explore keeps a spend budget for the plan call and every navigator turn, and its
 - **Why a callback now.** The #161 amendment above turned down a caller's cost callback for keeping records across an interruption (its option 3): caller-owned state that can fail, and needing an append journal. Here the need is different: each priced response on disk before the next provider call. P5's `costs.jsonl` is that journal, and a failing callback is terminal by design. `completed_calls` still holds every record in memory.
 - **Options for the arguments:** (1) `on_priced` and `ceiling_usd` as two keyword arguments, which would give `call` seven, past CONSTRAINTS.md's six; (2) one `Spend` parameter object; (3) both bound on the router when it is built, with the ceiling judged against the run's total. That changes the per-call contract and makes a caller build the router after its run record. **Chosen: 2** (maintainer, 2026-10-09).
 - **Cost impact:** none by itself. It lets explore stop at its budget without an extra fallback or retry call.
+
+## Amendment (2026-12-10): M3's ablations: the healer and vision_fallback per role, a verified table from twin specs, one run each (#366, D4)
+
+This settles which ablations M3 runs on the dev split, and how often. It shapes the roster, which lists the twin specs (#378), explore compiling a `visual: model` spec (#370), the ablation overlays and tables (#393) and the ablation runs (#394). It refines, without editing it, the 2026-09-29 amendment's "M3's per-role ablation tests Haiku 4.5 and Opus 5.5 on the dev split" to the two roles below.
+
+- **Perception.** Already decided: the three `heal.perception` values, `tree_only`, `vision_only` and `hybrid` (DATA_MODEL §9). #366 left no option open here.
+- **Per-role.** The models are decided: Haiku 4.5 and Opus 5.5.
+  - Options (#366): (a) the healer and vision_fallback only; (b) the navigator too, which re-explores every dev spec per model and yields different scripts.
+  - Chosen: (a) (the maintainer, 2026-12-10, #366). The verifier's model is compared in the verified table instead.
+- **Strict vs verified.** Strict replay refuses a `visual: model` spec.
+  - Options (#366): (a) write `visual: model` twin specs for the dev split's visual cases, run them with `aqa replay --mode verified`, and report a separate table with its cost; (b) drop this ablation from Release 0.1.
+  - Chosen: (a), with the twins written in the authoring batches before the freeze (#389).
+- **Repeats.** Chosen, as #366 recommends: one run per configuration, with heal's nondeterminism stated beside the tables.
+- **Why** (#366): per-role (b) re-explores every dev spec per model and yields different scripts, and the verifier's model is compared in the verified table. #366 gives no further reason for the other choices.
+- **Consequences:**
+  - #378's roster lists the twin specs, and #370 makes explore compile a `visual: model` spec, which full explore refuses today (ADR-0024's #327 amendment).
+  - #393 builds the ablation overlays and tables, the verified one apart with its own cost, and #394 runs each configuration once.
