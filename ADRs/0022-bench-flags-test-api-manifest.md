@@ -82,3 +82,34 @@ ADR-0029 moves the harness's CI checks from `guardrails` to the `python` job. Th
 ## Amendment (2026-10-01): the validator reads specs with the spec parser
 
 The 2026-09-28 amendment's spec-file checks now read each spec through `aqa_core`'s parser, with its app's `qa/config.yaml`, instead of relying on DATA_MODEL §6's layout, which is gone (ADR-0030, #39). A spec the parser refuses fails the manifest with the parser's own problems. The harness is no longer standard library only, so its scripts run under uv: `uv run python bench/harness/manifest.py` (bench/README.md).
+
+## Amendment (2026-12-10): a roster first, a content hash over the test split's cases, and a `--split test` guard (#366, D2)
+
+This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). Today the split hash covers split and family only, and there is no roster and no `--split test` guard: those tickets build them.
+
+- **Assignment options** (#366):
+  - (a) Roadmap-literal: authors set each case's split as they plant, and one freeze PR checks the counts.
+  - (b) Roster first: commit the full roster (ID, app, kind, category, family, split) before planting. Splits come from a seeded draw grouped by family and stratified by category, and planting PRs must match the roster.
+- **Freeze-scope options** (#366):
+  - (i) split and family only, as this ADR's split freeze has it;
+  - (ii) also a content hash over the test split's cases' rows, their spec files and their toggle checks, so any edit after the freeze shows up in the results file.
+- **The guard** (#366): the runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version. A rerun needs a stated reason, which the results file records.
+- **Leakage** (#366): the test split's rows and planted code are public in this repository. Tuning tickets are told not to read them, and the dev runner never switches a test-split flag.
+- **Chosen: (b) + (ii) + the guard** (the maintainer, 2026-12-10, #366):
+  - #378 commits the full roster before any planting, with each case's split from a seeded draw grouped by family and stratified by category. Each planting PR (#381–#388) must match the roster.
+  - #389, the freeze, commits a content hash over the test split's cases' rows, spec files and toggle checks beside `bench/manifest.v1.split.sha256`.
+  - #374's runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version; a rerun needs a stated reason, which the results file records.
+  - The leakage note above is part of the choice.
+- **Why** (#366): it removes the author's choice of which cases land in the test split, and makes any edit after the freeze visible.
+- **Consequences.** Once #389 commits the content hash, it widens, without editing it, this ADR's 2026-09-28 Decision "Split freeze: the split assignment only": the split hash stays as it is, and the content hash sits beside it. Until then that Decision describes the freeze as it is. TESTING.md §5 says how M3 assigns and freezes the split.
+
+## Amendment (2026-12-10): factory builders may run the bench stacks once #368 lands (#366, D11)
+
+This settles whether the factory's builder agents may run the benchmark's Docker stacks, which decides whether the stack, scoring and case tickets can be built in factory jobs. It rests on this ADR's "One case at a time per stack" consequence: parallel cases need separate Compose projects and host ports.
+
+- **Options** (#366):
+  - (a) Yes, once #368 gives each job its own Compose project and port.
+  - (b) No: #18, #259, #375, #380 and #381–#388 go `ready-for-human`.
+- **Chosen: (a)** (the maintainer, 2026-12-10, #366): factory builders may run the bench stacks once #368 gives each job its own Compose project and port.
+- **Why** (#366): bench/README requires `toggle.py` output in every pull request that adds or changes cases, and only a run produces it.
+- **Conditions.** The permission holds only once #368 lands. Whether the factory's sandbox permits Docker at all is unverified; #368 checks it.
