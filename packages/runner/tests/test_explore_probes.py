@@ -720,6 +720,31 @@ def test_a_probe_that_never_answers_200_ends_gave_up_after_its_bounded_reads(
     assert app.probe_reads == {"count": 3}
 
 
+def test_a_restart_while_a_probe_awaits_starts_a_new_attempt(
+    app: App, tmp_path: Path
+) -> None:
+    app.created["count"] = "/write/save"
+    client = Scripted(
+        planned(COUNTED), calling("restart", {}), CLICK, check("o1"), SAVED
+    )
+
+    run = probed(app, tmp_path, client, RESET + COUNT)
+
+    # The restarted attempt's probe never offered, and nothing says so.
+    assert (run.outcome, run.exit_code, written(run)["reasons"]) == ("compiled", 0, [])
+    assert [each["part"] for each in written(run)["phases"]] == [
+        "attempt-1",
+        "attempt-2",
+        "confirmation-2",
+    ]
+    assert blocks(client, "probes") == [
+        AWAITING,
+        AWAITING,
+        "o1 count $.count",
+        "o1 count $.count",
+    ]
+
+
 LATER = {
     "a 500": (500, UNREAD),
     "over 64 KiB": (b'{"count": "' + b"x" * 70_000 + b'"}', UNREAD),
