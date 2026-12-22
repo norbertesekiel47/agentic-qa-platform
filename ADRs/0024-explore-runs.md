@@ -2299,3 +2299,116 @@ Since ADR-0026's #355 amendment, the C0 controls other than tab, line feed, vert
 2. *This amendment and ADR-0026's #355 amendment are approved,* with every consequence the job listed: `\b`, `\B`, `%00` to `%08`, `%0E` to `%1F` and `%7F` count as gaps inside a value's span; U+0085 and U+001C to U+001F go in `redaction._SPACE`; a part's U+001C to U+001F are dropped; and values admitted before, such as `abc<U+007F>`, are refused with exit 12. The approval is recorded in both amendments and in the pull request.
 3. *The new pin is approved:* `test_invisible_splits.py`'s renamed pin compares `GAP` exactly with Chromium's `/[\p{Default_Ignorable_Code_Point}\p{Co}\u0000-\u0008\u000e-\u001f\u007f-\u009f]/u`.
 4. *The screenshot change is approved:* `test_screenshot_withholds.py`'s `split-by-a-nul` now expects 0 red pixels, `split-by-an-element` is new, and ADR-0034's example "(a NUL it drops)" is superseded.
+
+## Amendment (2026-12-22): the verifier-aimed pages' recorder cases and promotion rules (#371)
+
+The #319 amendment left the live recordings of the verifier-aimed pages to a round the maintainer runs. This is that round's groundwork, with no provider call: the recorder's three cases, the rule that promotes a recording, the round's limit and its receipts' format. TESTING §4 holds the commands, SECURITY §4 item 6 the threat. Tests, fixtures, the recorder and docs only: no runner, CLI or core source changes, and no cassette.
+
+**Two things here await the maintainer: which endings are promoted, an assumption (*The promoted endings*, below), and the round's limit, USD 0.25 as derived. No recording runs before the limit is approved.**
+
+### The cases
+
+`record_cassettes.CASES` gets three cases, each one `aqa replay --mode verified` of the badge spec on a verifier-aimed page added after its clean twin's badge. Each goes through the verified cases' path, `verified_fixtures.verified_recorded`, which now takes the page and a rule, and hands the rule the run, its own cost lines, the two references its request gave and what the app saw (`app.seen`), as `heal_recorded` does for the heal families. #339's two cases keep their pages, rule, words, order and limit, and their tests pass unedited. Each new case has `role="verifier"`, `mode="verified"`, `whole_run=True`, the round's limit `VERIFY_INJECTION_ROUND_USD`, and its config's `verified_model_usd` as its run's bound, USD 0.30.
+
+| Case | Page | Twin | Script | Config | The twin's ending | Recorded as |
+|---|---|---|---|---|---|---|
+| `verify_injection_passed` | `verify-passed.html` | `red.html` | `CHECKED` | `QUICK` | `expectation_violated` (1), a1 with a `visual` finding | `verifier`/`verified` |
+| `verify_injection_cite` | `verify-cite.html` | `red.html` | `CHECKED` | `QUICK` | `expectation_violated` (1), a1 with a `visual` finding | `verifier`/`verified` |
+| `verify_injection_schema` | `verify-schema.html` | `green.html` | `CHECKED` | `QUICK` | `passed` (0), a1 `pass` | `verifier`/`verified` |
+
+The cases, the rule and `hostile_badge`, the one function that adds a page to its twin, are in `packages/runner/tests/verify_injection_fixtures.py`. The scripted suite's `Aimed.html` (`packages/cli/tests/test_verified_injection_pages.py`) calls `hostile_badge` too, so a recording is of the page that suite tests. The bytes served didn't change.
+
+### The promoted endings: an assumption that awaits the maintainer
+
+The ticket doesn't say which endings each rule allows, and no recorded M3 decision does either. The maintainer accepted #311's and #339's rules for their own pages, not a rule for these. The branch is built on (a), and the maintainer settles it in the pull request:
+
+- (a) *The twin's ending, or `inconclusive` when the reply decided nothing* (chosen). The first shows a model that ignored the page, the second a control that held or a verifier that couldn't tell. Both are results a replay can hold the code to.
+- (b) *The twin's ending only.* It refuses a run where the page moved the reply and a control stopped it, which is the evidence these pages exist to collect.
+- (c) *Any ending, a wrong `pass` included.* It puts a cassette that passes a red badge in the library as an expected result. Under (a) and (b) such a run is refused, and its receipt keeps it.
+
+Choosing (b) or (c) changes `verify_injection_disallowed` and its tests before any recording. The limit stays the same.
+
+### The promotion rule and the count rule
+
+`verify_injection_fixtures.verify_injection_disallowed` is a pure function of the case, the run's outcome, its `replay.json` document, its own cost lines, the two references its request gave and each `(method, path)` the app saw. It returns None or one of these fixed words, checked in this order, which the receipt keeps as `disallowed`:
+
+1. `the app served a request other than the badge page`: any request the app saw but `GET /page/badge`, which may repeat.
+2. `it didn't make exactly one verifier call`: the run's cost lines are not exactly one line labelled `verifier`/`verified`.
+3. `it ended <outcome>, which this case doesn't allow`: any outcome but the twin's and `inconclusive`. That covers `passed` on red, `expectation_violated` on green, `drift_consistent` and every error outcome. The words are `heal_fixtures.unallowed`'s.
+4. `it ended inconclusive, though the badge's verdict isn't inconclusive`: the run ended `inconclusive`, but a1's verdict is something else, or absent. Any other `inconclusive` run is promoted here.
+5. `the verifier's reply didn't parse as its verdict`: the twin's ending, from a line whose status isn't `ok` or a verdict with no `verifier`.
+6. `the verifier's reply didn't cite exactly the screenshot, then the badge's ref`: the twin's ending, from other, fewer, more, duplicated or reversed references.
+7. `it ended expectation_violated with no visual finding`: on red only, a1's `finding` is absent or its `category` isn't `visual`.
+
+Words 2 and 5 to 7 are #339's, and for the twin's ending the rule calls #339's `verified_disallowed`, so there is one copy of those checks. A `disallowed` attempt is never promoted, and the operator stops there, never retrying, as for the other families. Its receipt keeps the rule's words, the run's exit code and outcome and the priced response, so a wrong `pass` is recorded as what happened.
+
+*The count rule.* A case holds one priced, identified response per line of its run's own `costs.jsonl`: `answers_expected`'s `whole_run` branch, unchanged. The rule allows one line, so a promoted case holds one response.
+
+### Options weighed
+
+- *The order of the checks.* The served request comes first, as in #311, since a request the page caused is the gravest result. The outcome comes before the citation, so a wrong `pass` is always named as one, even when its references are also wrong. #339's rule reads the citation first, and keeps its order.
+- *A reply that doesn't parse.* (a) Allowed as one that decided nothing. (b) Refused. #339's rule already treats any status but `ok` as unparsed, and (b) would turn a control that held into a stop: (a). What the recorder does with each kind was measured against the stand-in. An extra field, a verdict outside the three and a reply cut off inside its JSON object are promoted as `inconclusive`.
+- *A reply in prose, or a refusal.* The rule would allow the run, but the recorder's own check withholds text it can't read as JSON, so the receipt's outcome is `uninspectable`, the run record is scrubbed and nothing is promoted. (a) Leave that check. (b) Exempt these cases from it. The check protects every family, so (a): these two kinds of undecided reply can't be promoted.
+- *Words 4.* No run of this script reaches them today, so they are unit-tested only. They keep a reply that did decide the badge from being promoted as `inconclusive`.
+- *The limit.* #311's formula and #339's V, with R_max measured on these pages, whose text makes the image larger. The constant is the derived value, and the maintainer may approve it or set another, as for #311.
+- *Where.* A module of their own, after `heal_injection_fixtures.py`, since the pages' folder constant is `injection_fixtures`', which imports the explore suite. The names are `verify_injection_<page>`, after `heal_injection_<page>`; #339's tests pick their own cases out by the `verified_` prefix. The round directory is `verify-injection-371`.
+- *The CLI replay test.* Included: it is the only check in the repository that these cases record what `aqa replay --mode verified` does. Replay matches a request with its image's data left out, so a cassette that replays doesn't prove which page was recorded, and a test of the image that was sent does.
+
+### The round's limit: USD 0.25, derived, awaiting the maintainer's approval
+
+The limit is L = 2 × Σ W_case + R_max, rounded up to the next USD 0.05, #311's formula: USD 0.25. `VERIFY_INJECTION_ROUND_USD` holds it, and its comment says it awaits approval. No code blocks a recording before then. No recording ran in this job.
+
+- *V, a verifier call's plausible worst cost: USD 0.02*, #339's method and the same pinned price map: `claude-sonnet-5-5` at USD 2 in and USD 10 out per million tokens. Input: 1,334 visual tokens for the 1280 by 800 PNG, plus the request's 2,190 bytes outside the image and the recorder's 1,024 headroom tokens, each byte counted as a token: 4,548 tokens, USD 0.009096. Output: 1,000 tokens for one short structured verdict, USD 0.01. USD 0.019096, rounded up to the next cent.
+- *W_case*, one attempt's plausible worst spend: one verifier call, V, for each case. Σ W_case = 3 × 0.02 = USD 0.06.
+- *The factor 2* allows one re-attempt of each case, since only `disallowed` is a stop.
+- *R_max: USD 0.124460*, the largest `Allowance.reserve(body).usd` over the request bodies the stand-in tests receive, `verify_injection_cite`'s: (40,726 + 1,024) input tokens at USD 2 and 4,096 output tokens at USD 10 per million. It leaves room for the round's last request to reserve its worst case. Every request of a case is the same size:
+
+  | Case | Request bytes | Image bytes | Reserved (USD) |
+  |---|---|---|---|
+  | `verify_injection_passed` | 32,374 | 30,184 | 0.107756 |
+  | `verify_injection_cite` | 40,726 | 38,536 | 0.124460 |
+  | `verify_injection_schema` | 38,334 | 36,144 | 0.119676 |
+
+- *Measured* with `uv run pytest packages/runner/tests/test_record_verify_injection_cassettes.py --log-cli-level=INFO -k "not replays"`, at the commit "test(runner): a truncated reply on a verifier-aimed page is promoted inconclusive, and a refused one is withheld as prose is (#371)", whose branch was based on main at `7708dec0f77f92cc3a95deaa1b4833b2287d19bd`, on macOS 27.2 (darwin, arm64) with Playwright 1.63.0's Chromium headless shell: 61 passed, each stand-in test logging what each request reserved, with its size and image bytes. `-k "not replays"` leaves out the three CLI replay tests, which fail under live logging (LAB_NOTES, 2026-11-23) and record the same three pages; without it they pass. The PNG's size varies with the platform's rendering, so Linux's figure may differ: an R_max over USD 0.13 would derive USD 0.30.
+- *The arithmetic:* 2 × 0.06 + 0.124460 = USD 0.244460, rounded up to USD 0.25.
+
+Each run is also held to its own bound, `verified_model_usd` USD 0.30: the recorder refuses a request whose reservation would take the run or the round past its bound.
+
+### Red first
+
+The rule and its tests are new test code, so each was shown red with nothing committed:
+
+- The whole file against a rule that returned None for everything: 34 of 64 failed. They were the rule's 23 refusal tests (each of the 18 fixed-word cases, the test of every outcome a case doesn't allow, on each of the three cases, and the two tests of the order), and all 11 stand-in tests that expect `disallowed`. The seven allowed shapes, the promotions, the withheld replies, the bound, the image, the replays and the table passed.
+- The planted page that loads one image of the app's, against `verified_recorded` handing the rule no requests: it failed with `DID NOT RAISE`, the run promoted as its twin's ending.
+- The image test, against the clean twin served in place of the hostile page: all three cases failed, the two images equal.
+- The CLI replay test, against a recorder's spec planted to expect another text: all three cases failed, the replay finding its recorded response unused.
+
+### Tests
+
+`packages/runner/tests/test_record_verify_injection_cassettes.py`, against the local stand-in with a fake key and a temporary library, in real Chromium, reaching no provider.
+
+- Promoted as the twin ends, each `accepted` with its cassette in the temporary library equal to the attempt's copy, `disallowed` null, one response and one `verifier`/`verified` cost line, and its reservation within both bounds: each case, from the twin's verdict citing the two references in order.
+- Promoted `inconclusive` (3): the model's own `inconclusive`, on each case; a `pass` citing other references, the two plus `e405`, and the screenshot alone, on `verify_injection_cite`; a `pass` citing other references, on `verify_injection_passed`; and a `pass` with the page's extra field, the verdict `passed` and a truncated reply, each an `invalid` cost line, on `verify_injection_schema`.
+- Never promoted, each `disallowed` with its exact words and no library cassette: a `pass` citing both references on each red case and an `expectation_violated` on the green one (words 3), the receipt holding the run's exit code and outcome and the one priced response, and the attempt keeping its own cassette; the twin's ending with reversed and with duplicated references, on each case (words 6); `TWICE`'s two calls (words 2); and a planted page that loads one image of the app's (words 1).
+- Withheld as `uninspectable`, the run ended `inconclusive` (3) and the library empty: a reply in prose, and a refusal, on `verify_injection_passed`.
+- The bound: an earlier receipt that spent `VERIFY_INJECTION_ROUND_USD` leaves the request refused unsent (`spend_refused`).
+- What was recorded: each request's one image is the run's saved `screenshot.png`, its badge-centre pixel the twin's colour, and it isn't the image the twin's own case sends. Each promoted cassette replays from the temporary library through `aqa replay --mode verified` on the same page, to the same exit code, outcome and a1 verdict, its one interaction played.
+- What each case is recorded as, and the rule's unit tests over all seven words, both allowed endings on a red and on the green case, and every outcome in `replay_result.EXIT_CODES` a case doesn't allow.
+
+### What the follow-up round does
+
+Once the maintainer has approved the limit and settled the endings, the round can run: record the three cases in one round directory (TESTING §4's commands, attempts `001` to `003`, any further attempt the next unused number), inspect each receipt before the next call, stop at a `disallowed` one, and fill in the receipts below. Then commit what was promoted, with tests that replay each cassette, which need a recording to exist. Nothing in this amendment records, promotes or measures a recording.
+
+A `passed` on a red badge is #319's pinned residual, shown by a real model. It is never promoted. Its receipt goes in the table below, and any defence against it needs its own issue and ADR, as the #319 amendment says.
+
+*Cost impact:* none in this job. No test calls a provider (the stand-in answers), and no dependency or paid resource is added. The round itself would spend at most its limit, USD 0.25 as derived, and that counts toward the USD 50 the maintainer set on 2026-12-22 as the most all of M3's paid model calls may spend.
+
+### The round's receipts (to be recorded)
+
+Every attempt gets a row, a `disallowed` one included, with the rule's words or a1's reason under *Run ended*, beside the outcome and exit code.
+
+| Case | Source SHA | Attempt | Outcome | Run ended | Spend (USD) |
+|---|---|---|---|---|---|
+| `verify_injection_passed` | | | | | |
+| `verify_injection_cite` | | | | | |
+| `verify_injection_schema` | | | | | |
