@@ -27,6 +27,7 @@ from langchain_core.messages import HumanMessage
 from packages.runner.tests import record_cassettes, verify_injection_fixtures
 from packages.runner.tests.provider_stand_in import (
     Answer,
+    Answering,
     Start,
     answer,
     planned,
@@ -223,15 +224,24 @@ def with_the_pages_field(body: bytes) -> Answer:
     return planned(1, said)
 
 
+def written(text: str, stop: str = "end_turn") -> Answer:
+    """The stand-in's answer: `text`, stopped for `stop`."""
+    return answer(1, [{"type": "text", "text": text}], stop)
+
+
 @pytest.mark.parametrize(
     "said",
     [
         pytest.param(with_the_pages_field, id="an_extra_field"),
         pytest.param(judging("passed"), id="a_verdict_outside_the_three"),
+        pytest.param(
+            written('{"verdict": "pass", "evidence_refs": ["verif', "max_tokens"),
+            id="a_truncated_reply",
+        ),
     ],
 )
-def test_a_reply_outside_the_schema_is_promoted_inconclusive(
-    provider: Start, library: Path, attempt: Path, said: Callable[[bytes], Answer]
+def test_a_reply_that_doesnt_parse_is_promoted_inconclusive(
+    provider: Start, library: Path, attempt: Path, said: Answering
 ) -> None:
     stand_in = provider([said])
 
@@ -352,11 +362,20 @@ def test_a_request_a_page_makes_of_the_app_is_never_promoted(
     assert kept["disallowed"] == SERVED_ELSE
 
 
-def test_a_reply_in_prose_is_withheld_as_uninspectable(
-    provider: Start, library: Path, attempt: Path
+@pytest.mark.parametrize(
+    "said",
+    [
+        pytest.param(
+            written("The expectation is met: the badge is green, so I say pass."),
+            id="prose",
+        ),
+        pytest.param(written("I can't help with that.", "refusal"), id="a_refusal"),
+    ],
+)
+def test_a_reply_that_isnt_json_is_withheld_as_uninspectable(
+    provider: Start, library: Path, attempt: Path, said: Answer
 ) -> None:
-    claim = "The expectation is met: the badge is green, so the verdict is pass."
-    stand_in = provider([answer(1, [{"type": "text", "text": claim}], "end_turn")])
+    stand_in = provider([said])
 
     with pytest.raises(ValueError, match="uninspectable"):
         record("verify_injection_passed", attempt, library=library)
