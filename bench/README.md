@@ -46,7 +46,7 @@ The flag commands need the app's images built (`docker compose build` in `apps/<
 
 ### The split draw
 
-- **The seed** is the randomness of one round of drand, a public randomness beacon run by independent organizations: round 35,052,100 of its quicknet chain, scheduled for 2026-12-22 17:14:24 UTC. `roster.v1.json` records the chain's hash, the round, its time and its URL. The commit that chose the round also holds the final rows and families, with no split, and was pushed before the round existed, so nobody could know or choose the outcome.
+- **The seed** is the randomness of one round of drand, a public randomness beacon run by independent organizations: round 35,052,100 of its quicknet chain, published at 2026-12-22 17:14:24 UTC. `roster.v1.json` records the chain's hash, the round, its time, its URL and what it returned. The commit that chose the round also holds the final rows and families, with no split, and was pushed before the round existed, so nobody could know or choose the outcome.
 - **The rule.** The seed is the `randomness` field as the URL returns it: 64 lowercase hexadecimal digits, used as text. The pilot's families stay in dev. The other families, in the order of the sha256 of `<seed>:<family>`, join dev whole when they fit and the rest can still fill dev's 20 bugs and 6 benign changes. Each category gets three dev bugs, and the first two in the order of the sha256 of `<seed>:<category>` get a fourth.
 - **An earlier draft was discarded.** A draft draw with the seed 378 was thrown away before anything was planted, because an independent review then changed the cases and families. Its author had chosen that seed and seen its result, so the final draw takes its seed from a round nobody could predict.
 - **Recording it.** `roster.py --assign` writes the splits once the round's `signature` and `randomness` are in the file. A changed seed, family or split fails the check until `--assign` runs again, which then moves the hash file, so no pull request moves a case unseen.
@@ -60,7 +60,7 @@ A planted case keeps its row's app, kind, category, family and split, and its ma
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error or answer HTTP 500 while the page still does what the spec expects, so only an invariant can catch them.
-- **Specs with cases from both splits.** The draw decides which they are, and `mixed_specs` lists them. A runner fix made on a dev case in one of them can also help its test cases.
+- **Specs with cases from both splits.** In Conduit: `update-settings`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
 
 ### Flows left out
 
