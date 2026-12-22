@@ -3,9 +3,10 @@ category, family, split and plant idea, fixed before planting (ADR-0022's
 2026-12-10 amendment, D2; the counts are ADR-0015's, D1).
 
 People write the rows; ``--assign`` writes the splits, from a draw that only
-the seed, the families and the categories decide, and the two spec lists that
-follow from the rows. The check draws again and compares byte for byte, then
-holds the manifest's cases to the roster.
+the seed, the families and the categories decide, and the spec lists that
+follow from them. The seed is the randomness of a drand round that the roster
+names before the round exists, so nobody can choose it. The check draws again
+and compares byte for byte, then holds the manifest's cases to the roster.
 
 Run: uv run python bench/harness/roster.py [--root DIR] [--assign]
 """
@@ -18,6 +19,7 @@ import json
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal, NamedTuple
 
@@ -33,6 +35,11 @@ BUGS_PER_CATEGORY = 10
 # The dev split's cases, the pilot's included; the rest are the test split's.
 DEV = {"bug": 20, "benign": 6}
 TEN_STEPS = 10
+# drand's quicknet chain, whose rounds are public, on a schedule, and unknown to
+# anyone before their time: https://docs.drand.love. These are its /info values.
+QUICKNET = "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971"
+QUICKNET_GENESIS = 1692803367
+QUICKNET_PERIOD = 3
 PILOT = "pilot"
 
 
@@ -56,6 +63,7 @@ BATCHES = {
     "#387": Batch("medusa", 7, 3, 3),
     "#388": Batch("medusa", 7, 2, 3),
 }
+APPS = ("conduit", "medusa")
 # The pilot is already planted, so the first batch writes its twin specs.
 PILOT_TWINS = "#381"
 
@@ -66,6 +74,19 @@ type Category = Annotated[
 ]
 type Line = Annotated[str, StringConstraints(pattern=r"^\S(?:[^\n]*\S)?$")]
 type Name = Annotated[str, StringConstraints(pattern=rf"^{NAME.pattern}$")]
+type Hex = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{2})+$")]
+
+
+class Beacon(StrictModel):
+    """The drand round whose randomness seeds the draw. `signature` and
+    `randomness` are copied from its URL once the round is published."""
+
+    chain_hash: Hex
+    round: Annotated[int, Field(gt=0)]
+    time: Line
+    url: Line
+    signature: Hex | None = None
+    randomness: Hex | None = None
 
 
 class Spec(StrictModel):
@@ -99,12 +120,13 @@ class Twin(StrictModel):
 
 
 class Roster(StrictModel):
-    """`ten_step_specs`, `twin_specs` and every case's `split` are written by
-    `--assign`."""
+    """`ten_step_specs`, `mixed_specs`, `twin_specs` and every case's `split`
+    are written by `--assign`. A mixed spec carries cases from both splits."""
 
     schema_version: Literal[1]
-    seed: Line
+    beacon: Beacon
     ten_step_specs: dict[App, ListOf[Name]]
+    mixed_specs: dict[App, ListOf[Name]]
     twin_specs: ListOf[Twin]
     specs: dict[App, dict[Name, Spec]]
     cases: dict[str, Case]
@@ -116,7 +138,7 @@ class RosterError(Exception):
         self.errors = errors
 
 
-def _parse(text: str) -> Roster:
+def parse(text: str) -> Roster:
     try:
         data = json.loads(text, object_pairs_hook=_reject_duplicates)
     except json.JSONDecodeError as error:
@@ -144,6 +166,29 @@ def _read(root: Path) -> str:
 # The rows, before any split.
 
 
+def _beacon_problems(beacon: Beacon) -> list[str]:
+    due = datetime.fromtimestamp(
+        QUICKNET_GENESIS + (beacon.round - 1) * QUICKNET_PERIOD, UTC
+    )
+    time = due.strftime("%Y-%m-%dT%H:%M:%SZ")
+    url = f"https://api.drand.sh/{QUICKNET}/public/{beacon.round}"
+    problems = [
+        f"beacon: round {beacon.round}'s {field} is {actual}, not {given}"
+        for field, given, actual in (
+            ("chain", beacon.chain_hash, QUICKNET),
+            ("time", beacon.time, time),
+            ("url", beacon.url, url),
+        )
+        if given != actual
+    ]
+    # drand derives a round's randomness from its signature this way.
+    signature = bytes.fromhex(beacon.signature or "")
+    derived = hashlib.sha256(signature).hexdigest() if signature else None
+    if beacon.randomness != derived:
+        problems.append("beacon: the randomness isn't the sha256 of the signature")
+    return problems
+
+
 def _case_problems(case_id: str, case: Case, roster: Roster) -> list[str]:
     match = CASE_ID.fullmatch(case_id)
     if match is None:
@@ -167,10 +212,12 @@ def _case_problems(case_id: str, case: Case, roster: Roster) -> list[str]:
         problems.append(f"{case_id}: {case.batch} is a {batch.app} batch")
     specs = roster.specs.get(case.app, {})
     problems.extend(
-        f"{case_id}: spec '{spec}' isn't in {case.batch}"
+        f"{case_id}: spec '{spec}' isn't in the roster"
         for spec in case.specs
-        if spec not in specs or specs[spec].batch != case.batch
+        if spec not in specs
     )
+    if case.batch not in {specs[spec].batch for spec in case.specs if spec in specs}:
+        problems.append(f"{case_id}: targets no spec of its own batch, {case.batch}")
     return problems
 
 
@@ -210,7 +257,7 @@ def row_problems(roster: Roster) -> list[str]:
         for case_id, case in roster.cases.items()
         for problem in _case_problems(case_id, case, roster)
     ]
-    return problems + _count_problems(roster)
+    return _beacon_problems(roster.beacon) + problems + _count_problems(roster)
 
 
 # The draw.
@@ -271,12 +318,15 @@ def dev_families(roster: Roster) -> frozenset[str]:
     for case in roster.cases.values():
         families.setdefault(case.family, Counter())[_stratum(case)] += 1
     pilot = {case.family for case in roster.cases.values() if case.batch == PILOT}
-    quota = _dev_quota(roster.seed)
+    seed = roster.beacon.randomness
+    if seed is None:
+        raise RosterError([f"no draw yet: round {roster.beacon.round} isn't recorded"])
+    quota = _dev_quota(seed)
     quota.subtract(sum((families.pop(family) for family in pilot), Counter[str]()))
-    drawn = draw(roster.seed, families, quota) if min(quota.values()) >= 0 else None
+    drawn = draw(seed, families, quota) if min(quota.values()) >= 0 else None
     if drawn is None:
         raise RosterError(
-            [f"no draw of whole families fills dev's {dict(_dev_quota(roster.seed))}"]
+            [f"no draw of whole families fills dev's {dict(_dev_quota(seed))}"]
         )
     return drawn | pilot
 
@@ -284,23 +334,34 @@ def dev_families(roster: Roster) -> frozenset[str]:
 # What --assign writes.
 
 
-def _twins(cases: Mapping[str, Case]) -> tuple[Twin, ...]:
+def _mixed(roster: Roster, cases: Mapping[str, Case], app: App) -> tuple[str, ...]:
+    splits: dict[str, set[str | None]] = {}
+    for case in cases.values():
+        if case.app == app:
+            for spec in case.specs:
+                splits.setdefault(spec, set()).add(case.split)
+    return tuple(spec for spec in roster.specs[app] if len(splits.get(spec, ())) > 1)
+
+
+def _twins(roster: Roster, cases: Mapping[str, Case]) -> tuple[Twin, ...]:
     targets: dict[tuple[App, str], list[str]] = {}
     for case_id, case in cases.items():
         if (case.split, case.category) == ("dev", "visual"):
             for spec in case.specs:
                 targets.setdefault((case.app, spec), []).append(case_id)
-    # A case targets specs of its own batch, so the first case's is them all.
-    return tuple(
-        Twin(
-            id=f"{spec}-model",
-            app=app,
-            twin_of=spec,
-            cases=tuple(ids),
-            batch=PILOT_TWINS if cases[ids[0]].batch == PILOT else cases[ids[0]].batch,
+    twins = []
+    for (app, spec), ids in targets.items():
+        batch = roster.specs[app][spec].batch
+        twins.append(
+            Twin(
+                id=f"{spec}-model",
+                app=app,
+                twin_of=spec,
+                cases=tuple(ids),
+                batch=PILOT_TWINS if batch == PILOT else batch,
+            )
         )
-        for (app, spec), ids in targets.items()
-    )
+    return tuple(twins)
 
 
 def assigned(roster: Roster) -> Roster:
@@ -323,7 +384,8 @@ def assigned(roster: Roster) -> Roster:
         update={
             "cases": cases,
             "ten_step_specs": ten_steps,
-            "twin_specs": _twins(cases),
+            "mixed_specs": {app: _mixed(roster, cases, app) for app in roster.specs},
+            "twin_specs": _twins(roster, cases),
         }
     )
 
@@ -375,8 +437,8 @@ def _draw_problems(roster: Roster, text: str) -> list[str]:
     if moved or text == render(expected):
         return moved
     message = (
-        f"{ROSTER} isn't what --assign writes from it for seed '{roster.seed}', "
-        "byte for byte"
+        f"{ROSTER} isn't what --assign writes from it for round "
+        f"{roster.beacon.round}, byte for byte"
     )
     return [message]
 
@@ -396,19 +458,25 @@ def _hash_problems(roster: Roster, root: Path) -> list[str]:
     return [message]
 
 
-def _case_disagreements(case: manifest.Case, row: Case, known: set[str]) -> list[str]:
+def _case_disagreements(
+    case: manifest.Case, row: Case, known: set[str], written: set[str]
+) -> list[str]:
     where = case.id
+    fields = (
+        *((field, field) for field in ("app", "kind", "category", "family", "split")),
+        ("summary", "idea"),
+    )
     problems = [
-        f"{where}: the manifest's {field} is '{ours}', the roster's is '{planned}'"
-        for field in ("app", "kind", "category", "family", "split")
-        if (ours := getattr(case, field)) != (planned := getattr(row, field))
+        f"{where}: the manifest's {ours} is '{found}', the roster's {field} is '{planned}'"
+        for ours, field in fields
+        if (found := getattr(case, ours)) != (planned := getattr(row, field))
     ]
     verdicts = {entry.spec: entry.verdict for entry in case.expected}
     wanted = VIOLATED if row.kind == "bug" else DRIFT
     problems.extend(
         f"{where}: the roster targets '{spec}', so the manifest expects {wanted} there"
         for spec in row.specs
-        if verdicts.get(spec) != wanted
+        if spec in written and verdicts.get(spec) != wanted
     )
     problems.extend(
         f"{where}: spec '{spec}' isn't in the roster"
@@ -418,10 +486,13 @@ def _case_disagreements(case: manifest.Case, row: Case, known: set[str]) -> list
     return problems
 
 
-def disagreements(roster: Roster, cases: Mapping[str, manifest.Case]) -> list[str]:
-    """Where the manifest's cases differ from their roster rows. A case may
-    show in more of the roster's specs than the ones it targets, and a case
-    not planted yet isn't a disagreement."""
+def disagreements(
+    roster: Roster, cases: Mapping[str, manifest.Case], written: Mapping[str, set[str]]
+) -> list[str]:
+    """Where the manifest's cases differ from their roster rows. `written`
+    gives each app's spec files. A case may show in more of the roster's specs
+    than the ones it targets. A case not planted yet isn't a disagreement, nor
+    is a target spec not written yet."""
     problems = []
     for case_id, case in cases.items():
         row = roster.cases.get(case_id)
@@ -430,15 +501,26 @@ def disagreements(roster: Roster, cases: Mapping[str, manifest.Case]) -> list[st
             continue
         twins = {twin.id for twin in roster.twin_specs if twin.app == row.app}
         known = twins | set(roster.specs[row.app])
-        problems += _case_disagreements(case, row, known)
+        problems += _case_disagreements(case, row, known, written[row.app])
     return problems
+
+
+def written_specs(root: Path) -> dict[str, set[str]]:
+    suffix = ".spec.md"
+    return {
+        app: {
+            path.name.removesuffix(suffix)
+            for path in (root / manifest.APPS / app / "qa").glob(f"*{suffix}")
+        }
+        for app in APPS
+    }
 
 
 def check(root: Path) -> list[str]:
     """Every problem with the committed roster, or an empty list."""
     try:
         text = _read(root)
-        roster = _parse(text)
+        roster = parse(text)
         cases = manifest.load(root).cases
     except (RosterError, manifest.ManifestError) as error:
         return error.errors
@@ -447,7 +529,7 @@ def check(root: Path) -> list[str]:
         *_split_problems(roster),
         *_draw_problems(roster, text),
         *_hash_problems(roster, root),
-        *disagreements(roster, cases),
+        *disagreements(roster, cases, written_specs(root)),
     ]
 
 
@@ -456,14 +538,14 @@ def load(root: Path = manifest.REPO_ROOT) -> Roster:
     problems = check(root)
     if problems:
         raise RosterError(problems)
-    return _parse(_read(root))
+    return parse(_read(root))
 
 
 def assign(root: Path) -> None:
     """Write the drawn splits, the spec lists and the hash over the roster.
     Raises RosterError, having written nothing, when the rows are wrong or no
     draw fills the dev split."""
-    roster = _parse(_read(root))
+    roster = parse(_read(root))
     problems = row_problems(roster)
     if problems:
         raise RosterError(problems)
@@ -480,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--assign",
         action="store_true",
-        help=f"write the seed's splits, the spec lists and {SPLIT_HASH}",
+        help=f"write the drawn splits, the spec lists and {SPLIT_HASH}",
     )
     args = parser.parse_args(argv)
     root: Path = args.root
