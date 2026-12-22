@@ -1,0 +1,27 @@
+# The throwaway stack that make-fixture.sh seeds and dumps. It publishes no port.
+name: medusa-bench-seed
+
+networks:
+  default:
+    internal: true
+
+services:
+  postgres:
+    # The image docker/postgres.Dockerfile builds on, empty.
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment:
+      POSTGRES_USER: medusa
+      # Fixture password for a local, throwaway database; not a secret.
+      POSTGRES_PASSWORD: medusa-bench-postgres-fixture
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "medusa", "-d", "medusa"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  backend:
+    extends:
+      file: ../compose.yaml
+      service: backend
