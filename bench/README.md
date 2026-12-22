@@ -10,7 +10,7 @@ Planted bugs and benign UI changes in vendored open-source apps, used to measure
 | `manifest.v1.json` | Ground truth, keyed by case ID (format: DATA_MODEL.md §8) | Yes |
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
 | `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
-| `roster.v1.split.sha256` | The roster's split assignment, hashed as the manifest's is | Yes |
+| `roster.v1.split.sha256` | The roster's split assignment, hashed as the manifest's is; `--assign` writes it with the draw | Yes |
 
 ## Commands
 
@@ -37,13 +37,40 @@ The flag commands need the app's images built (`docker compose build` in `apps/<
 
 ## Roster
 
-`roster.v1.json` fixes every case before it is planted, so planting can't shape the split (#378; the counts are ADR-0015's and the draw ADR-0022's, D1 and D2 in #366). `roster.py` checks it, and `test_roster.py` runs that check on the committed files.
+`roster.v1.json` fixes every case before it is planted, so planting can't shape the split (#378; the counts are ADR-0015's and the draw ADR-0022's, D1 and D2 in #366). `roster.py` checks it, and `test_roster.py` tests the committed files.
 
 - **Rows, written by hand.** A case has its app, kind, category, family, authoring batch (`pilot`, or the issue that plants it), target specs, a one-line plant idea, and the files the plant is expected to touch, relative to the app's directory. A spec has its batch, its flow, the number of steps the flow should compile to, and what it needs that the app or the runner doesn't have yet.
 - **Families.** A family is one user action's path through the code: the control, the request it sends and the handler that answers it. Cases that are near-duplicates share one too. A family never spans two splits.
-- **Splits, drawn.** `roster.py --assign` wrote them. The pilot's families stay in dev. The other families, in the order of the sha256 of `<seed>:<family>`, join dev whole when they fit and the rest can still fill dev's 20 bugs and 6 benign changes. Each category gets three dev bugs, and the first two in the order of the sha256 of `<seed>:<category>` get a fourth. The seed is #378's own number, and git holds it, the families and the tool in a commit before the draw's. A changed seed, family or split fails the check until `--assign` runs again, which then moves the hash file, so no pull request moves a case unseen.
-- **Spec lists.** `--assign` also writes `ten_step_specs`, every spec planned at 10 or more steps, which the 10-step replay time is measured on, and `twin_specs`, one `visual: model` twin for each spec that a dev visual case targets, with the batch that writes it. The 30 specs don't count the twins. When a spec's planned steps change, run `--assign` again: it rewrites the list and moves no split.
-- **Planting.** A planted case keeps its row's app, kind, category, family and split, and its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs. It lists any other roster spec it shows in as well. An idea or a file that turns out wrong can change in the planting pull request; the family and the split can't.
+- **Target specs.** At least one is from the case's own batch. A bug's targets are specs it makes fail: it breaks something the spec expects, or an invariant the spec runs under, such as "no uncaught error". A bug that only stops another spec's flow partway isn't scored there (DATA_MODEL.md §8).
+- **Benign changes.** Each one alters the accessible name, role, test ID, structure or position of an element that its target specs use, and leaves everything they expect true. A change that no target spec's elements would notice is not a case.
+
+### The split draw
+
+- **The seed** is the randomness of one round of drand, a public randomness beacon run by independent organizations: round 35,052,100 of its quicknet chain, scheduled for 2026-12-22 17:14:24 UTC. `roster.v1.json` records the chain's hash, the round, its time and its URL. The commit that chose the round also holds the final rows and families, with no split, and was pushed before the round existed, so nobody could know or choose the outcome.
+- **The rule.** The seed is the `randomness` field as the URL returns it: 64 lowercase hexadecimal digits, used as text. The pilot's families stay in dev. The other families, in the order of the sha256 of `<seed>:<family>`, join dev whole when they fit and the rest can still fill dev's 20 bugs and 6 benign changes. Each category gets three dev bugs, and the first two in the order of the sha256 of `<seed>:<category>` get a fourth.
+- **An earlier draft was discarded.** A draft draw with the seed 378 was thrown away before anything was planted, because an independent review then changed the cases and families. Its author had chosen that seed and seen its result, so the final draw takes its seed from a round nobody could predict.
+- **Recording it.** `roster.py --assign` writes the splits once the round's `signature` and `randomness` are in the file. A changed seed, family or split fails the check until `--assign` runs again, which then moves the hash file, so no pull request moves a case unseen.
+- **Spec lists.** `--assign` also writes `ten_step_specs`, every spec planned at 10 or more steps, which the 10-step replay time is measured on; `mixed_specs`, the specs that carry cases from both splits; and `twin_specs`, one `visual: model` twin for each spec that a dev visual case targets, with the batch that writes it. The 30 specs don't count the twins. When a spec's planned steps change, run `--assign` again: it rewrites the list and moves no split.
+
+### Planting a case
+
+A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't.
+
+### What the results must say
+
+- **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
+- **Detections by an invariant alone** are published separately. Some bugs throw an error or answer HTTP 500 while the page still does what the spec expects, so only an invariant can catch them.
+- **Specs with cases from both splits.** The draw decides which they are, and `mixed_specs` lists them. A runner fix made on a dev case in one of them can also help its test cases.
+
+### Flows left out
+
+The 30 specs don't cover everything the apps do. What they leave out, and why:
+
+- **Medusa's product page accordion** (Product Information, Shipping & Returns). Its two buttons have no name and are identical, and they open text that never changes.
+- **Medusa's sort by price.** All four seeded products cost €10, so the order says nothing. Sorting by title is covered.
+- **Medusa's collections, labels and store pagination.** The seeded store has no collections or tags, and its four products fit on one page.
+- **Medusa's order transfer, email verification and contact pages.** They need email or a second account, or are fixed text.
+- **Other forms of a kind already covered**, left out to keep to 17 Medusa and 13 Conduit specs: Medusa's registration, profile edits, address removal, option filter and language choice; and Conduit's unfavorite, unfollow, Favorited Articles tab and errors on the sign-up and article forms.
 
 ## Pilot acceptance
 
