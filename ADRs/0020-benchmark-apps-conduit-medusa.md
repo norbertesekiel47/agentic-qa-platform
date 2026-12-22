@@ -137,3 +137,31 @@ The rest of this ADR's criteria hold as the decision assumed: the starter is est
 - **Waiting for network idle.** In seven of the eight checkouts, a product page reached Playwright's `networkidle` only after 22 to 25 s. The cause is a segment prefetch whose stream the client holds open; curl completes the same request in 8 ms. The runner must not wait for network idle on this app.
 - **`DATABASE_URL` needs `?sslmode=disable`** on the Compose network (LAB_NOTES, 2026-12-11).
 - **Values fixed at build time.** Next.js inlines the `NEXT_PUBLIC_*` values, the browser's backend URL and the publishable key, at build time. So both are fixed per image, like the fixture they match.
+
+## Amendment (2026-12-22): Medusa's backend is vendored, and how its stack differs from Conduit's (#379)
+
+`bench/apps/medusa/` now holds Medusa's backend, its Postgres and a gateway, from `medusajs/dtc-starter` @ `91f831e`, the commit the spike ran. It carries out the 2026-12-11 amendment's consequences for those parts. The app's README lists each imported file, each change to one, and our additions. #379's pull request cites the commands, outputs and commits that prove it.
+
+### Two issues, not one
+
+#379 is the backend slice, and #417 is the storefront's. Everything the roster needs from the store's data is backend work, and it has to be in the dump before the dump is taken. The storefront's half then changes only its own files. Until #417 lands, no page can be opened in a browser, so the spike's localizations of the storefront (the server-side backend URL, the flags, the Stripe import, the 404 console errors) are still to do. Until #380, `flags.py` and `toggle.py` don't work on Medusa.
+
+### Differences from Conduit's stack
+
+| Conduit | Medusa | Why |
+|---|---|---|
+| Upstream trees in `frontend/` and `backend/` | Upstream's root is `bench/apps/medusa/` itself | It is one pnpm workspace with one lockfile, and the roster's plant paths are `apps/backend/…` and `apps/storefront/…` |
+| nginx serves the frontend | A separate `gateway` service | Medusa's storefront is a server of its own (#417) |
+| One network | `default` is `internal: true`, and the gateway also joins a second network | Nothing can leave, and the harness still finds the stack on `<project>_default` |
+| The seed script runs in each build | A committed dump | Medusa's IDs and timestamps are random on each seed |
+| `restart backend` is the full reset | Recreating the stack is | The data lives in the Postgres container |
+
+### Decisions
+
+- **The lockfile** is upstream's, regenerated with the three overrides that remove the Enterprise Edition packages. It keeps upstream's `apps/storefront` importer, though that directory isn't here yet, so #417 needn't regenerate it. pnpm accepts it as frozen when the install is filtered to the backend. The image's build fails if one of the three packages, or their license's text, is installed.
+- **The publishable key** is a readable one, `pk_medusa-bench-public-fixture`, not `pk_` and 64 hexadecimal digits as Medusa makes them. Medusa only looks the key up, so its form is free. This one says what it is, and gitleaks reports no finding in the dump.
+- **The customer's password hash** is made when the Postgres image is built, from the password in `compose.yaml` with a fixed salt, and isn't in the dump. A committed hash would need a `.gitleaksignore` entry, and the password would then have two sources that could disagree. Conduit hashes at build too.
+- **The product photos** are our own. The starter's sit on a public S3 bucket and carry no stated license.
+  - *Options:* (a) wait for Medusa to confirm a license for them; (b) make our own.
+  - *Chosen: (b).* `media/draw.py` draws ten images under the names the seed uses, one for each garment, color and side. It needs no answer from Medusa, and no commit holds one of the starter's photos.
+  - *Who chose:* the factory's intake for #379, under the maintainer's 2026-12-22 delegation to finish M3. The maintainer hasn't reviewed this choice.

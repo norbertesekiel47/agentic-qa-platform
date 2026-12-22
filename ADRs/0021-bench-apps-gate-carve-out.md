@@ -34,3 +34,11 @@ Option 3:
 - **An upstream update that moves a reviewed finding changes its line number, so CI fails until someone re-reviews it.** That is intended.
 - policy_guard's per-edit shell check matches content, not paths. So writing suppression markers into `bench/apps/` through a shell heredoc is still refused; use the Edit/Write tools there.
 - ADR-0018's "`bench/**`" becomes `bench/apps/**` (amended).
+
+## Amendment (2026-12-22): the carve-out covers `bench/apps/medusa/` (#379)
+
+ADR-0020's second app is now under `bench/apps/`, so this decision covers it as written, with no change to a gate or to `.gitleaksignore`. What the gates say about it:
+
+- **`policy_guard.py --scan`** on a copy of the import outside `bench/apps/` (the 37 files from `medusajs/dtc-starter` @ `91f831e`) reports no finding, and none with our additions. With a planted `@ts-ignore` in the same copy it reports that line and exits 1. So today the carve-out hides nothing here. It is for the bugs that #384 to #388 plant.
+- **gitleaks 8.30.1** reports no finding in the import, the committed dump or the rest of the branch's commits, so Medusa adds no `.gitleaksignore` entry.
+- **gitleaks skips `pnpm-lock.yaml`:** its default configuration ignores that file name, and it scans 0 bytes of it. Scanned under another name, the same 689 KB also give no finding. Someone who updates the lockfile has to look for a leaked token, such as one in a registry URL, by hand.
