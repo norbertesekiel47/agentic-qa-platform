@@ -19,7 +19,10 @@
     "overrides": {
       "@types/react": "^19.3.0",
       "@types/react-dom": "^19.3.0",
-      "tsconfig-paths": "^4.2.0"
+      "tsconfig-paths": "^4.2.0",
+      "@medusajs/audit": "-",
+      "@medusajs/rbac": "-",
+      "@medusajs/auth-oidc": "-"
     }
   },
   "devDependencies": {
