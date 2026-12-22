@@ -1,10 +1,12 @@
 # Conduit benchmark app (ADR-0020). From this directory: docker compose up --build --wait
-# The app is served at http://127.0.0.1:4100, bound to loopback only.
+# The app is served at http://127.0.0.1:4100 by default, bound to loopback only.
+# CONDUIT_BENCH_PROJECT and CONDUIT_BENCH_PORT choose another Compose project and
+# host port, so two stacks can run side by side (bench/README.md).
 # Reset the app state: docker compose restart backend
 # Switch benchmark cases with bench/harness/flags.py (ADR-0022). It sets BENCH_FLAGS
 # (comma-separated opaque flag ids; empty = the clean app) and recreates both
 # containers. A plain `docker compose up` takes BENCH_FLAGS from your shell.
-name: conduit-bench
+name: ${CONDUIT_BENCH_PROJECT:-conduit-bench}
 
 services:
   backend:
@@ -36,7 +38,7 @@ services:
     environment:
       BENCH_FLAGS: ${BENCH_FLAGS:-}
     ports:
-      - "127.0.0.1:4100:80"
+      - "127.0.0.1:${CONDUIT_BENCH_PORT:-4100}:80"
     depends_on:
       backend:
         condition: service_healthy

@@ -18,14 +18,13 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import flags
 import pilot
 import pilot_report
 from aqa_core.project import SpecError, load_project
 from aqa_core.spec import canonical_hash
 from pilot_inputs import PilotInput, load_pilots
 from pilot_replay import FailedAttempt, ObservedAttempt, replay_pilot
-from test_flags import FakeDocker
+from test_flags import INVALID, STACK_VARIABLES, FakeDocker
 from test_pilot_replay import ACCOUNT, BINDING, CLIENTS, COMPILED, SEND, Handler, Server
 from test_pilot_report import A0, DRIFTED, HEALTH, PASSED, PRIVATE
 from test_read_article import trapped
@@ -42,6 +41,7 @@ INPUT = "pilot.json: invalid pilot input"
 OFF_STACK = "pilot.json: base_url is not the stack's origin"
 BEYOND = "pilot.json: declares an origin beyond the stack's"
 FOREIGN = "http://127.0.0.1:4101"
+MOVED = "http://127.0.0.1:4110"  # the stack under CONDUIT_BENCH_PORT=4110
 HELD = FailedAttempt("r9", PRIVATE, "operation_timeout", "incomplete", "unknown")
 REJECTED = FailedAttempt("r9", PRIVATE, "reset_rejected", "completed", "closed")
 ROW = {"spec": "pilot", "expect": 0, "region": "main", "part": "button"}
@@ -150,7 +150,7 @@ class PilotCommandTests(unittest.TestCase):
         self.patches: dict[str, object] = {}
         self.docker = FakeDocker()
         self.enterContext(patch.dict(os.environ))
-        for name in ("DEBUG", "DEBUGP", "AQA_SECRET_TEST_PASSWORD"):
+        for name in ("DEBUG", "DEBUGP", "AQA_SECRET_TEST_PASSWORD", *STACK_VARIABLES):
             os.environ.pop(name, None)
 
     def save(self, *, stale: bool = False) -> None:
@@ -439,17 +439,19 @@ class PilotCommandTests(unittest.TestCase):
                 self.assertEqual(ended, ("switch_failed", False, judged))
 
     def serve(self, *, stack: bool = True) -> FlagServer:
-        """A loopback base_url, also Conduit's stack unless `stack` is false."""
+        """A loopback server: Conduit's stack, moved there by CONDUIT_BENCH_PORT
+        with base_url left at the default origin, or, when `stack` is false,
+        the base_url, with the stack left on its default port."""
         server = FlagServer()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        origin = f"http://127.0.0.1:{server.server_address[1]}"
-        self.config["base_url"] = origin
+        port = str(server.server_address[1])
         self.config["budgets"] = {"resolve_seconds": 1}
         if stack:
-            moved = replace(flags.STACKS["conduit"], host_origin=origin)
-            self.enterContext(patch.dict(flags.STACKS, conduit=moved))
+            os.environ["CONDUIT_BENCH_PORT"] = port
+        else:
+            self.config["base_url"] = f"http://127.0.0.1:{port}"
         self.docker = FlagDocker(server)
         return server
 
@@ -461,6 +463,74 @@ class PilotCommandTests(unittest.TestCase):
         self.assertEqual((code, self.docker.calls, server.log), (2, [], []))
         self.assertEqual(shown, f"error: {self.compiled}/{OFF_STACK}\n")
         self.assertFalse(self.out.exists())
+
+    def test_a_base_url_naming_the_moved_stack_never_receives_the_reset(
+        self,
+    ) -> None:
+        """base_url must be the default origin even when the stack moved."""
+        server = self.serve()
+        self.config["base_url"] = f"http://127.0.0.1:{server.server_address[1]}"
+        self.cases = {}
+        code, shown = self.command(replay_pilot)
+        self.assertEqual((code, self.docker.calls, server.log), (2, [], []))
+        self.assertEqual(shown, f"error: {self.compiled}/{OFF_STACK}\n")
+        self.assertFalse(self.out.exists())
+
+    def test_a_moved_stack_starts_there_from_the_default_base_url(self) -> None:
+        self.cases = {}
+        os.environ["CONDUIT_BENCH_PORT"] = "4110"
+        replay = FakeReplay(self.docker, {"": [OK]})
+        code, shown = self.command(replay)
+        self.assertEqual(code, 0, shown)
+        self.assertEqual([p.start for _, p in replay.seen], [MOVED])
+        self.assertEqual(self.ups(), ["", ""])
+        refusals: dict[str, tuple[Callable[[], object], str]] = {
+            "the moved origin": (lambda: self.config.update(base_url=MOVED), OFF_STACK),
+            "another port": (lambda: self.config.update(base_url=FOREIGN), OFF_STACK),
+            "another host": (
+                lambda: self.config.update(base_url="http://localhost:4100"),
+                OFF_STACK,
+            ),
+            "another scheme": (
+                lambda: self.config.update(base_url="https://127.0.0.1:4100"),
+                OFF_STACK,
+            ),
+            "allowed origin": (
+                lambda: self.spec.update(allowed_origins=[MOVED]),
+                BEYOND,
+            ),
+            "private origin": (
+                lambda: self.config.update(egress={"private_origins": [MOVED]}),
+                BEYOND,
+            ),
+            "subresource host": (
+                lambda: self.config.update(egress={"subresource_hosts": ["127.0.0.1"]}),
+                BEYOND,
+            ),
+        }
+        for name, (change, message) in refusals.items():
+            with self.subTest(name), patch.dict(os.environ):
+                self.setUp()
+                os.environ["CONDUIT_BENCH_PORT"] = "4110"
+                change()
+                replay = FakeReplay(self.docker, {})
+                code, shown = self.command(replay)
+                self.assertEqual((code, self.docker.calls, replay.seen), (2, [], []))
+                self.assertEqual(shown, f"error: {self.compiled}/{message}\n")
+                self.assertFalse(self.out.exists())
+
+    def test_an_invalid_variable_exits_2_before_docker(self) -> None:
+        for variable, value in INVALID:
+            label = {"variable": variable, "value": value[:8]}
+            with self.subTest(**label), patch.dict(os.environ):
+                self.setUp()
+                os.environ[variable] = value
+                replay = FakeReplay(self.docker, {})
+                code, shown = self.command(replay)
+                self.assertEqual((code, self.docker.calls, replay.seen), (2, [], []))
+                self.assertRegex(shown, f"^error: {variable} must be [^\n]+\n$")
+                self.assertNotIn(value, shown)
+                self.assertFalse(self.out.exists())
 
     def test_benign_patch_replays_fresh_and_preserves_original(self) -> None:
         server = self.serve()
