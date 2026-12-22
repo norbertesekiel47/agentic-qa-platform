@@ -692,10 +692,10 @@ async def _confirming(
     model through `replays.replay_run`, each `model_verify` check confirmed by
     its target's binding alone, never a pass (`Replaying.binding_only`, #370):
     the reset, when the spec has a hook, then what `_Opening` opens. The
-    confirmation's phase, None when it never began. The browser closes after the budget's span has ended, as the
-    attempt's does. Replay ends the phase when it returns; otherwise this
-    ends it once the browser has closed, outside the span, so its traffic is
-    the proxy's to give."""
+    confirmation's phase, None when it never began. The browser closes after
+    the budget's span has ended, as the attempt's does. Replay ends the phase
+    when it returns; otherwise this ends it once the browser has closed,
+    outside the span, so its traffic is the proxy's to give."""
     result: executor.RunResult | None = None
     limit = timeout_at(run.deadline)
     opening = _Opening(run, proxy, AsyncExitStack(), interrupted)
