@@ -1,0 +1,374 @@
+"""Checks a running Medusa stack from outside: through its gateway, and through
+`docker compose` (README.md, "Verification"). It needs Docker and Python's standard
+library only. It places orders and recreates the containers, so point it at a stack
+nothing else is using; it leaves the stack freshly reset.
+
+Run: python3 verify.py <compose project>     # medusa-bench, unless you passed -p
+"""
+
+import json
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent
+KEY = "pk_medusa-bench-public-fixture"
+CARD = "4242 4242 4242 4242"
+DECLINED_CARD = "4000 0000 0000 0002"
+EMAIL = "customer@medusa.test"
+ADDRESS = {
+    "first_name": "Greta",
+    "last_name": "Guest",
+    "address_1": "Testvej 1",
+    "postal_code": "2100",
+    "city": "Copenhagen",
+    "country_code": "dk",
+}
+# What the storefront asks for a product page (src/lib/data/products.ts upstream).
+STOREFRONT_FIELDS = (
+    "*variants.calculated_price,+variants.inventory_quantity,"
+    "*variants.images,*variants.options,+metadata,+tags,"
+)
+OUTSIDE = ("https://registry.npmjs.org/", "http://1.1.1.1/")
+
+
+class Failed(Exception):
+    """A check that didn't hold, or a call it needed that didn't answer."""
+
+
+def expect(holds, message):
+    if not holds:
+        raise Failed(message)
+
+
+class Stack:
+    def __init__(self, project):
+        self.command = ["docker", "compose", "-p", project, "-f", str(APP / "compose.yaml")]
+        self.address = self.compose("port", "gateway", "80").strip()
+
+    def run(self, *args):
+        return subprocess.run([*self.command, *args], capture_output=True, text=True)
+
+    def compose(self, *args):
+        result = self.run(*args)
+        expect(result.returncode == 0, f"docker compose {args[0]}: {result.stderr.strip()}")
+        return result.stdout
+
+    def http(self, method, path, body=None, token=None):
+        """The answer's status, content type and body."""
+        headers = {"content-type": "application/json", "x-publishable-api-key": KEY}
+        if token:
+            headers["authorization"] = f"Bearer {token}"
+        request = urllib.request.Request(
+            f"http://{self.address}{path}",
+            data=None if body is None else json.dumps(body).encode(),
+            headers=headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.status, response.headers.get_content_type(), response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get_content_type(), error.read()
+
+    def call(self, method, path, body=None, token=None):
+        status, _, answer = self.http(method, path, body, token)
+        expect(status == 200, f"{method} {path}: {status} {answer[:300]!r}")
+        return json.loads(answer)
+
+    def reset(self, fixture="seed"):
+        return self.http("POST", f"/test-api/reset?fixture={fixture}")[0]
+
+    def fresh(self):
+        status = self.reset()
+        expect(status == 204, f"reset answered {status}")
+
+    def recreate(self):
+        self.compose("up", "-d", "--force-recreate", "--wait")
+
+    def dump(self):
+        args = ("pg_dump", "-U", "medusa", "-d", "medusa", "--no-owner", "--no-privileges")
+        text = self.compose("exec", "-T", "postgres", *args)
+        # pg_dump writes a random key on these two lines.
+        return re.sub(r"^\\(un)?restrict .*\n", "", text, flags=re.MULTILINE)
+
+    def orders(self):
+        query = 'SELECT count(*) FROM "order"'
+        args = ("exec", "-T", "postgres", "psql", "-U", "medusa", "-At", "-c", query)
+        return int(self.compose(*args))
+
+    def region(self):
+        return self.call("GET", "/store/regions")["regions"][0]["id"]
+
+    def product(self, handle):
+        query = urllib.parse.urlencode(
+            {"handle": handle, "region_id": self.region(), "fields": STOREFRONT_FIELDS}
+        )
+        return self.call("GET", f"/store/products?{query}")["products"][0]
+
+    def cart(self, handle, size, quantity):
+        variants = self.product(handle)["variants"]
+        variant = next(v for v in variants if v["title"].split(" / ")[0] == size)
+        body = {
+            "region_id": self.region(),
+            "email": "guest@medusa.test",
+            "shipping_address": ADDRESS,
+            "billing_address": ADDRESS,
+            "items": [{"variant_id": variant["id"], "quantity": quantity}],
+        }
+        return self.call("POST", "/store/carts", body)["cart"]
+
+    def checkout(self, card):
+        """A guest's whole checkout. The status and body of its last call."""
+        cart = self.cart("t-shirt", "S", 1)["id"]
+        options = self.call("GET", f"/store/shipping-options?cart_id={cart}")
+        option = {"option_id": options["shipping_options"][0]["id"]}
+        self.call("POST", f"/store/carts/{cart}/shipping-methods", option)
+        collection = self.call("POST", "/store/payment-collections", {"cart_id": cart})
+        collection_id = collection["payment_collection"]["id"]
+        session = {"provider_id": "pp_fake-card_fake-card", "data": {"card_number": card}}
+        path = f"/store/payment-collections/{collection_id}/payment-sessions"
+        self.call("POST", path, session)
+        status, _, answer = self.http("POST", f"/store/carts/{cart}/complete", {})
+        return status, json.loads(answer)
+
+    def order(self):
+        """A guest's order: its number, which the customer reads on the page."""
+        status, answer = self.checkout(CARD)
+        expect(status == 200 and answer.get("type") == "order", f"no order: {answer}")
+        return answer["order"]["display_id"]
+
+
+def second_order(stack):
+    number = stack.order()
+    expect(number == 2, f"the next order is number {number}, not 2")
+
+
+def start_healthy(stack):
+    rows = stack.compose("ps", "--format", "json").splitlines()
+    health = {row["Service"]: row["Health"] for row in map(json.loads, rows)}
+    want = dict.fromkeys(("postgres", "backend", "gateway"), "healthy")
+    expect(health == want, f"{health}")
+    expect(stack.address.startswith("127.0.0.1:"), f"published on {stack.address}")
+    return f"three healthy services, published on {stack.address} only"
+
+
+def start_no_welcome_page(stack):
+    status = stack.http("GET", "/")[0]
+    expect(status == 404, f"GET / answered {status}")
+    return "GET / answers 404"
+
+
+def start_photos(stack):
+    products = stack.call("GET", "/store/products?fields=*images")["products"]
+    urls = {image["url"] for product in products for image in product["images"]}
+    files = {f"/bench-media/{path.name}" for path in (APP / "media").glob("*.png")}
+    expect(urls == files and len(files) == 10, f"the store names {sorted(urls)}")
+    for url in sorted(files):
+        status, kind, body = stack.http("GET", url)
+        expect((status, kind) == (200, "image/png"), f"{url}: {status} {kind}")
+        expect(body == (APP / "media" / Path(url).name).read_bytes(), f"{url} differs")
+    return "the store's ten photos answer 200 as image/png"
+
+
+def card_authorized(stack):
+    stack.fresh()
+    second_order(stack)
+    return f"a guest's cart completes with {CARD} as order number 2"
+
+
+def card_declined(stack):
+    stack.fresh()
+    before = stack.orders()
+    status, answer = stack.checkout(DECLINED_CARD)
+    expect(400 <= status < 500, f"the declined card answered {status}: {answer}")
+    after = stack.orders()
+    expect(before == after == 1, f"orders went from {before} to {after}")
+    return f"{DECLINED_CARD} answers {status} and the order count stays {after}"
+
+
+def reset_is_exact(stack):
+    stack.fresh()
+    dumps = {}
+    for method, reset in (("in place", stack.fresh), ("recreate", stack.recreate)):
+        for i in (1, 2):
+            second_order(stack)
+            reset()
+            dumps[f"{method} {i}"] = stack.dump()
+    second_order(stack)
+    first = dumps["in place 1"]
+    different = [name for name, dump in dumps.items() if dump != first]
+    expect(not different, f"dumps that differ from the first: {different}")
+    size = len(first.encode())
+    return f"4 dumps of {size} bytes are equal (2 in place, 2 recreates), each after order 2"
+
+
+def reset_unknown_fixture(stack):
+    stack.fresh()
+    second_order(stack)
+    before = stack.dump()
+    statuses = [stack.reset("nope"), stack.http("POST", "/test-api/reset")[0]]
+    expect(statuses == [404, 404], f"answered {statuses}")
+    expect(stack.dump() == before, "the database changed")
+    expect(stack.orders() == 2, "the second order is gone")
+    return "fixture=nope and no fixture answer 404 and change nothing"
+
+
+def reset_repeatedly(stack):
+    def container():
+        backend = stack.compose("ps", "-q", "backend").strip()
+        state = "{{.Id}} {{.RestartCount}} {{.State.StartedAt}}"
+        command = ["docker", "inspect", "--format", state, backend]
+        return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+
+    before = container()
+    stack.fresh()
+    for _ in range(8):
+        second_order(stack)
+        stack.fresh()
+        stack.region()
+    second_order(stack)
+    with ThreadPoolExecutor(2) as pool:
+        statuses = list(pool.map(stack.reset, ["seed", "seed"]))
+    expect(statuses == [204, 204], f"two resets sent together answered {statuses}")
+    stack.region()
+    second_order(stack)
+    expect(container() == before, "the backend's container restarted")
+    return "10 in a row, 2 of them together: all 204, the next store call 200, no restart"
+
+
+def seed_index(stack):
+    body = {"entity": "product", "filters": {"q": "t-shirt"}}
+    hits = stack.call("POST", "/store/search", body)["results"][0]["hits"]
+    entry = next(h["document"] for h in hits if h["document"]["handle"] == "t-shirt")
+    prices = (entry["min_price_eur"], entry["max_price_eur"])
+    expect(prices == (10, 12), f"the index holds {prices}")
+    return "the T-shirt's index entry runs from 10 to 12"
+
+
+def seed_dearer_size(stack):
+    variants = stack.product("t-shirt")["variants"]
+    prices = {v["title"]: v["calculated_price"]["calculated_amount"] for v in variants}
+    want = {f"{s} / {c}": 10 for s in ("S", "M", "L") for c in ("Black", "White")}
+    want |= {"XL / Black": 12, "XL / White": 12}
+    expect(prices == want, f"{prices}")
+    first = next(v["title"] for v in variants if v["inventory_quantity"] > 0)
+    expect(not first.startswith("XL"), f"the page preselects {first}")
+    return f"XL costs 12 and the other six 10; the page preselects {first}"
+
+
+def seed_promotion(stack):
+    cart = stack.cart("sweatshirt", "M", 3)
+    body = {"promo_codes": ["BENCH20"]}
+    path = f"/store/carts/{cart['id']}/promotions"
+    discounted = stack.call("POST", path, body)["cart"]
+    totals = (cart["total"], discounted["total"])
+    expect(totals == (30, 24), f"the totals are {totals}")
+    return "three sweatshirts total 30, and 24 with BENCH20"
+
+
+def seed_customer(stack):
+    compose = (APP / "compose.yaml").read_text()
+    password = re.search(r"^\s*MEDUSA_SEED_PASSWORD:\s*(\S+)\s*$", compose, re.MULTILINE)[1]
+    sign_in = "/auth/customer/emailpass"
+    status = stack.http("POST", sign_in, {"email": EMAIL, "password": f"{password}x"})[0]
+    expect(status == 401, f"a wrong password answered {status}")
+    token = stack.call("POST", sign_in, {"email": EMAIL, "password": password})["token"]
+
+    customer = stack.call("GET", "/store/customers/me", token=token)["customer"]
+    address = {
+        "first_name": "Astrid",
+        "last_name": "Holm",
+        "address_1": "Testvej 12",
+        "postal_code": "2100",
+        "city": "Copenhagen",
+        "country_code": "dk",
+    }
+    name = (customer["first_name"], customer["last_name"])
+    expect(name == ("Astrid", "Holm"), f"the customer is {name}")
+    found = [{key: a[key] for key in address} for a in customer["addresses"]]
+    expect(found == [address], f"the addresses are {found}")
+
+    fields = "display_id,total,*items,*shipping_methods,*payment_collections.payments"
+    orders = stack.call("GET", f"/store/orders?fields={fields}", token=token)["orders"]
+    order = orders[0]
+    facts = {
+        "orders": len(orders),
+        "number": order["display_id"],
+        "total": order["total"],
+        "lines": [(i["product_title"], i["variant_title"], i["quantity"]) for i in order["items"]],
+        "shipping": [method["name"] for method in order["shipping_methods"]],
+        "paid with": [p["provider_id"] for c in order["payment_collections"] for p in c["payments"]],
+    }
+    want = {
+        "orders": 1,
+        "number": 1,
+        "total": 30,
+        "lines": [("Medusa Sweatshirt", "M", 2)],
+        "shipping": ["Standard Shipping"],
+        "paid with": ["pp_fake-card_fake-card"],
+    }
+    expect(facts == want, f"{facts}")
+    return "the customer signs in, a wrong password doesn't; one address, one order of 30"
+
+
+def no_way_out(stack):
+    node = "fetch(process.argv[1]).then(() => 0, () => 1).then(process.exit)"
+    probes = {
+        "backend": ("node", "-e", node),
+        "postgres": ("wget", "-q", "-T", "10", "-O", "/dev/null"),
+    }
+    # The same probe must work inside the network, or its failure proves nothing.
+    inside = "http://gateway/bench-media/tee-black-front.png"
+    for service, probe in probes.items():
+        run = stack.run("exec", "-T", service, *probe, inside)
+        expect(run.returncode == 0, f"{service} can't reach the gateway: {run.stderr}")
+        for url in OUTSIDE:
+            run = stack.run("exec", "-T", service, *probe, url)
+            expect(run.returncode != 0, f"{service} reached {url}")
+    return "backend and postgres reach the gateway and no outside host"
+
+
+CHECKS = [
+    ("7 start", start_healthy),
+    ("7 start", start_no_welcome_page),
+    ("7 start", start_photos),
+    ("8 fake card", card_authorized),
+    ("8 fake card", card_declined),
+    ("9 reset", reset_is_exact),
+    ("9 reset", reset_unknown_fixture),
+    ("9 reset", reset_repeatedly),
+    ("10 seed", seed_index),
+    ("10 seed", seed_dearer_size),
+    ("10 seed", seed_promotion),
+    ("10 seed", seed_customer),
+    ("11 no way out", no_way_out),
+]
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    failures = 0
+    try:
+        stack = Stack(sys.argv[1])
+        stack.fresh()
+        for number, check in CHECKS:
+            try:
+                print(f"ok    {number}: {check(stack)}", flush=True)
+            except (Failed, OSError, KeyError, IndexError, StopIteration) as error:
+                failures += 1
+                print(f"FAIL  {number}: {check.__name__}: {error!r}", flush=True)
+        stack.fresh()
+    except Failed as error:
+        sys.exit(f"FAIL  {error}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
