@@ -9,12 +9,15 @@ Planted bugs and benign UI changes in vendored open-source apps, used to measure
 | `harness/` | Our Python harness, a uv workspace member (ADR-0027). `toggle_checks.py` runs in the checks image (`checks.Dockerfile`, `checks-requirements.txt`, `chromium-seccomp.json`) | Yes |
 | `manifest.v1.json` | Ground truth, keyed by case ID (format: DATA_MODEL.md §8) | Yes |
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
+| `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
+| `roster.v1.split.sha256` | The roster's split assignment, hashed as the manifest's is | Yes |
 
 ## Commands
 
 ```bash
 uv run python bench/harness/manifest.py                # validate the manifest and the split freeze
 uv run python bench/harness/manifest.py --split-hash   # print the hash after a deliberate split change
+uv run python bench/harness/roster.py                  # check the roster: its counts, its draw, its hash, and the manifest against it
 uv run pytest bench/harness                            # harness tests (AGENTS.md §4's test gate runs them too)
 
 uv run python bench/harness/flags.py set <case-id>     # switch the case's app to that case (recreates, reseeds, verifies)
@@ -31,6 +34,16 @@ uv run python bench/harness/pilot_read_article.py <dir>/report.json --report .sc
 ```
 
 The flag commands need the app's images built (`docker compose build` in `apps/<app>/`). The self-test proves flag delivery to both tiers. `toggle.py` proves each case's planted change, and that the case's flag switches nothing else (ADR-0023). It builds the app's images from the working tree and the checks image, then runs every case's check (`toggle_checks.py`, as a non-root user with Chromium's sandbox on) on the clean app and under each case's flag. It fails when a case has no check, or when a check sees anything other than its exact expected state: planted under its own flag, clean otherwise. A pull request that adds or changes cases includes its output.
+
+## Roster
+
+`roster.v1.json` fixes every case before it is planted, so planting can't shape the split (#378; the counts are ADR-0015's and the draw ADR-0022's, D1 and D2 in #366). `roster.py` checks it, and `test_roster.py` runs that check on the committed files.
+
+- **Rows, written by hand.** A case has its app, kind, category, family, authoring batch (`pilot`, or the issue that plants it), target specs, a one-line plant idea, and the files the plant is expected to touch, relative to the app's directory. A spec has its batch, its flow, the number of steps the flow should compile to, and what it needs that the app or the runner doesn't have yet.
+- **Families.** A family is one user action's path through the code: the control, the request it sends and the handler that answers it. Cases that are near-duplicates share one too. A family never spans two splits.
+- **Splits, drawn.** `roster.py --assign` wrote them. The pilot's families stay in dev. The other families, in the order of the sha256 of `<seed>:<family>`, join dev whole when they fit and the rest can still fill dev's 20 bugs and 6 benign changes. Each category gets three dev bugs, and the first two in the order of the sha256 of `<seed>:<category>` get a fourth. The seed is #378's own number, and git holds it, the families and the tool in a commit before the draw's. A changed seed, family or split fails the check until `--assign` runs again, which then moves the hash file, so no pull request moves a case unseen.
+- **Spec lists.** `--assign` also writes `ten_step_specs`, every spec planned at 10 or more steps, which the 10-step replay time is measured on, and `twin_specs`, one `visual: model` twin for each spec that a dev visual case targets, with the batch that writes it. The 30 specs don't count the twins. When a spec's planned steps change, run `--assign` again: it rewrites the list and moves no split.
+- **Planting.** A planted case keeps its row's app, kind, category, family and split, and its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs. It lists any other roster spec it shows in as well. An idea or a file that turns out wrong can change in the planting pull request; the family and the split can't.
 
 ## Pilot acceptance
 
