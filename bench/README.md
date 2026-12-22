@@ -39,7 +39,7 @@ The flag commands need the app's images built (`docker compose build` in `apps/<
 
 `roster.v1.json` fixes every case before it is planted, so planting can't shape the split (#378; the counts are ADR-0015's and the draw ADR-0022's, D1 and D2 in #366). `roster.py` checks it, and `test_roster.py` tests the committed files.
 
-- **Rows, written by hand.** A case has its app, kind, category, family, authoring batch (`pilot`, or the issue that plants it), target specs, a one-line plant idea, and the files the plant is expected to touch, relative to the app's directory. A spec has its batch, its flow, the number of steps the flow should compile to, and what it needs that the app or the runner doesn't have yet.
+- **Rows, written by hand.** A case has its app, kind, category, family, authoring batch (`pilot`, or the issue that plants it), target specs, a one-line plant idea, and the files the plant is expected to touch, relative to the app's directory. Some have a note for whoever plants them. A spec has its batch, its flow, the number of steps the flow should compile to, and what it needs that the app or the runner doesn't have yet.
 - **Families.** A family is one user action's path through the code: the control, the request it sends and the handler that answers it. Cases that are near-duplicates share one too. A family never spans two splits.
 - **Target specs.** At least one is from the case's own batch. A bug's targets are specs it makes fail: it breaks something the spec expects, or an invariant the spec runs under, such as "no uncaught error". A bug that only stops another spec's flow partway isn't scored there (DATA_MODEL.md §8).
 - **Benign changes.** Each one alters the accessible name, role, test ID, structure or position of an element that its target specs use, and leaves everything they expect true. A change that no target spec's elements would notice is not a case.
@@ -54,20 +54,31 @@ The flag commands need the app's images built (`docker compose build` in `apps/<
 
 ### Planting a case
 
-A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't.
+A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't. Now that the draw is public, a row's idea changes only for a reason that would hold whichever split the case is in.
+
+An expectation that no check can prove stops its whole spec from compiling, so three kinds need care:
+
+- **A list's order** is proved by a `text_in_target` pattern on the list. The expectation names the items in order.
+- **Readable text** is proved by `contrast_min`. The expectation states the ratio, such as 4.5:1.
+- **An element's look** is proved by `pixel_diff`, which explore compiles once #369 lands. Four bugs need it: conduit-bug-012, medusa-bug-005, medusa-bug-032 and medusa-bug-033. The check targets an element whose size the bug leaves alone, such as the block around it, because a changed size ends the check without a verdict.
 
 ### What the results must say
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
-- **Detections by an invariant alone** are published separately. Some bugs throw an error or answer HTTP 500 while the page still does what the spec expects, so only an invariant can catch them.
-- **Specs with cases from both splits.** In Conduit: `update-settings`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
+- **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
+- **Specs with cases from both splits.** In Conduit: `update-settings`, `follow-author`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
+- **Mechanisms in both splits.** A family keeps one user action's cases together, not one kind of fault, so similar faults sit on both sides. Two pairs are closest, the dev case first: an element stretched over controls (conduit-bug-005 and conduit-bug-014), and text in a gray too light to read (conduit-bug-025 and medusa-bug-027). Both splits also have requests that fail with HTTP 500, TypeErrors thrown after an action worked, TypeErrors that stop one, actions that leave the visitor on a page they should leave, and steps that lead to the wrong page.
+- **The test bugs aren't independent.** The 40 of them come from 27 families, and one cause can decide a whole family.
+- **Model checks are measured on Conduit only.** Every `visual: model` twin is Conduit's, because every dev visual case is, so the verified table says nothing about Medusa.
+- **Heal accuracy leaves out changes our tool correctly ignores.** Every benign case changes something its target specs use, and a plain pass on one counts as a miss.
+- **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks them, and the results say whether it had landed.
 
 ### Flows left out
 
 The 30 specs don't cover everything the apps do. What they leave out, and why:
 
 - **Medusa's product page accordion** (Product Information, Shipping & Returns). Its two buttons have no name and are identical, and they open text that never changes.
-- **Medusa's sort by price.** All four seeded products cost €10, so the order says nothing. Sorting by title is covered.
+- **Medusa's sort by price and price filter.** All four seeded products start at €10, so sorting by price changes nothing and the filter doesn't show. Sorting by title is covered.
 - **Medusa's collections, labels and store pagination.** The seeded store has no collections or tags, and its four products fit on one page.
 - **Medusa's order transfer, email verification and contact pages.** They need email or a second account, or are fixed text.
 - **Other forms of a kind already covered**, left out to keep to 17 Medusa and 13 Conduit specs: Medusa's registration, profile edits, address removal, option filter and language choice; and Conduit's unfavorite, unfollow, Favorited Articles tab and errors on the sign-up and article forms.
