@@ -367,7 +367,7 @@ async def _ran(
     elif isinstance(call, NoteForAbsence):
         text = await attempt.note(call)
     elif isinstance(call, Finish):
-        finished = await attempt.finish(call, _by(context))
+        finished = await attempt.finish(call, lambda: _by(context))
         context.script, text = finished.script, finished.text
     elif isinstance(call, Restart):
         text = context.said(context.attempts.restart())

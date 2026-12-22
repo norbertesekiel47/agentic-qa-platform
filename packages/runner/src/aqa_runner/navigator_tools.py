@@ -477,11 +477,13 @@ class Attempt:
             f"for {call.check_id} with no ref once it is gone"
         )
 
-    async def finish(self, call: Finish, by: Provenance) -> Finished:
+    async def finish(self, call: Finish, by: Callable[[], Provenance]) -> Finished:
         """`finish`: evaluate every bound check on the page now, keeping each
         result, then compile the steps `call` keeps and the bound checks
-        (`compile_script`). Every check that doesn't pass and every compile
-        problem are one tool error the attempt survives."""
+        (`compile_script`). `by` gives who compiled them, asked only once the
+        checks are evaluated, since a `model_verify` check's evaluation may
+        make the run's first verifier call. Every check that doesn't pass and
+        every compile problem are one tool error the attempt survives."""
         if problem := self._unrunnable("finish", call):
             return Finished(None, self._said(problem))
         bound = {check_id: each.reads for check_id, each in self._bound.items()}
@@ -498,14 +500,15 @@ class Attempt:
             tuple((each.condition, each.step) for each in call.satisfies),
             changes_nothing=call.changes_nothing,
         )
+        made = by()
         try:
-            script = compile_script(self.spec, self.config, self.plan, path, by)
+            script = compile_script(self.spec, self.config, self.plan, path, made)
         except CompileError as error:
             problems.extend(error.problems)
         if problems:
             text = "; ".join(problems)
             return Finished(None, self._said(f"finish compiled nothing: {text}"))
-        self._compiled = path, by
+        self._compiled = path, made
         return Finished(
             script,
             self._said("finish compiled the path, and every check passes on this page"),

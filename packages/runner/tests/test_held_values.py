@@ -368,7 +368,7 @@ def test_explore_scopes_the_new_comments_author_by_the_nearest_value_it_typed(
         told = await attempt.check(
             AssertCheck(check_id="a1", ref=ref(attempt, "link", "reader"))
         )
-        return told, await attempt.finish(Finish(steps=(1, 2, 3)), BY)
+        return told, await attempt.finish(Finish(steps=(1, 2, 3)), lambda: BY)
 
     told, finished = on_app(
         app,
@@ -488,7 +488,7 @@ def test_a_typed_secret_or_a_blank_fill_never_becomes_a_held_value(
             AssertCheck(check_id="a1", ref=ref(attempt, "link", "reader"))
         )
         # The spec binds no secret, so the path keeps the rest.
-        return await attempt.finish(Finish(steps=(2, 3, 4)), BY)
+        return await attempt.finish(Finish(steps=(2, 3, 4)), lambda: BY)
 
     finished = on_app(
         app,

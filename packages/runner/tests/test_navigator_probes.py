@@ -107,7 +107,7 @@ def test_a_probe_option_maps_to_its_original_path_and_a_redacted_key_is_never_ex
         refused = await attempt.check(AssertCheck(check_id="a1", ref="o2"))
         unbound = attempt.checks
         bound_now = await attempt.check(AssertCheck(check_id="a1", ref="o1"))
-        finished = await attempt.finish(Finish(steps=()), BY)
+        finished = await attempt.finish(Finish(steps=()), lambda: BY)
         return [refused, unbound, bound_now, finished.text, json_paths(finished.script)]
 
     seen = probing(
@@ -195,7 +195,7 @@ def test_finish_reads_a_bound_probe_check_again(
 
     async def scenario(attempt: Attempt) -> list[object]:
         checked = await attempt.check(AssertCheck(check_id="a1", ref="o1"))
-        finished = await attempt.finish(Finish(steps=()), BY)
+        finished = await attempt.finish(Finish(steps=()), lambda: BY)
         script = finished.script
         return [checked, finished.text, script and json_paths(script)]
 
@@ -252,7 +252,7 @@ def played(moves: list[Move]) -> Callable[[Attempt], Awaitable[list[object]]]:
         script: CompiledScript | None = None
         for move in moves:
             if move is None:
-                finished = await attempt.finish(Finish(steps=()), BY)
+                finished = await attempt.finish(Finish(steps=()), lambda: BY)
                 texts.append(finished.text)
                 script = finished.script
             else:

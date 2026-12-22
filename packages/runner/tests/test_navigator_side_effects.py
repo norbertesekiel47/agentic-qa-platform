@@ -109,7 +109,7 @@ async def acted(attempt: Attempt, *calls: Action | Callable[[Attempt], Action]) 
 async def finished(attempt: Attempt, kept: list[int], agreed: list[int]) -> Attempt:
     await attempt.check(AssertCheck(check_id="a1", ref=None))
     call = Finish(steps=tuple(kept), changes_nothing=tuple(agreed))
-    done = await attempt.finish(call, BY)
+    done = await attempt.finish(call, lambda: BY)
     assert done.script is not None, done.text
     return attempt
 
@@ -155,7 +155,9 @@ def test_finish_alone_compiles_every_step_a_side_effect_step(
     async def scenario(attempt: Attempt) -> Flags:
         await acted(attempt, Navigate(path="/page/form"))
         await attempt.check(AssertCheck(check_id="a1", ref=None))
-        done = await attempt.finish(Finish(steps=(1,), changes_nothing=(1,)), BY)
+        done = await attempt.finish(
+            Finish(steps=(1,), changes_nothing=(1,)), lambda: BY
+        )
         assert done.script is not None, done.text
         return [(s.side_effect, s.side_effect_basis) for s in done.script.steps]
 
@@ -431,7 +433,7 @@ def test_a_step_that_changes_nothing_and_meets_a_condition_keeps_both(
             satisfies=(Satisfied(condition="c1", step=1),),
             changes_nothing=(1,),
         )
-        done = await attempt.finish(met, BY)
+        done = await attempt.finish(met, lambda: BY)
         assert done.script is not None, done.text
         return attempt
 

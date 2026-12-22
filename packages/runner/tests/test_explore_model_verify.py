@@ -32,7 +32,7 @@ from aqa_runner.replays import Replaying, replay_run
 from aqa_runner.run_record import RunRecord, UnrecordedCostError
 from aqa_runner.verifier import VERIFY_INSTRUCTIONS, VerifierVerdict
 from langchain_core.messages import AIMessage, BaseMessage
-from playwright.async_api import async_playwright
+from playwright.async_api import CDPSession, Error, async_playwright
 
 from packages.runner.tests.explore_graph_fixtures import (
     NO_RESPONSE,
@@ -96,10 +96,10 @@ SPENT = "the run's spend budget ran out, so the verifier wasn't called"
 @dataclass(frozen=True)
 class Exploring:
     """One explore run of the badge spec: how it ended, its spec root, the
-    app's origin, its model, what the confirmation's `replay_run` was handed, the model's
-    request and client counts as each confirmation started and ended, and,
-    for each verifier request, the screenshot its evidence names as it stood
-    when the request reached the model."""
+    app's origin, its model, what the confirmation's `replay_run` was handed,
+    the model's request and client counts as each confirmation started and
+    ended, and, for each verifier request, the screenshot its evidence names
+    as it stood when the request reached the model."""
 
     run: Explored
     root: Path
@@ -141,13 +141,13 @@ def looked(
 def exploring(
     root: Path,
     name: str,
-    *verifier: str | Move,
+    *verifier: str | Move | None,
     config: ProjectConfig = CONFIG,
 ) -> Exploring:
     """The badge spec under `root`, with its reset hook and no published
     script, explored on the badge page `name` with the scripted plan, the
-    binding and finish; each verifier request gets the next of `verifier`, a
-    verdict (`looked`) or a move of its own."""
+    binding and finish; each look at the badge gets the next of `verifier`, a
+    verdict (`looked`) or a move of its own, or None when it asks nothing."""
     configured(root, config)
     path = root / "badge.spec.md"
     path.write_text(SPEC)
@@ -157,8 +157,8 @@ def exploring(
         looked(root, shots, each) if isinstance(each, str) else each
         for each in verifier
     ]
-    moves: list[Move] = [planned(PLAN), ASSERT, *answers[:1], FINISH, *answers[1:]]
-    client = Scripted(*moves)
+    moves = [planned(PLAN), ASSERT, *answers[:1], FINISH, *answers[1:]]
+    client = Scripted(*(move for move in moves if move is not None))
     replaying: list[Replaying] = []
     confirming: list[tuple[int, int]] = []
 
@@ -229,6 +229,36 @@ def test_the_badge_spec_compiles_to_one_model_verify_on_its_marked_expectation(
     }
     assert script.targets["t1"].semantic == MEANING
     assert script.confirmed is True
+    assert set(script.compiled_by.models) == {"navigator", "verifier"}
+
+
+def test_a_script_only_finishs_look_decided_names_the_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    send = CDPSession.send
+    captures: list[str] = []
+
+    async def refusing_the_first(
+        devtools: CDPSession, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        if method == "Page.captureScreenshot":
+            captures.append(method)
+            if len(captures) == 1:
+                raise Error("Protocol error (Page.captureScreenshot): refused")
+        return await send(devtools, method, params)
+
+    monkeypatch.setattr(CDPSession, "send", refusing_the_first)
+
+    # The binding's screenshot is withheld, so its look asks nothing.
+    run = exploring(tmp_path / "qa", "green", None, "pass")
+
+    assert (run.run.outcome, written(run.run)["published"]) == ("compiled", "confirmed")
+    # The plan, the binding and finish, whose look asks the one verifier call.
+    assert [c["role"] for c in costs(run.record)] == [*["navigator"] * 3, "verifier"]
+    assert [
+        f for f in in_part(run.record, "attempt-1/verified") if f.endswith(".png")
+    ] == ["a1-2/screenshot.png"]
+    script = load_compiled(run.published, CONFIG)
     assert set(script.compiled_by.models) == {"navigator", "verifier"}
 
 
