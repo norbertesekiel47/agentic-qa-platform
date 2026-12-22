@@ -638,6 +638,35 @@ def test_a_probe_the_path_creates_is_offered_once_it_answers_200(
     assert app.probe_reads == {"count": 9}
 
 
+def test_late_options_number_on_from_those_already_offered(
+    app: App, tmp_path: Path
+) -> None:
+    # The late probe comes first in the plan, so its options follow the
+    # other's by when they were offered, not by the plan's order.
+    app.created["count"] = "/write/save"
+    app.probe_bodies["stock"] = [b'{"total": 5, "size": 3}']
+    declared = '  probes: { count: "GET /probe/count", stock: "GET /probe/stock" }\n'
+    plan = plan_of(probe_check(), probe_check("stock", 3))
+    client = Scripted(planned(plan), CLICK, check("o3"), check("o2", "a2"), SAVED)
+
+    run = probed(app, tmp_path, client, RESET + declared)
+
+    early = "o1 stock $.total\no2 stock $.size\n"
+    assert blocks(client, "probes") == [
+        early + AWAITING,
+        *[early + "o3 count $.count"] * 3,
+    ]
+    assert blocks(client, "results")[2:] == [
+        BOUND,
+        "a2 is bound, and on this page it is pass",
+    ]
+    assert (run.outcome, written(run)["published"]) == ("compiled", "confirmed")
+    assert [
+        (each.model_dump()["probe"], each.model_dump()["json_path"])
+        for each in published(tmp_path).assertions
+    ] == [("count", "$.count"), ("stock", "$.size")]
+
+
 def test_late_probe_options_carry_no_value_to_the_model(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
