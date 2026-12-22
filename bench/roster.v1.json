@@ -4,11 +4,69 @@
     "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
     "round": 35052100,
     "time": "2026-12-22T17:14:24Z",
-    "url": "https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/35052100"
+    "url": "https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/35052100",
+    "signature": "abf487b528849128ecb97a9e5fbb2c8c16cc245672c5de80648d6ecdc467a57ce3d16645013790d70c7a651dc7c9729f",
+    "randomness": "b5c908c8de164765452a5a6b95ef28a7fe5600ec8d56ca173fdea7745c349a73"
   },
-  "ten_step_specs": {},
-  "mixed_specs": {},
-  "twin_specs": [],
+  "ten_step_specs": {
+    "conduit": [
+      "publish-article",
+      "retag-article"
+    ],
+    "medusa": [
+      "checkout-address",
+      "checkout-shipping",
+      "guest-checkout",
+      "declined-card",
+      "manage-addresses"
+    ]
+  },
+  "mixed_specs": {
+    "conduit": [
+      "update-settings",
+      "retag-article",
+      "delete-comment",
+      "failed-sign-in"
+    ],
+    "medusa": [
+      "filter-products",
+      "add-to-cart",
+      "update-cart",
+      "checkout-shipping",
+      "guest-checkout",
+      "declined-card",
+      "browse-category"
+    ]
+  },
+  "twin_specs": [
+    {
+      "id": "login-model",
+      "app": "conduit",
+      "twin_of": "login",
+      "cases": [
+        "conduit-bug-005"
+      ],
+      "batch": "#381"
+    },
+    {
+      "id": "update-settings-model",
+      "app": "conduit",
+      "twin_of": "update-settings",
+      "cases": [
+        "conduit-bug-012"
+      ],
+      "batch": "#381"
+    },
+    {
+      "id": "failed-sign-in-model",
+      "app": "conduit",
+      "twin_of": "failed-sign-in",
+      "cases": [
+        "conduit-bug-025"
+      ],
+      "batch": "#383"
+    }
+  ],
   "specs": {
     "conduit": {
       "login": {
@@ -178,6 +236,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "conduit-article-meta",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "read-article"
@@ -192,6 +251,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "conduit-article-page",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "read-article",
@@ -211,6 +271,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "conduit-favorites",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "favorite-article"
@@ -225,6 +286,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "conduit-editor",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "publish-article"
@@ -239,6 +301,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "conduit-header",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "login"
@@ -253,6 +316,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "conduit-sign-up",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "register"
@@ -267,6 +331,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "conduit-sign-up",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "register"
@@ -281,6 +346,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "conduit-settings-save",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "update-settings"
@@ -295,6 +361,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "conduit-settings-save",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "update-settings"
@@ -309,6 +376,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "conduit-settings-save",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "update-settings"
@@ -323,6 +391,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "conduit-follow",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "follow-author"
@@ -337,6 +406,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "conduit-profile-page",
+      "split": "dev",
       "batch": "#381",
       "specs": [
         "update-settings"
@@ -351,6 +421,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "conduit-feed-pages",
+      "split": "test",
       "batch": "#382",
       "specs": [
         "page-through-articles"
@@ -365,6 +436,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "conduit-feed-pages",
+      "split": "test",
       "batch": "#382",
       "specs": [
         "page-through-articles"
@@ -379,6 +451,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "conduit-article-preview",
+      "split": "test",
       "batch": "#382",
       "specs": [
         "retag-article"
@@ -393,6 +466,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "conduit-article-edit",
+      "split": "dev",
       "batch": "#382",
       "specs": [
         "retag-article"
@@ -407,6 +481,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "conduit-article-delete",
+      "split": "dev",
       "batch": "#382",
       "specs": [
         "delete-article"
@@ -421,6 +496,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "conduit-article-delete",
+      "split": "dev",
       "batch": "#382",
       "specs": [
         "delete-article"
@@ -435,6 +511,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "conduit-tag-feed",
+      "split": "test",
       "batch": "#382",
       "specs": [
         "retag-article"
@@ -449,6 +526,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "conduit-comment-delete",
+      "split": "test",
       "batch": "#383",
       "specs": [
         "delete-comment"
@@ -463,6 +541,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "conduit-comment-delete",
+      "split": "test",
       "batch": "#383",
       "specs": [
         "delete-comment"
@@ -477,6 +556,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "conduit-sign-in",
+      "split": "test",
       "batch": "#383",
       "specs": [
         "failed-sign-in"
@@ -491,6 +571,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "conduit-sign-in",
+      "split": "test",
       "batch": "#383",
       "specs": [
         "failed-sign-in"
@@ -505,6 +586,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "conduit-error-list",
+      "split": "dev",
       "batch": "#383",
       "specs": [
         "failed-sign-in"
@@ -519,6 +601,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "conduit-error-list",
+      "split": "dev",
       "batch": "#383",
       "specs": [
         "failed-sign-in"
@@ -532,6 +615,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-comment-form",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "post-comment"
@@ -545,6 +629,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-article-actions",
+      "split": "dev",
       "batch": "pilot",
       "specs": [
         "favorite-article"
@@ -558,6 +643,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-settings-save",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "update-settings"
@@ -571,6 +657,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-follow",
+      "split": "test",
       "batch": "#381",
       "specs": [
         "follow-author"
@@ -584,6 +671,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-feed-pages",
+      "split": "test",
       "batch": "#382",
       "specs": [
         "page-through-articles"
@@ -597,6 +685,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-tag-feed",
+      "split": "test",
       "batch": "#382",
       "specs": [
         "retag-article"
@@ -610,6 +699,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-comment-delete",
+      "split": "test",
       "batch": "#383",
       "specs": [
         "delete-comment"
@@ -623,6 +713,7 @@
       "app": "conduit",
       "kind": "benign",
       "family": "conduit-log-out",
+      "split": "dev",
       "batch": "#383",
       "specs": [
         "failed-sign-in"
@@ -638,6 +729,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "medusa-card-price",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "filter-products"
@@ -652,6 +744,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "medusa-store-filters",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "filter-products"
@@ -666,6 +759,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "medusa-store-sort",
+      "split": "dev",
       "batch": "#384",
       "specs": [
         "sort-products"
@@ -680,6 +774,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "medusa-variant-picker",
+      "split": "dev",
       "batch": "#384",
       "specs": [
         "choose-variant",
@@ -695,6 +790,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "medusa-product-photos",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "product-details"
@@ -709,6 +805,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "medusa-product-cards",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "product-details"
@@ -723,6 +820,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "medusa-product-info",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "product-details"
@@ -737,6 +835,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "medusa-cart-remove",
+      "split": "dev",
       "batch": "#385",
       "specs": [
         "remove-from-cart"
@@ -751,6 +850,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "medusa-cart-quantity",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "update-cart"
@@ -765,6 +865,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "medusa-cart-dropdown",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "add-to-cart"
@@ -779,6 +880,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "medusa-cart-totals",
+      "split": "dev",
       "batch": "#385",
       "specs": [
         "update-cart"
@@ -793,6 +895,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "medusa-cart-summary",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "update-cart"
@@ -807,6 +910,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "medusa-cart-dropdown",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "add-to-cart"
@@ -821,6 +925,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "medusa-promotion",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "update-cart"
@@ -835,6 +940,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "medusa-address-step",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "checkout-address"
@@ -849,6 +955,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "medusa-address-step",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "checkout-address"
@@ -863,6 +970,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "medusa-delivery-step",
+      "split": "dev",
       "batch": "#386",
       "specs": [
         "checkout-shipping"
@@ -877,6 +985,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "medusa-place-order",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "guest-checkout",
@@ -892,6 +1001,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "medusa-payment-step",
+      "split": "dev",
       "batch": "#386",
       "specs": [
         "guest-checkout",
@@ -907,6 +1017,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "medusa-place-order",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "declined-card"
@@ -921,6 +1032,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "medusa-place-order",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "declined-card"
@@ -935,6 +1047,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "medusa-sign-in",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "sign-in"
@@ -949,6 +1062,7 @@
       "kind": "bug",
       "category": "functional",
       "family": "medusa-address-edit",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "manage-addresses"
@@ -963,6 +1077,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "medusa-address-add",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "manage-addresses"
@@ -977,6 +1092,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "medusa-address-add",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "manage-addresses"
@@ -991,6 +1107,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "medusa-order-items",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "order-history"
@@ -1005,6 +1122,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "medusa-order-details",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "order-history"
@@ -1019,6 +1137,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "medusa-order-open",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "order-history",
@@ -1034,6 +1153,7 @@
       "kind": "bug",
       "category": "backend_5xx",
       "family": "medusa-category-open",
+      "split": "dev",
       "batch": "#388",
       "specs": [
         "browse-category"
@@ -1048,6 +1168,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "medusa-region-switch",
+      "split": "dev",
       "batch": "#388",
       "specs": [
         "switch-region"
@@ -1062,6 +1183,7 @@
       "kind": "bug",
       "category": "js_error",
       "family": "medusa-search-drawer",
+      "split": "test",
       "batch": "#388",
       "specs": [
         "search-products"
@@ -1076,6 +1198,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "medusa-category-page",
+      "split": "test",
       "batch": "#388",
       "specs": [
         "browse-category"
@@ -1090,6 +1213,7 @@
       "kind": "bug",
       "category": "visual",
       "family": "medusa-search-drawer",
+      "split": "test",
       "batch": "#388",
       "specs": [
         "search-products"
@@ -1104,6 +1228,7 @@
       "kind": "bug",
       "category": "broken_flow",
       "family": "medusa-region-switch",
+      "split": "dev",
       "batch": "#388",
       "specs": [
         "switch-region"
@@ -1118,6 +1243,7 @@
       "kind": "bug",
       "category": "data_display",
       "family": "medusa-card-price",
+      "split": "test",
       "batch": "#388",
       "specs": [
         "browse-category"
@@ -1131,6 +1257,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-product-cards",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "product-details"
@@ -1144,6 +1271,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-store-filters",
+      "split": "test",
       "batch": "#384",
       "specs": [
         "filter-products"
@@ -1158,6 +1286,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-variant-picker",
+      "split": "dev",
       "batch": "#384",
       "specs": [
         "choose-variant",
@@ -1172,6 +1301,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-cart-quantity",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "update-cart"
@@ -1185,6 +1315,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-promotion",
+      "split": "test",
       "batch": "#385",
       "specs": [
         "update-cart"
@@ -1198,6 +1329,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-address-step",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "checkout-address",
@@ -1214,6 +1346,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-place-order",
+      "split": "test",
       "batch": "#386",
       "specs": [
         "guest-checkout",
@@ -1228,6 +1361,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-sign-in",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "sign-in",
@@ -1243,6 +1377,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-address-add",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "manage-addresses"
@@ -1257,6 +1392,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-order-open",
+      "split": "test",
       "batch": "#387",
       "specs": [
         "order-history"
@@ -1270,6 +1406,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-side-menu",
+      "split": "dev",
       "batch": "#388",
       "specs": [
         "switch-region",
@@ -1285,6 +1422,7 @@
       "app": "medusa",
       "kind": "benign",
       "family": "medusa-category-open",
+      "split": "dev",
       "batch": "#388",
       "specs": [
         "browse-category"
