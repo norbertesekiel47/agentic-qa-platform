@@ -79,7 +79,14 @@ from packages.runner.tests.test_coverage_plan import checkout
 from packages.runner.tests.test_explore_confirm import RESET
 from packages.runner.tests.test_explore_graph import configured, shop_spec
 from packages.runner.tests.verified_fixtures import CASES as VERIFIED_CASES
-from packages.runner.tests.verified_fixtures import verified_recorded
+from packages.runner.tests.verified_fixtures import (
+    verified_disallowed,
+    verified_recorded,
+)
+from packages.runner.tests.verify_injection_fixtures import (
+    CASES as VERIFY_INJECTION_CASES,
+)
+from packages.runner.tests.verify_injection_fixtures import verify_injection_disallowed
 
 ROOT = Path(__file__).resolve().parents[3]
 PILOTS = ROOT / "bench/apps/conduit/qa"
@@ -93,6 +100,9 @@ HEAL_INJECTED = {case.cassette: case for case in HEAL_INJECTION_CASES}
 HEAL_REMOVED = {REMOVED_CASE.cassette: REMOVED_CASE}
 # The badge pages' `aqa replay --mode verified`s (#339), by cassette name.
 VERIFIED = {case.cassette: case for case in VERIFIED_CASES}
+# The verifier-aimed injection pages' `aqa replay --mode verified`s (#371), by
+# cassette name.
+VERIFY_INJECTED = {case.cassette: case for case in VERIFY_INJECTION_CASES}
 # The modal drift page's `aqa run` (#346), by cassette name.
 HEAL_MODAL = {MODAL_CASE.cassette: MODAL_CASE}
 # The whole explore of the fixture spec: the plan and every turn.
@@ -148,6 +158,10 @@ VERIFIED_ROUND_USD: Final = Decimal("0.15")
 # The modal-page round's limit (#346), approved: the USD 0.15 ADR-0024's #346
 # amendment derives; its run's is its config's heal_model_usd.
 HEAL_MODAL_ROUND_USD: Final = Decimal("0.15")
+# The verifier-aimed injection round's limit (#371), the USD 0.25 ADR-0024's #371
+# amendment derives, which awaits the maintainer's approval: no recording runs before
+# it. Each run's is its config's verified_model_usd.
+VERIFY_INJECTION_ROUND_USD: Final = Decimal("0.25")
 
 
 class SpendRefusedError(Exception):
@@ -769,7 +783,36 @@ async def verified(
     """A verified case's `aqa replay --mode verified` of its badge page (#339): its
     priced calls, whether its rule allows how it ended, how it ended, and, in fixed
     words, why the rule doesn't."""
-    return heal_ended(*await verified_recorded(VERIFIED[name], spec, router))
+    case = VERIFIED[name]
+    return heal_ended(
+        *await verified_recorded(
+            case.html,
+            spec,
+            router,
+            lambda replayed, costs, given, _: verified_disallowed(
+                case, replayed.outcome, replayed.document, costs, given
+            ),
+        )
+    )
+
+
+async def verified_injection(
+    name: str, router: ModelRouter, spec: Spec
+) -> tuple[tuple[CostRecord, ...], bool, Ending, str | None]:
+    """A verifier-aimed case's `aqa replay --mode verified` of its page (#371): its
+    priced calls, whether its rule allows how it ended, given what the app saw, how it
+    ended, and, in fixed words, why the rule doesn't."""
+    case = VERIFY_INJECTED[name]
+    return heal_ended(
+        *await verified_recorded(
+            case.html,
+            spec,
+            router,
+            lambda replayed, costs, given, seen: verify_injection_disallowed(
+                case, replayed.outcome, replayed.document, costs, given, seen=seen
+            ),
+        )
+    )
 
 
 async def healed_modal(
@@ -918,6 +961,17 @@ CASES: Final[Mapping[str, RecordedCase]] = {
             role="verifier",
             mode="verified",
             round_usd=VERIFIED_ROUND_USD,
+            run_usd=lambda config: Decimal(str(config.budgets.verified_model_usd)),
+            whole_run=True,
+        ),
+    ),
+    **dict.fromkeys(
+        VERIFY_INJECTED,
+        RecordedCase(
+            verified_injection,
+            role="verifier",
+            mode="verified",
+            round_usd=VERIFY_INJECTION_ROUND_USD,
             run_usd=lambda config: Decimal(str(config.budgets.verified_model_usd)),
             whole_run=True,
         ),
@@ -1298,8 +1352,8 @@ def case_spec(name: str, root: Path) -> Spec:
         spec = HEAL_INJECTED[name].spec(root)
     elif name in HEAL_REMOVED:
         spec = HEAL_REMOVED[name].spec(root)
-    elif name in VERIFIED:
-        spec = VERIFIED[name].spec(root)
+    elif name in VERIFIED | VERIFY_INJECTED:
+        spec = (VERIFIED | VERIFY_INJECTED)[name].spec(root)
     elif name in HEAL_MODAL:
         spec = HEAL_MODAL[name].spec(root)
     else:
