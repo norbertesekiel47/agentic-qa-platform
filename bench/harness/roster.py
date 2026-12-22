@@ -106,6 +106,7 @@ class Case(StrictModel):
     specs: Annotated[ListOf[Name], Field(min_length=1)]
     idea: Line
     plant: Annotated[ListOf[Line], Field(min_length=1)]
+    note: Line | None = None
 
 
 class Twin(StrictModel):

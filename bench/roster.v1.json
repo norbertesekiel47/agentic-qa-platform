@@ -24,6 +24,7 @@
   "mixed_specs": {
     "conduit": [
       "update-settings",
+      "follow-author",
       "retag-article",
       "delete-comment",
       "failed-sign-in"
@@ -102,7 +103,8 @@
       "update-settings": {
         "batch": "#381",
         "planned_steps": 7,
-        "flow": "A reader signs in, changes their username and bio in Settings and lands on their updated profile"
+        "flow": "A reader signs in, changes their username and bio in Settings and lands on their updated profile",
+        "needs": "#369: explore can't compile a pixel_diff yet, and the look of the profile page's header needs one"
       },
       "follow-author": {
         "batch": "#381",
@@ -150,12 +152,14 @@
       "product-details": {
         "batch": "#384",
         "planned_steps": 1,
-        "flow": "A shopper opens the sweatpants from the store and sees their name, photos, description, price and options"
+        "flow": "A shopper opens the sweatpants from the store and sees their name, photos, description, price and options",
+        "needs": "#369: explore can't compile a pixel_diff yet, and the look of a photo needs one. #379's committed dump must also keep each photo's ID, file and order, because the photo frames differ only by ID: a regenerated dump gives new IDs"
       },
       "choose-variant": {
         "batch": "#384",
         "planned_steps": 2,
-        "flow": "A shopper picks a color and a size of the T-shirt other than the preselected ones, and both show as chosen"
+        "flow": "A shopper picks the T-shirt's other color and the size that costs more, and the page shows that size's price",
+        "needs": "A seed that prices one T-shirt size, not the preselected one, above the others (#379); the store list then shows the T-shirt's price as a range"
       },
       "add-to-cart": {
         "batch": "#385",
@@ -216,7 +220,8 @@
       "search-products": {
         "batch": "#388",
         "planned_steps": 2,
-        "flow": "A shopper opens the search drawer, types a product's name and sees it in the results"
+        "flow": "A shopper opens the search drawer, types a product's name and sees it in the results",
+        "needs": "#369: explore can't compile a pixel_diff yet, and the look of a search result needs one"
       },
       "switch-region": {
         "batch": "#388",
@@ -226,7 +231,8 @@
       "browse-category": {
         "batch": "#388",
         "planned_steps": 1,
-        "flow": "A shopper opens the Sweatshirts category from the footer and sees its heading, product and price"
+        "flow": "A shopper opens the Sweatshirts category from the footer and sees its heading, product and price",
+        "needs": "#369: explore can't compile a pixel_diff yet, and the look of the category's heading needs one"
       }
     }
   },
@@ -257,6 +263,7 @@
         "read-article",
         "favorite-article",
         "publish-article",
+        "follow-author",
         "retag-article",
         "delete-article",
         "delete-comment"
@@ -264,7 +271,8 @@
       "idea": "After rendering, the article page throws a TypeError when the latest commenter has no bio or there are no comments",
       "plant": [
         "frontend/src/app/features/article/pages/article/article.component.ts"
-      ]
+      ],
+      "note": "In the seed it throws on four of anna's five articles, all but Welcome to Conduit, so follow-author opens one of those four."
     },
     "conduit-bug-003": {
       "app": "conduit",
@@ -842,7 +850,7 @@
       ],
       "idea": "Removing one of two items from the cart removes the other one",
       "plant": [
-        "apps/storefront/src/modules/cart/components/item/index.tsx"
+        "apps/storefront/src/modules/cart/templates/items.tsx"
       ]
     },
     "medusa-bug-009": {
@@ -1070,7 +1078,8 @@
       "idea": "Saving an edited address adds a second address and leaves the first as it was",
       "plant": [
         "apps/storefront/src/lib/data/customer.ts"
-      ]
+      ],
+      "note": "The new city does show, on the extra address, so the spec must expect the old city to be gone, or exactly two addresses at the end, which needs a count probe."
     },
     "medusa-bug-024": {
       "app": "medusa",
@@ -1115,7 +1124,8 @@
       "idea": "An order's details show each item's quantity as one more than was ordered",
       "plant": [
         "apps/storefront/src/modules/order/components/item/index.tsx"
-      ]
+      ],
+      "note": "order-history's flow doesn't mention quantity, so its spec must expect it. The order's confirmation page uses the same component, so guest-checkout becomes a target if it checks quantity."
     },
     "medusa-bug-027": {
       "app": "medusa",
@@ -1191,7 +1201,8 @@
       "idea": "Typing in the search drawer throws a TypeError, so the results never show",
       "plant": [
         "apps/storefront/src/modules/layout/components/search/index.tsx"
-      ]
+      ],
+      "note": "Throw after the typed text is stored. If the handler throws first, React puts the old text back, so the flow stops at the typing and never reaches the missing results."
     },
     "medusa-bug-032": {
       "app": "medusa",

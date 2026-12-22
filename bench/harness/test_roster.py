@@ -348,6 +348,19 @@ class DrawnRosterTest(unittest.TestCase):
             names = ", ".join(f"`{spec}`" for spec in listed)
             self.assertIn(names, " ".join(readme.split()))
 
+    def test_the_readme_says_what_the_draw_decided(self) -> None:
+        readme = " ".join((REPO / "bench/README.md").read_text().split())
+        bugs = [
+            c["family"]
+            for c in self.cases
+            if (c["split"], c["kind"]) == ("test", "bug")
+        ]
+        self.assertIn(
+            f"The {len(bugs)} of them come from {len(set(bugs))} families", readme
+        )
+        self.assertEqual({t["app"] for t in self.data["twin_specs"]}, {"conduit"})
+        self.assertIn("Every `visual: model` twin is Conduit's", readme)
+
     def test_the_pilot_is_all_dev(self) -> None:
         pilot = [c["split"] for c in self.cases if c["batch"] == "pilot"]
         self.assertEqual(pilot, ["dev"] * 7)
