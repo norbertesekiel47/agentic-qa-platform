@@ -103,3 +103,14 @@ TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, an
 - **Consequences:**
   - It supersedes, without editing them: this ADR's "Not yet in CI: … the benchmark smoke, at M3 with the `bench/` runner", which is now M5; and ADR-0015's 2026-09-27 amendment's "for building and PR smoke tests", in so far as the dev split's PR smoke waits for M5.
   - TESTING.md §1, §5 and §8 and ROADMAP's M5 say so.
+
+## Amendment (2026-12-22): orjson is locked out, not waived
+
+- **Context:** four new advisories against orjson turned `dependency-audit` red on every pull request (#404). At `main`'s `0e61a9b7`, `audit-lockfile.sh` with osv-scanner 2.6.0 lists PYSEC-2026-4403 at CVSS 8.2, 4404 at 8.4, 4405 at 6.8 and 4406 at 9.8 against the locked 3.12.0. No fixed release exists: 3.13.0, the latest, is affected too. orjson came in only through langsmith and langgraph-sdk; nothing of ours imports it.
+- **Options:** (1) four waivers until 2027-01-10, each with its Exceptions row; (2) the langsmith and langgraph-sdk releases that require `meteorjson`, Trail of Bits' patched fork of orjson, instead.
+- **Decision:** 2, the maintainer's choice on 2026-12-22. A waiver would have kept a library with a critical, publicly demonstrated memory-corruption bug in the runner's process. The maintainer delegated the rest to the factory orchestrator, which accepted the fork's three advisories (below).
+- **Consequences:**
+  - No waiver exists, so `osv-scanner.toml` stays empty.
+  - We now depend on a temporary fork. Trail of Bits promises security fixes until 2027-05-31, and guarantees neither support nor a handoff after that ([their post, 2026-12-10](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)). TECH_STACK.md §7 says what to check before then.
+  - `meteorjson` 3.13.0, its only release on 2026-12-22, has [three published medium advisories](https://github.com/trailofbits/meteorjson/security/advisories) with no score and no fixed release: GHSA-qqhf-38q8-r27p, GHSA-qrww-563p-hxwh and GHSA-42ff-wvjr-wm4m. orjson 3.12.0 has the same bugs. OSV doesn't list the three yet; if it imports one unscored, `dependency-audit` fails until a fixed release is locked (#411).
+  - The audit won't raise that date: it can't flag an unmaintained package that has no advisory.

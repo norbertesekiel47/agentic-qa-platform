@@ -208,13 +208,16 @@ def _prepare(
         raise ValueError(f"{root}: uncommitted changes, so no report could cite it")
     if out.exists() or args.repeat < 1:
         raise ValueError(f"{out}: exists" if out.exists() else "--repeat below 1")
-    origin = flags.stack_for(app).host_origin
+    stack = flags.stack_for(app)
     loaded = sorted(manifest.load(root).cases.items())
     cases = tuple(c for _, c in loaded if c.app == app and c.split == "dev")
     qa = root / manifest.APPS / app / "qa"
     compiled = args.compiled_dir or qa / ".compiled"
-    pilots = load_pilots(qa, compiled, args.spec, origin=origin)
-    patches = _patches(folder, cases, pilots, origin)
+    origin, base_origin = stack.host_origin, stack.default_origin
+    pilots = load_pilots(
+        qa, compiled, args.spec, origin=origin, base_origin=base_origin
+    )
+    patches = _patches(folder, cases, pilots, origin=origin, base_origin=base_origin)
     hashes = {"manifest": _sha256(root / manifest.MANIFEST)}
     for pilot in pilots:
         spec = _id(pilot)
@@ -239,10 +242,13 @@ def _patches(
     directory: Path | None,
     cases: Sequence[Case],
     pilots: Sequence[PilotInput],
+    *,
     origin: str,
+    base_origin: str,
 ) -> dict[tuple[str, str], PilotInput]:
     """Each file in `directory`, named `<case>.<spec>.json` for a selected
-    spec's drift_consistent row, applied in memory, then admitted on `origin`."""
+    spec's drift_consistent row, applied in memory, then admitted on `origin`
+    from a base_url that is `base_origin`."""
     if directory is None:
         return {}
     by_id = {_id(p): p for p in pilots}
@@ -266,7 +272,9 @@ def _patches(
         # Raised outside the handler, so the patch's own error isn't kept.
         if candidate is None:
             raise ValueError(f"{path}: invalid patch")
-        admit = partial(validate_pilot, source=path, origin=origin)
+        admit = partial(
+            validate_pilot, source=path, origin=origin, base_origin=base_origin
+        )
         patches[key] = admit(pilot.spec, pilot.config, candidate)
     return patches
 
@@ -293,8 +301,10 @@ def main(
     try:
         run = _prepare(args, docker or flags.LocalDocker(), replay, source)
     except (ValueError, flags.FlagError, manifest.ManifestError, *FAILURES) as error:
-        # Ours name a path and a fixed category; the others can quote input.
-        shown = str(error) if isinstance(error, ValueError) else type(error).__name__
+        # Ours name a path or a variable and a fixed category; the others can
+        # quote input.
+        ours = isinstance(error, (ValueError, flags.StackVariableError))
+        shown = str(error) if ours else type(error).__name__
         print(f"error: {shown}", file=sys.stderr)
         return 12 if isinstance(error, UnusableSecretError) else 2
     try:
