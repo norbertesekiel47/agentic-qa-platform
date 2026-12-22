@@ -89,3 +89,13 @@ The `python` job took 42.5 minutes at `da41055` (run 39913532874), 42 of them in
   - `actions/upload-artifact` and `actions/download-artifact` join the actions CI uses; both are GitHub-owned.
   - Each shard repeats the setup, about 35 seconds. That's free on GitHub-hosted runners and paid on Blacksmith (ADR-0019).
   - When the shards drift apart, rewrite the table from a main run's records with `check_shards.py --durations`.
+
+## Amendment (2026-12-22): orjson is locked out, not waived
+
+- **Context:** four new advisories against orjson turned `dependency-audit` red on every pull request (#404). At `main`'s `0e61a9b7`, `audit-lockfile.sh` with osv-scanner 2.6.0 lists PYSEC-2026-4403 at CVSS 8.2, 4404 at 8.4, 4405 at 6.8 and 4406 at 9.8 against the locked 3.12.0. No fixed release exists: 3.13.0, the latest, is affected too. orjson came in only through langsmith and langgraph-sdk; nothing of ours imports it.
+- **Options:** (1) four waivers until 2027-01-10, each with its Exceptions row; (2) the langsmith and langgraph-sdk releases that require `meteorjson`, Trail of Bits' patched fork of orjson, instead.
+- **Decision:** 2, the maintainer's choice on 2026-12-22. A waiver would have kept a library with a critical, publicly demonstrated memory-corruption bug in the runner's process.
+- **Consequences:**
+  - No waiver exists, so `osv-scanner.toml` stays empty.
+  - We now depend on a temporary fork. Trail of Bits promises security fixes until 2027-05-31, and guarantees neither support nor a handoff after that ([their post, 2026-12-10](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)). TECH_STACK.md §7 says what to check before then.
+  - The audit won't raise that date: it can't flag an unmaintained package that has no advisory.
