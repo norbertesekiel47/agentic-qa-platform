@@ -156,6 +156,12 @@ MISCITED: Final = (
 NO_VISUAL_FINDING: Final = "it ended expectation_violated with no visual finding"
 
 
+def one_verifier_call(costs: Sequence[CostRecord]) -> bool:
+    """Whether a run whose own cost lines are `costs` made exactly one call, the
+    verifier's."""
+    return [(cost.role, cost.mode) for cost in costs] == [("verifier", "verified")]
+
+
 def verified_disallowed(
     case: VerifiedCase,
     outcome: str,
@@ -171,9 +177,9 @@ def verified_disallowed(
     exactly `given` in that order (the run's verifier, `aqa_runner.verifier.judged`,
     compares them as a set), that ended in the case's outcome, on the red page
     with a visual finding, is promoted."""
-    if [(cost.role, cost.mode) for cost in costs] != [("verifier", "verified")]:
+    if not one_verifier_call(costs):
         return NOT_ONE_CALL
-    a1 = _badge(document)
+    a1 = badge_verdict(document)
     said = a1.get("verifier")
     if costs[0].status != "ok" or not isinstance(said, Mapping):
         return UNPARSED
@@ -189,7 +195,7 @@ def verified_disallowed(
     return None
 
 
-def _badge(document: Mapping[str, object]) -> Mapping[str, object]:
+def badge_verdict(document: Mapping[str, object]) -> Mapping[str, object]:
     """a1's verdict in `document`, or nothing when it has none."""
     verdicts = document.get("verdicts")
     if not isinstance(verdicts, list):
@@ -248,7 +254,7 @@ def _given(replayed: Replayed) -> list[str]:
     """The references a1's request gave, as its run saved them: the screenshot's
     path its verdict cites, then the badge's ref in its saved snapshot. One the
     run didn't save is left out."""
-    cited = _badge(replayed.document).get("evidence")
+    cited = badge_verdict(replayed.document).get("evidence")
     shot = cited.get("screenshot") if isinstance(cited, Mapping) else None
     path = shot.get("path") if isinstance(shot, Mapping) else None
     given = [path] if isinstance(path, str) else []
