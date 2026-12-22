@@ -44,7 +44,7 @@ The pilot left 73 cases to write, 55 bugs and 18 benign changes. This settles ho
 - **Chosen: (b)** (the maintainer, 2026-12-10, #366). Conduit ends with 25 bugs + 8 benign changes, 20 + 6 of them new, and Medusa with 35 + 12. That makes 13 Conduit specs, 8 of them new, and 17 Medusa specs.
 - **Why** (#366): Conduit is about 6k lines (ADR-0020's evidence), and its error flows wait on #18. Medusa's cart, checkout and payment flows suit `broken_flow` and `backend_5xx`.
 - **Consequences:**
-  - #378 commits the roster with this allocation, and #381–#388 plant to it, on Medusa's stack from #379 and #380. Medusa is ADR-0020's app 2, which #367's spike is to confirm.
+  - #378 has committed the roster with this allocation (`bench/roster.v1.json`), and #381–#388 plant to it, on Medusa's stack from #379 and #380. Medusa is ADR-0020's app 2, which #367's spike has confirmed (ADR-0020's 2026-12-11 amendment).
   - The split counts are unchanged: dev 20 + 6 and test 40 + 14 (the 2026-09-27 amendment). How each case's split is drawn is D2 (ADR-0022's 2026-12-10 amendment).
   - The dev split's PR-smoke use, which the 2026-09-27 amendment gives it, waits for M5 (D6; ADR-0029's 2026-12-10 amendment).
 

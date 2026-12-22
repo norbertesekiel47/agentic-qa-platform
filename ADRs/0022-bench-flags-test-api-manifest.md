@@ -85,7 +85,7 @@ The 2026-09-28 amendment's spec-file checks now read each spec through `aqa_core
 
 ## Amendment (2026-12-10): a roster first, a content hash over the test split's cases, and a `--split test` guard (#366, D2)
 
-This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). Today the split hash covers split and family only, and there is no roster and no `--split test` guard: those tickets build them.
+This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). #378 has since committed the roster with its seeded splits (`bench/roster.v1.json`; bench/README.md, *The split draw*). The other two are still to be built: today the split hash covers split and family only, and there is no `--split test` guard.
 
 - **Assignment options** (#366):
   - (a) Roadmap-literal: authors set each case's split as they plant, and one freeze PR checks the counts.
@@ -112,7 +112,9 @@ This settles whether the factory's builder agents may run the benchmark's Docker
   - (b) No: #18, #259, #375, #380 and #381–#388 go `ready-for-human`.
 - **Chosen: (a)** (the maintainer, 2026-12-10, #366): factory builders may run the bench stacks once #368 gives each job its own Compose project and port.
 - **Why** (#366): bench/README requires `toggle.py` output in every pull request that adds or changes cases, and only a run produces it.
-- **Conditions.** The permission holds only once #368 lands. Whether the factory's sandbox permits Docker at all is unverified; #368 checks it.
+- **Conditions.** The permission holds only once #368 lands, and whether the factory's sandbox permits Docker at all was unverified when it was given, for #368 to check. Both have since been settled:
+  - #368 landed on 2026-12-22 (PR #403). `CONDUIT_BENCH_PROJECT` and `CONDUIT_BENCH_PORT` now give a Conduit stack its own Compose project and port. The 2026-12-11 amendment below leaves choosing them per factory job to separate work.
+  - Docker works in a factory worktree. PR #403 shows a live run of two stacks side by side in one, and the factory orchestrator accepted it as the confirmation under the maintainer's delegation.
 
 ## Amendment (2026-12-11): each stack's Compose project and port come from the environment (#368)
 
