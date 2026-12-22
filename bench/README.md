@@ -9,12 +9,15 @@ Planted bugs and benign UI changes in vendored open-source apps, used to measure
 | `harness/` | Our Python harness, a uv workspace member (ADR-0027). `toggle_checks.py` runs in the checks image (`checks.Dockerfile`, `checks-requirements.txt`, `chromium-seccomp.json`) | Yes |
 | `manifest.v1.json` | Ground truth, keyed by case ID (format: DATA_MODEL.md §8) | Yes |
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
+| `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
+| `roster.v1.split.sha256` | The roster's split assignment, hashed as the manifest's is; `--assign` writes it with the draw | Yes |
 
 ## Commands
 
 ```bash
 uv run python bench/harness/manifest.py                # validate the manifest and the split freeze
 uv run python bench/harness/manifest.py --split-hash   # print the hash after a deliberate split change
+uv run python bench/harness/roster.py                  # check the roster: its counts, its draw, its hash, and the manifest against it
 uv run pytest bench/harness                            # harness tests (AGENTS.md §4's test gate runs them too)
 
 uv run python bench/harness/flags.py set <case-id>     # switch the case's app to that case (recreates, reseeds, verifies)
@@ -60,6 +63,54 @@ uv run aqa replay bench/apps/conduit/qa/read-article.spec.md --url http://127.0.
 ```
 
 `aqa replay`, `run` and `explore` don't read the variables. On a port other than 4100, pass the stack's origin as `--url`: the QA project's `base_url` stays `http://127.0.0.1:4100`.
+
+## Roster
+
+`roster.v1.json` fixes every case before it is planted, so planting can't shape the split (#378; the counts are ADR-0015's and the draw ADR-0022's, D1 and D2 in #366). `roster.py` checks it, and `test_roster.py` tests the committed files.
+
+- **Rows, written by hand.** A case has its app, kind, category, family, authoring batch (`pilot`, or the issue that plants it), target specs, a one-line plant idea, and the files the plant is expected to touch, relative to the app's directory. Some have a note for whoever plants them. A spec has its batch, its flow, the number of steps the flow should compile to, and what it needs that the app or the runner doesn't have yet.
+- **Families.** A family is one user action's path through the code: the control, the request it sends and the handler that answers it. Cases that are near-duplicates share one too. A family never spans two splits.
+- **Target specs.** At least one is from the case's own batch. A bug's targets are specs it makes fail: it breaks something the spec expects, or an invariant the spec runs under, such as "no uncaught error". A bug that only stops another spec's flow partway isn't scored there (DATA_MODEL.md §8).
+- **Benign changes.** Each one alters the accessible name, role, test ID, structure or position of an element that its target specs use, and leaves everything they expect true. A change that no target spec's elements would notice is not a case.
+
+### The split draw
+
+- **The seed** is the randomness of one round of drand, a public randomness beacon run by independent organizations: round 35,052,100 of its quicknet chain, published at 2026-12-22 17:14:24 UTC. `roster.v1.json` records the chain's hash, the round, its time, its URL and what it returned. The commit that chose the round also holds the final rows and families, with no split, and was pushed before the round existed, so nobody could know or choose the outcome.
+- **The rule.** The seed is the `randomness` field as the URL returns it: 64 lowercase hexadecimal digits, used as text. The pilot's families stay in dev. The other families, in the order of the sha256 of `<seed>:<family>`, join dev whole when they fit and the rest can still fill dev's 20 bugs and 6 benign changes. Each category gets three dev bugs, and the first two in the order of the sha256 of `<seed>:<category>` get a fourth.
+- **An earlier draft was discarded.** A draft draw with the seed 378 was thrown away before anything was planted, because an independent review then changed the cases and families. Its author had chosen that seed and seen its result, so the final draw takes its seed from a round nobody could predict.
+- **Recording it.** `roster.py --assign` writes the splits once the round's `signature` and `randomness` are in the file. A changed seed, family or split fails the check until `--assign` runs again, which then moves the hash file, so no pull request moves a case unseen.
+- **Spec lists.** `--assign` also writes `ten_step_specs`, every spec planned at 10 or more steps, which the 10-step replay time is measured on; `mixed_specs`, the specs that carry cases from both splits; and `twin_specs`, one `visual: model` twin for each spec that a dev visual case targets, with the batch that writes it. The 30 specs don't count the twins. When a spec's planned steps change, run `--assign` again: it rewrites the list and moves no split.
+
+### Planting a case
+
+A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't. Now that the draw is public, a row's idea changes only for a reason that would hold whichever split the case is in.
+
+An expectation that no check can prove stops its whole spec from compiling, so three kinds need care:
+
+- **A list's order** is proved by a `text_in_target` pattern on the list. The expectation names the items in order.
+- **Readable text** is proved by `contrast_min`. The expectation states the ratio, such as 4.5:1.
+- **An element's look** is proved by `pixel_diff`, which explore compiles once #369 lands. Four bugs need it: conduit-bug-012, medusa-bug-005, medusa-bug-032 and medusa-bug-033. The check targets an element whose size the bug leaves alone, such as the block around it, because a changed size ends the check without a verdict.
+
+### What the results must say
+
+- **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
+- **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
+- **Specs with cases from both splits.** In Conduit: `update-settings`, `follow-author`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
+- **Mechanisms in both splits.** A family keeps one user action's cases together, not one kind of fault, so similar faults sit on both sides. Two pairs are closest, the dev case first: an element stretched over controls (conduit-bug-005 and conduit-bug-014), and text in a gray too light to read (conduit-bug-025 and medusa-bug-027). Both splits also have requests that fail with HTTP 500, TypeErrors thrown after an action worked, TypeErrors that stop one, actions that leave the visitor on a page they should leave, and steps that lead to the wrong page.
+- **The test bugs aren't independent.** The 40 of them come from 27 families, and one cause can decide a whole family.
+- **Model checks are measured on Conduit only.** Every `visual: model` twin is Conduit's, because every dev visual case is, so the verified table says nothing about Medusa.
+- **Heal accuracy leaves out changes our tool correctly ignores.** Every benign case changes something its target specs use, and a plain pass on one counts as a miss.
+- **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks them, and the results say whether it had landed.
+
+### Flows left out
+
+The 30 specs don't cover everything the apps do. What they leave out, and why:
+
+- **Medusa's product page accordion** (Product Information, Shipping & Returns). Its two buttons have no name and are identical, and they open text that never changes.
+- **Medusa's sort by price and price filter.** All four seeded products start at €10, so sorting by price changes nothing and the filter doesn't show. Sorting by title is covered.
+- **Medusa's collections, labels and store pagination.** The seeded store has no collections or tags, and its four products fit on one page.
+- **Medusa's order transfer, email verification and contact pages.** They need email or a second account, or are fixed text.
+- **Other forms of a kind already covered**, left out to keep to 17 Medusa and 13 Conduit specs: Medusa's registration, profile edits, address removal, option filter and language choice; and Conduit's unfavorite, unfollow, Favorited Articles tab and errors on the sign-up and article forms.
 
 ## Pilot acceptance
 
