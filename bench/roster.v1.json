@@ -1,0 +1,1280 @@
+{
+  "schema_version": 1,
+  "seed": "378",
+  "ten_step_specs": {},
+  "twin_specs": [],
+  "specs": {
+    "conduit": {
+      "login": {
+        "batch": "pilot",
+        "planned_steps": 3,
+        "flow": "A seeded author signs in and lands on the home page"
+      },
+      "read-article": {
+        "batch": "pilot",
+        "planned_steps": 1,
+        "flow": "A visitor opens an article from the Global Feed and reads it"
+      },
+      "favorite-article": {
+        "batch": "pilot",
+        "planned_steps": 6,
+        "flow": "A reader signs in, opens an article and favorites it"
+      },
+      "post-comment": {
+        "batch": "pilot",
+        "planned_steps": 6,
+        "flow": "A reader signs in, opens an article and comments on it"
+      },
+      "publish-article": {
+        "batch": "pilot",
+        "planned_steps": 12,
+        "flow": "An author signs in, writes an article with two tags and publishes it"
+      },
+      "register": {
+        "batch": "#381",
+        "planned_steps": 5,
+        "flow": "A visitor opens Sign up from the home page, registers a new account and lands on the home page signed in"
+      },
+      "update-settings": {
+        "batch": "#381",
+        "planned_steps": 7,
+        "flow": "A reader signs in, changes their username and bio in Settings and lands on their updated profile"
+      },
+      "follow-author": {
+        "batch": "#381",
+        "planned_steps": 7,
+        "flow": "A reader signs in, opens an article by anna, follows her, and finds her articles in Your Feed"
+      },
+      "page-through-articles": {
+        "batch": "#382",
+        "planned_steps": 1,
+        "flow": "A visitor turns to page 2 of the Global Feed and sees its two oldest articles"
+      },
+      "retag-article": {
+        "batch": "#382",
+        "planned_steps": 11,
+        "flow": "An author signs in, edits an article's description and adds a tag, then opens that tag's feed from Popular Tags and finds the article there"
+      },
+      "delete-article": {
+        "batch": "#382",
+        "planned_steps": 5,
+        "flow": "A reader signs in, deletes their own article and lands on the home page, which no longer lists it"
+      },
+      "delete-comment": {
+        "batch": "#383",
+        "planned_steps": 5,
+        "flow": "A reader signs in, opens an article and deletes their own comment on it"
+      },
+      "failed-sign-in": {
+        "batch": "#383",
+        "planned_steps": 9,
+        "flow": "A reader logs out from Settings, then signs in with a wrong password and sees why it failed",
+        "needs": "An expected-error declaration (#18): the API answers 401, which the browser logs as a console error"
+      }
+    },
+    "medusa": {
+      "browse-store": {
+        "batch": "#384",
+        "planned_steps": 2,
+        "flow": "A shopper opens the store from the menu and sees the four products with their prices"
+      },
+      "filter-products": {
+        "batch": "#384",
+        "planned_steps": 1,
+        "flow": "A shopper filters the store by the Shirts category and sees only the T-shirt"
+      },
+      "product-details": {
+        "batch": "#384",
+        "planned_steps": 1,
+        "flow": "A shopper opens the sweatpants from the store and sees their name, description, price and options"
+      },
+      "choose-variant": {
+        "batch": "#384",
+        "planned_steps": 2,
+        "flow": "A shopper picks a color and a size of the T-shirt, which makes it ready to add to the cart"
+      },
+      "add-to-cart": {
+        "batch": "#385",
+        "planned_steps": 4,
+        "flow": "A shopper picks a color and a size of the T-shirt, adds it and opens the cart, which holds that variant"
+      },
+      "update-cart": {
+        "batch": "#385",
+        "planned_steps": 4,
+        "flow": "A shopper adds a sweatshirt, opens the cart and changes its quantity to 3, which triples the subtotal"
+      },
+      "apply-promotion": {
+        "batch": "#385",
+        "planned_steps": 6,
+        "flow": "A shopper adds a sweatshirt, opens the cart and applies a promotion code, which lowers the total",
+        "needs": "A seeded promotion code that takes a fixed share off the whole cart; the starter seeds none"
+      },
+      "checkout-address": {
+        "batch": "#386",
+        "planned_steps": 19,
+        "flow": "A guest starts checkout with one shipping address and another billing address, and both show in the address summary"
+      },
+      "checkout-shipping": {
+        "batch": "#386",
+        "planned_steps": 14,
+        "flow": "A guest enters an address, chooses Express Shipping and reaches the payment step with its cost in the total"
+      },
+      "guest-checkout": {
+        "batch": "#386",
+        "planned_steps": 18,
+        "flow": "A guest checks out with a fake card and lands on the order's confirmation, and one order exists",
+        "needs": "The fake card provider (#379) and a read-only probe that counts orders (#193)"
+      },
+      "declined-card": {
+        "batch": "#386",
+        "planned_steps": 18,
+        "flow": "A guest's fake card is declined, so checkout says so on the review step and no order exists",
+        "needs": "The fake card provider (#379) and a read-only probe that counts orders (#193)"
+      },
+      "sign-in": {
+        "batch": "#387",
+        "planned_steps": 3,
+        "flow": "A customer signs in and sees their account overview",
+        "needs": "A seeded customer account"
+      },
+      "manage-addresses": {
+        "batch": "#387",
+        "planned_steps": 15,
+        "flow": "A customer signs in, changes the city of their saved address, then adds a second address",
+        "needs": "A seeded customer account with one saved address"
+      },
+      "order-history": {
+        "batch": "#387",
+        "planned_steps": 5,
+        "flow": "A customer signs in, opens Orders and opens their past order's details",
+        "needs": "A seeded customer account with one past order"
+      },
+      "search-products": {
+        "batch": "#388",
+        "planned_steps": 2,
+        "flow": "A shopper opens the search drawer, types a product's name and sees it in the results"
+      },
+      "switch-region": {
+        "batch": "#388",
+        "planned_steps": 3,
+        "flow": "A shopper on a product page changes the shipping country to Germany in the menu and stays on that product"
+      },
+      "browse-category": {
+        "batch": "#388",
+        "planned_steps": 1,
+        "flow": "A shopper opens the Sweatshirts category from the footer and sees its heading, product and price"
+      }
+    }
+  },
+  "cases": {
+    "conduit-bug-001": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "conduit-article-meta",
+      "batch": "pilot",
+      "specs": [
+        "read-article"
+      ],
+      "idea": "Article dates render in a hard-coded UTC-12 zone, one day early",
+      "plant": [
+        "frontend/src/app/features/article/components/article-meta.component.ts"
+      ]
+    },
+    "conduit-bug-002": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "conduit-article-page",
+      "batch": "pilot",
+      "specs": [
+        "read-article",
+        "favorite-article",
+        "publish-article"
+      ],
+      "idea": "After rendering, the article page throws a TypeError when the latest commenter has no bio or there are no comments",
+      "plant": [
+        "frontend/src/app/features/article/pages/article/article.component.ts"
+      ]
+    },
+    "conduit-bug-003": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "conduit-favorites",
+      "batch": "pilot",
+      "specs": [
+        "favorite-article"
+      ],
+      "idea": "Favoriting an article fails with HTTP 500 (a TypeError in the handler)",
+      "plant": [
+        "backend/server/routes/api/articles/[slug]/favorite/index.post.ts"
+      ]
+    },
+    "conduit-bug-004": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "family": "conduit-editor",
+      "batch": "pilot",
+      "specs": [
+        "publish-article"
+      ],
+      "idea": "Publishing sends the create request twice, so every new article is saved twice",
+      "plant": [
+        "frontend/src/app/features/article/pages/editor/editor.component.ts"
+      ]
+    },
+    "conduit-bug-005": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "family": "conduit-header",
+      "batch": "pilot",
+      "specs": [
+        "login"
+      ],
+      "idea": "The logo link is stretched over the navbar and covers the header's nav links",
+      "plant": [
+        "frontend/src/app/core/layout/header.component.ts"
+      ]
+    },
+    "conduit-bug-006": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "conduit-sign-up",
+      "batch": "#381",
+      "specs": [
+        "register"
+      ],
+      "idea": "Registering a new account fails with HTTP 500",
+      "plant": [
+        "backend/server/routes/api/users/index.post.ts"
+      ]
+    },
+    "conduit-bug-007": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "conduit-sign-up",
+      "batch": "#381",
+      "specs": [
+        "register"
+      ],
+      "idea": "Signing up creates the account but leaves the visitor on the sign-up form",
+      "plant": [
+        "frontend/src/app/core/auth/auth.component.ts"
+      ]
+    },
+    "conduit-bug-008": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "family": "conduit-settings-save",
+      "batch": "#381",
+      "specs": [
+        "update-settings"
+      ],
+      "idea": "Saving the settings keeps the old bio",
+      "plant": [
+        "backend/server/routes/api/user/index.put.ts"
+      ]
+    },
+    "conduit-bug-009": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "conduit-settings-save",
+      "batch": "#381",
+      "specs": [
+        "update-settings"
+      ],
+      "idea": "After saving, the settings page throws a TypeError when the user has no picture",
+      "plant": [
+        "frontend/src/app/features/settings/settings.component.ts"
+      ]
+    },
+    "conduit-bug-010": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "conduit-settings-save",
+      "batch": "#381",
+      "specs": [
+        "update-settings"
+      ],
+      "idea": "The header keeps the old username after the user changes it",
+      "plant": [
+        "frontend/src/app/core/auth/services/user.service.ts"
+      ]
+    },
+    "conduit-bug-011": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "family": "conduit-follow",
+      "batch": "#381",
+      "specs": [
+        "follow-author"
+      ],
+      "idea": "Following an author answers as if it worked but saves nothing, so their articles never reach Your Feed",
+      "plant": [
+        "backend/server/routes/api/profiles/[username]/follow/index.post.ts"
+      ]
+    },
+    "conduit-bug-012": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "family": "conduit-profile-page",
+      "batch": "#381",
+      "specs": [
+        "update-settings"
+      ],
+      "idea": "The profile page's picture points to a file that doesn't exist, so it shows as a broken image",
+      "plant": [
+        "frontend/src/app/features/profile/pages/profile/profile.component.html"
+      ]
+    },
+    "conduit-bug-013": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "family": "conduit-feed-pages",
+      "batch": "#382",
+      "specs": [
+        "page-through-articles"
+      ],
+      "idea": "Page 2 of the feed lists the same articles as page 1",
+      "plant": [
+        "backend/server/routes/api/articles/index.get.ts"
+      ]
+    },
+    "conduit-bug-014": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "family": "conduit-feed-pages",
+      "batch": "#382",
+      "specs": [
+        "page-through-articles"
+      ],
+      "idea": "From page 2 on, the last article is stretched over the page buttons and covers them",
+      "plant": [
+        "frontend/src/app/features/article/components/article-list.component.ts"
+      ]
+    },
+    "conduit-bug-015": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "conduit-article-preview",
+      "batch": "#382",
+      "specs": [
+        "retag-article"
+      ],
+      "idea": "An article's card in a feed shows only the first of its tags",
+      "plant": [
+        "frontend/src/app/features/article/components/article-preview.component.ts"
+      ]
+    },
+    "conduit-bug-016": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "family": "conduit-article-edit",
+      "batch": "#382",
+      "specs": [
+        "retag-article"
+      ],
+      "idea": "Saving an edited article keeps its old description",
+      "plant": [
+        "backend/server/routes/api/articles/[slug]/index.put.ts"
+      ]
+    },
+    "conduit-bug-017": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "conduit-article-delete",
+      "batch": "#382",
+      "specs": [
+        "delete-article"
+      ],
+      "idea": "Deleting an article works but leaves the author on the deleted article's page",
+      "plant": [
+        "frontend/src/app/features/article/pages/article/article.component.ts"
+      ]
+    },
+    "conduit-bug-018": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "conduit-article-delete",
+      "batch": "#382",
+      "specs": [
+        "delete-article"
+      ],
+      "idea": "Deleting an article fails with HTTP 500",
+      "plant": [
+        "backend/server/routes/api/articles/[slug]/index.delete.ts"
+      ]
+    },
+    "conduit-bug-019": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "conduit-tag-feed",
+      "batch": "#382",
+      "specs": [
+        "retag-article"
+      ],
+      "idea": "A tag under Popular Tags opens the Global Feed instead of the tag's feed",
+      "plant": [
+        "frontend/src/app/features/article/pages/home/home.component.html"
+      ]
+    },
+    "conduit-bug-020": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "conduit-comment-delete",
+      "batch": "#383",
+      "specs": [
+        "delete-comment"
+      ],
+      "idea": "Deleting a comment fails with HTTP 500",
+      "plant": [
+        "backend/server/routes/api/articles/[slug]/comments/[id].delete.ts"
+      ]
+    },
+    "conduit-bug-021": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "conduit-comment-delete",
+      "batch": "#383",
+      "specs": [
+        "delete-comment"
+      ],
+      "idea": "Deleting a comment removes it from the page and throws a TypeError",
+      "plant": [
+        "frontend/src/app/features/article/pages/article/article.component.ts"
+      ]
+    },
+    "conduit-bug-022": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "conduit-sign-in",
+      "batch": "#383",
+      "specs": [
+        "failed-sign-in"
+      ],
+      "idea": "After a refused sign-in, the form shows the error and throws a TypeError",
+      "plant": [
+        "frontend/src/app/core/auth/auth.component.ts"
+      ]
+    },
+    "conduit-bug-023": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "conduit-sign-in",
+      "batch": "#383",
+      "specs": [
+        "failed-sign-in"
+      ],
+      "idea": "A refused sign-in sends the visitor to the home page with no error",
+      "plant": [
+        "frontend/src/app/core/auth/auth.component.ts"
+      ]
+    },
+    "conduit-bug-024": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "conduit-error-list",
+      "batch": "#383",
+      "specs": [
+        "failed-sign-in"
+      ],
+      "idea": "A form's error list names the field but leaves out what is wrong with it",
+      "plant": [
+        "frontend/src/app/shared/components/list-errors.component.ts"
+      ]
+    },
+    "conduit-bug-025": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "family": "conduit-error-list",
+      "batch": "#383",
+      "specs": [
+        "failed-sign-in"
+      ],
+      "idea": "A form's error list is drawn in a gray too light to read on the page's white",
+      "plant": [
+        "frontend/src/app/shared/components/list-errors.component.html"
+      ]
+    },
+    "conduit-benign-001": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-comment-form",
+      "batch": "pilot",
+      "specs": [
+        "post-comment"
+      ],
+      "idea": "The comment form's Post Comment button is relabeled Add Comment",
+      "plant": [
+        "frontend/src/app/features/article/pages/article/article.component.ts"
+      ]
+    },
+    "conduit-benign-002": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-article-actions",
+      "batch": "pilot",
+      "specs": [
+        "favorite-article"
+      ],
+      "idea": "The article's favorites count moves out of the Favorite button into a label beside it",
+      "plant": [
+        "frontend/src/app/features/article/pages/article/article.component.ts"
+      ]
+    },
+    "conduit-benign-003": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-settings-save",
+      "batch": "#381",
+      "specs": [
+        "update-settings"
+      ],
+      "idea": "The settings form's Update Settings button is relabeled Save Changes",
+      "plant": [
+        "frontend/src/app/features/settings/settings.component.html"
+      ]
+    },
+    "conduit-benign-004": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-follow",
+      "batch": "#381",
+      "specs": [
+        "follow-author"
+      ],
+      "idea": "The Follow button reads Follow this author instead of naming the author",
+      "plant": [
+        "frontend/src/app/features/profile/components/follow-button.component.ts"
+      ]
+    },
+    "conduit-benign-005": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-feed-pages",
+      "batch": "#382",
+      "specs": [
+        "page-through-articles"
+      ],
+      "idea": "The feed's page buttons read Page 1 and Page 2 instead of 1 and 2",
+      "plant": [
+        "frontend/src/app/features/article/components/article-list.component.ts"
+      ]
+    },
+    "conduit-benign-006": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-tag-feed",
+      "batch": "#382",
+      "specs": [
+        "retag-article"
+      ],
+      "idea": "Each tag under Popular Tags starts with a number sign",
+      "plant": [
+        "frontend/src/app/features/article/pages/home/home.component.html"
+      ]
+    },
+    "conduit-benign-007": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-comment-delete",
+      "batch": "#383",
+      "specs": [
+        "delete-comment"
+      ],
+      "idea": "A comment's trash icon becomes a button that reads Delete",
+      "plant": [
+        "frontend/src/app/features/article/components/article-comment.component.ts"
+      ]
+    },
+    "conduit-benign-008": {
+      "app": "conduit",
+      "kind": "benign",
+      "family": "conduit-logout",
+      "batch": "#383",
+      "specs": [
+        "failed-sign-in"
+      ],
+      "idea": "The settings page's Or click here to logout button is relabeled Sign out",
+      "plant": [
+        "frontend/src/app/features/settings/settings.component.html"
+      ]
+    },
+    "medusa-bug-001": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "medusa-card-price",
+      "batch": "#384",
+      "specs": [
+        "browse-store"
+      ],
+      "idea": "The store lists its prices in US dollars, $10.00 for €10.00",
+      "plant": [
+        "apps/storefront/src/modules/store/components/store-hits/price.tsx"
+      ]
+    },
+    "medusa-bug-002": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "medusa-store-filters",
+      "batch": "#384",
+      "specs": [
+        "filter-products"
+      ],
+      "idea": "Filtering the store by category fails with HTTP 500",
+      "plant": [
+        "apps/backend/src/api/middlewares.ts"
+      ]
+    },
+    "medusa-bug-003": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "family": "medusa-store-filters",
+      "batch": "#384",
+      "specs": [
+        "filter-products"
+      ],
+      "idea": "Ticking a category marks it but doesn't narrow the list of products",
+      "plant": [
+        "apps/storefront/src/modules/store/components/store-refinements/refinement-group.tsx"
+      ]
+    },
+    "medusa-bug-004": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "medusa-variant-picker",
+      "batch": "#384",
+      "specs": [
+        "choose-variant"
+      ],
+      "idea": "Picking the second of a product's two options throws a TypeError after the variant is chosen",
+      "plant": [
+        "apps/storefront/src/modules/products/components/product-actions/index.tsx"
+      ]
+    },
+    "medusa-bug-005": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "family": "medusa-product-layout",
+      "batch": "#384",
+      "specs": [
+        "product-details"
+      ],
+      "idea": "The product page's photo gallery is stretched over the options and the cart button and covers them",
+      "plant": [
+        "apps/storefront/src/modules/products/templates/index.tsx"
+      ]
+    },
+    "medusa-bug-006": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "medusa-product-cards",
+      "batch": "#384",
+      "specs": [
+        "product-details"
+      ],
+      "idea": "A product's card in the store links to a page that doesn't exist",
+      "plant": [
+        "apps/storefront/src/modules/store/components/store-hits/index.tsx"
+      ]
+    },
+    "medusa-bug-007": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "medusa-product-info",
+      "batch": "#384",
+      "specs": [
+        "product-details"
+      ],
+      "idea": "The product page's heading shows the product's handle, sweatpants, instead of its name",
+      "plant": [
+        "apps/storefront/src/modules/products/templates/product-info/index.tsx"
+      ]
+    },
+    "medusa-bug-008": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "family": "medusa-cart-quantity",
+      "batch": "#385",
+      "specs": [
+        "update-cart"
+      ],
+      "idea": "Changing an item's quantity in the cart saves one fewer than the shopper chose",
+      "plant": [
+        "apps/storefront/src/modules/cart/components/item/index.tsx"
+      ]
+    },
+    "medusa-bug-009": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "medusa-cart-quantity",
+      "batch": "#385",
+      "specs": [
+        "update-cart"
+      ],
+      "idea": "Changing an item's quantity in the cart fails with HTTP 500",
+      "plant": [
+        "apps/backend/src/api/middlewares.ts"
+      ]
+    },
+    "medusa-bug-010": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "medusa-cart-dropdown",
+      "batch": "#385",
+      "specs": [
+        "add-to-cart"
+      ],
+      "idea": "The cart dropdown throws a TypeError when an item with more than one option is added",
+      "plant": [
+        "apps/storefront/src/modules/layout/components/cart-dropdown/index.tsx"
+      ]
+    },
+    "medusa-bug-011": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "medusa-cart-totals",
+      "batch": "#385",
+      "specs": [
+        "apply-promotion"
+      ],
+      "idea": "The cart shows the discount but leaves it out of the total",
+      "plant": [
+        "apps/storefront/src/modules/common/components/cart-totals/index.tsx"
+      ]
+    },
+    "medusa-bug-012": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "family": "medusa-cart-summary",
+      "batch": "#385",
+      "specs": [
+        "update-cart"
+      ],
+      "idea": "The cart's Go to checkout button is pushed off the page's right edge",
+      "plant": [
+        "apps/storefront/src/modules/cart/templates/summary.tsx"
+      ]
+    },
+    "medusa-bug-013": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "medusa-cart-dropdown",
+      "batch": "#385",
+      "specs": [
+        "add-to-cart"
+      ],
+      "idea": "The header's Cart link leads to the store instead of the cart",
+      "plant": [
+        "apps/storefront/src/modules/layout/components/cart-dropdown/index.tsx"
+      ]
+    },
+    "medusa-bug-014": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "family": "medusa-promotion",
+      "batch": "#385",
+      "specs": [
+        "apply-promotion"
+      ],
+      "idea": "Applying a promotion code shows no error but adds no discount",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/discount-code/index.tsx"
+      ]
+    },
+    "medusa-bug-015": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "family": "medusa-address-step",
+      "batch": "#386",
+      "specs": [
+        "checkout-address"
+      ],
+      "idea": "A separate billing address is dropped, and the shipping address is saved in its place",
+      "plant": [
+        "apps/storefront/src/lib/data/cart.ts"
+      ]
+    },
+    "medusa-bug-016": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "medusa-address-step",
+      "batch": "#386",
+      "specs": [
+        "checkout-address"
+      ],
+      "idea": "Checkout's address summary swaps the postal code and the city",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/addresses/index.tsx"
+      ]
+    },
+    "medusa-bug-017": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "medusa-delivery-step",
+      "batch": "#386",
+      "specs": [
+        "checkout-shipping"
+      ],
+      "idea": "Continue to payment sends the shopper back to the address step",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/shipping/index.tsx"
+      ]
+    },
+    "medusa-bug-018": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "medusa-place-order",
+      "batch": "#386",
+      "specs": [
+        "guest-checkout"
+      ],
+      "idea": "Placing the order fails with HTTP 500",
+      "plant": [
+        "apps/backend/src/api/middlewares.ts"
+      ]
+    },
+    "medusa-bug-019": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "medusa-payment-step",
+      "batch": "#386",
+      "specs": [
+        "guest-checkout",
+        "declined-card"
+      ],
+      "idea": "Continuing from the payment step to the review throws a TypeError",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/payment/index.tsx"
+      ]
+    },
+    "medusa-bug-020": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "medusa-place-order",
+      "batch": "#386",
+      "specs": [
+        "declined-card"
+      ],
+      "idea": "A declined card sends the shopper back to the cart with no error",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/payment-button/index.tsx"
+      ]
+    },
+    "medusa-bug-021": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "family": "medusa-place-order",
+      "batch": "#386",
+      "specs": [
+        "declined-card"
+      ],
+      "idea": "The Place order button's label has the button's own color, so it can't be read",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/payment-button/index.tsx"
+      ]
+    },
+    "medusa-bug-022": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "medusa-sign-in",
+      "batch": "#387",
+      "specs": [
+        "sign-in"
+      ],
+      "idea": "Signing in with the right password leaves the customer on the sign-in form",
+      "plant": [
+        "apps/storefront/src/lib/data/customer.ts"
+      ]
+    },
+    "medusa-bug-023": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "family": "medusa-address-edit",
+      "batch": "#387",
+      "specs": [
+        "manage-addresses"
+      ],
+      "idea": "Saving an edited address closes the form but keeps the old address",
+      "plant": [
+        "apps/storefront/src/lib/data/customer.ts"
+      ]
+    },
+    "medusa-bug-024": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "medusa-address-add",
+      "batch": "#387",
+      "specs": [
+        "manage-addresses"
+      ],
+      "idea": "Adding an address to the account fails with HTTP 500",
+      "plant": [
+        "apps/backend/src/api/middlewares.ts"
+      ]
+    },
+    "medusa-bug-025": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "medusa-address-add",
+      "batch": "#387",
+      "specs": [
+        "manage-addresses"
+      ],
+      "idea": "Adding an address with no phone number saves it and throws a TypeError",
+      "plant": [
+        "apps/storefront/src/modules/account/components/address-card/add-address.tsx"
+      ]
+    },
+    "medusa-bug-026": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "medusa-order-summary",
+      "batch": "#387",
+      "specs": [
+        "order-history"
+      ],
+      "idea": "An order's summary leaves the shipping cost out of its total",
+      "plant": [
+        "apps/storefront/src/modules/order/components/order-summary/index.tsx"
+      ]
+    },
+    "medusa-bug-027": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "family": "medusa-order-details",
+      "batch": "#387",
+      "specs": [
+        "order-history"
+      ],
+      "idea": "An order's status is drawn in a gray too light to read on the page's white",
+      "plant": [
+        "apps/storefront/src/modules/order/components/order-details/index.tsx"
+      ]
+    },
+    "medusa-bug-028": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "medusa-order-open",
+      "batch": "#387",
+      "specs": [
+        "order-history"
+      ],
+      "idea": "Loading an order's details fails with HTTP 500 in the store API, so its page says it doesn't exist",
+      "plant": [
+        "apps/backend/src/api/middlewares.ts"
+      ]
+    },
+    "medusa-bug-029": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "family": "medusa-category-products",
+      "batch": "#388",
+      "specs": [
+        "browse-category"
+      ],
+      "idea": "Listing a category's products fails with HTTP 500 in the store API",
+      "plant": [
+        "apps/backend/src/api/middlewares.ts"
+      ]
+    },
+    "medusa-bug-030": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "medusa-region-switch",
+      "batch": "#388",
+      "specs": [
+        "switch-region"
+      ],
+      "idea": "Choosing a shipping country saves it and throws a TypeError",
+      "plant": [
+        "apps/storefront/src/modules/layout/components/country-select/index.tsx"
+      ]
+    },
+    "medusa-bug-031": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "family": "medusa-search-drawer",
+      "batch": "#388",
+      "specs": [
+        "search-products"
+      ],
+      "idea": "Typing in the search drawer shows the results and throws a TypeError",
+      "plant": [
+        "apps/storefront/src/modules/layout/components/search/index.tsx"
+      ]
+    },
+    "medusa-bug-032": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "family": "medusa-category-page",
+      "batch": "#388",
+      "specs": [
+        "browse-category"
+      ],
+      "idea": "A category page's heading is drawn in white on the page's white",
+      "plant": [
+        "apps/storefront/src/modules/categories/templates/index.tsx"
+      ]
+    },
+    "medusa-bug-033": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "family": "medusa-search-drawer",
+      "batch": "#388",
+      "specs": [
+        "search-products"
+      ],
+      "idea": "The search drawer's title bar is stretched over the results and covers them",
+      "plant": [
+        "apps/storefront/src/modules/layout/components/search/drawer.tsx"
+      ]
+    },
+    "medusa-bug-034": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "family": "medusa-region-switch",
+      "batch": "#388",
+      "specs": [
+        "switch-region"
+      ],
+      "idea": "Choosing a shipping country sends the shopper to that country's home page instead of the same product",
+      "plant": [
+        "apps/storefront/src/lib/data/cart.ts"
+      ]
+    },
+    "medusa-bug-035": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "family": "medusa-card-price",
+      "batch": "#388",
+      "specs": [
+        "browse-category"
+      ],
+      "idea": "A category page prices its products ten times too high, €100.00 for €10.00",
+      "plant": [
+        "apps/storefront/src/modules/products/components/product-preview/price.tsx"
+      ]
+    },
+    "medusa-benign-001": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-product-cards",
+      "batch": "#384",
+      "specs": [
+        "product-details"
+      ],
+      "idea": "A product's card in the store puts the price before the name",
+      "plant": [
+        "apps/storefront/src/modules/store/components/store-hits/index.tsx"
+      ]
+    },
+    "medusa-benign-002": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-store-filters",
+      "batch": "#384",
+      "specs": [
+        "filter-products"
+      ],
+      "idea": "The category filter's labels lose their product counts",
+      "plant": [
+        "apps/storefront/src/modules/store/components/store-refinements/refinement-group.tsx"
+      ]
+    },
+    "medusa-benign-003": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-variant-picker",
+      "batch": "#384",
+      "specs": [
+        "choose-variant"
+      ],
+      "idea": "The T-shirt's colors read Color Black and Color White instead of Black and White",
+      "plant": [
+        "apps/storefront/src/modules/products/components/product-actions/option-select.tsx"
+      ]
+    },
+    "medusa-benign-004": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-cart-quantity",
+      "batch": "#385",
+      "specs": [
+        "update-cart"
+      ],
+      "idea": "The cart's quantity picker moves under the item's name, labeled Quantity, with a new test ID",
+      "plant": [
+        "apps/storefront/src/modules/cart/components/item/index.tsx"
+      ]
+    },
+    "medusa-benign-005": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-promotion",
+      "batch": "#385",
+      "specs": [
+        "apply-promotion"
+      ],
+      "idea": "The cart's Add Promotion Code(s) control reads Have a discount code?",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/discount-code/index.tsx"
+      ]
+    },
+    "medusa-benign-006": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-address-step",
+      "batch": "#386",
+      "specs": [
+        "checkout-address",
+        "checkout-shipping",
+        "guest-checkout",
+        "declined-card"
+      ],
+      "idea": "The address step's Continue to delivery button is relabeled Save and choose delivery",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/addresses/index.tsx"
+      ]
+    },
+    "medusa-benign-007": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-place-order",
+      "batch": "#386",
+      "specs": [
+        "guest-checkout",
+        "declined-card"
+      ],
+      "idea": "The Place order button is relabeled Complete purchase",
+      "plant": [
+        "apps/storefront/src/modules/checkout/components/payment-button/index.tsx"
+      ]
+    },
+    "medusa-benign-008": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-sign-in",
+      "batch": "#387",
+      "specs": [
+        "sign-in",
+        "manage-addresses",
+        "order-history"
+      ],
+      "idea": "The sign-in form's Sign in button is relabeled Continue",
+      "plant": [
+        "apps/storefront/src/modules/account/components/login/index.tsx"
+      ]
+    },
+    "medusa-benign-009": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-address-add",
+      "batch": "#387",
+      "specs": [
+        "manage-addresses"
+      ],
+      "idea": "The address book's New address tile is relabeled Add another address",
+      "plant": [
+        "apps/storefront/src/modules/account/components/address-card/add-address.tsx"
+      ]
+    },
+    "medusa-benign-010": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-order-open",
+      "batch": "#387",
+      "specs": [
+        "order-history"
+      ],
+      "idea": "An order's See details button is relabeled View order",
+      "plant": [
+        "apps/storefront/src/modules/account/components/order-card/index.tsx"
+      ]
+    },
+    "medusa-benign-011": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-side-menu",
+      "batch": "#388",
+      "specs": [
+        "switch-region"
+      ],
+      "idea": "The header's Menu button is relabeled Browse",
+      "plant": [
+        "apps/storefront/src/modules/layout/components/side-menu/index.tsx"
+      ]
+    },
+    "medusa-benign-012": {
+      "app": "medusa",
+      "kind": "benign",
+      "family": "medusa-footer",
+      "batch": "#388",
+      "specs": [
+        "browse-category"
+      ],
+      "idea": "The footer's category links read Shop Shirts, Shop Sweatshirts and so on",
+      "plant": [
+        "apps/storefront/src/modules/layout/templates/footer/index.tsx"
+      ]
+    }
+  }
+}
