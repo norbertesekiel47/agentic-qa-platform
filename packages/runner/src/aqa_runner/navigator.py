@@ -208,23 +208,32 @@ class ProbeOption:
 @dataclass(frozen=True)
 class Offered:
     """What an attempt's probes offer: each option by its ref, o1, o2, ...,
-    and each probe whose response holds more under paths too long to offer."""
+    each probe whose response holds more under paths too long to offer, and,
+    in plan order, each probe that answered 404 and offers nothing yet,
+    awaiting its options (ADR-0025's #193 amendment)."""
 
     options: Mapping[str, ProbeOption] = field(default_factory=dict)
     cut: tuple[str, ...] = ()
+    awaiting: tuple[str, ...] = ()
 
 
 def probe_listing(offered: Offered, redactor: Redactor) -> Redacted | None:
     """The probes block's text: a line for each option by its ref, then one
-    for each probe that held more than it offers, naming no key, all scanned,
-    so a key holding a bound value shows as its marker. None when the
-    attempt offers none."""
-    if not offered.options:
+    for each probe that held more than it offers, naming no key, then one
+    for each probe awaiting its options, all scanned, so a key holding a
+    bound value shows as its marker. None when the attempt offers none and
+    awaits none."""
+    if not offered.options and not offered.awaiting:
         return None
     lines = [f"{ref} {o.probe} {o.json_path}" for ref, o in offered.options.items()]
     lines.extend(
         f"{probe}: values under paths over {OFFERED_PATH_CHARS} characters aren't offered"
         for probe in offered.cut
+    )
+    lines.extend(
+        f"{probe}: offers no option yet, since it answered 404; it is read again "
+        "before each turn"
+        for probe in offered.awaiting
     )
     return redactor.redact("\n".join(lines))
 
@@ -326,8 +335,8 @@ def navigator_request(
     block follows the log in a turn with planned checks, as every turn of a
     run has. The parts block comes only after a turn whose call listed
     parts, the probes block
-    only in an attempt whose probes offer options, and the confirmation
-    block, first, only in an attempt after a failed confirmation."""
+    only in an attempt whose probes offer options or await them, and the
+    confirmation block, first, only in an attempt after a failed confirmation."""
     checks = (("checks", _check_lines(turn.checks)),) if turn.checks else ()
     parts = (("parts", turn.parts),) if turn.parts else ()
     probes = () if turn.probes is None else (("probes", turn.probes),)
