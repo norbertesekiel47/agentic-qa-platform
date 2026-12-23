@@ -1,3 +1,4 @@
+import json
 import secrets
 import sys
 from collections.abc import AsyncIterator
@@ -11,8 +12,48 @@ from playwright.async_api import Locator as PlaywrightLocator
 
 type BindingMiss = Literal["no region", "outside region", "not the part", "not a leaf"]
 
+# The roles whose accessible name a person reads as the control's label. Any
+# other role is a container or a landmark, whose name, if it has one, is the
+# text inside it, so a name never finds one (ADR-0025).
+NAMED_ROLES = frozenset(
+    {
+        "button",
+        "checkbox",
+        "combobox",
+        "link",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "option",
+        "radio",
+        "searchbox",
+        "slider",
+        "spinbutton",
+        "switch",
+        "tab",
+        "textbox",
+        "treeitem",
+    }
+)
+
+# The controls a click may reach through their own label: a native radio or
+# checkbox, by its type, whatever its role, and a button whose explicit role is
+# one of the two, as Radix writes them (ADR-0025's #409 amendment).
+_LABELLED = (
+    "input[type=radio], input[type=checkbox], button[role=radio], button[role=checkbox]"
+)
+# What a click on a label mustn't land on: a control other than the label's.
+# An element whose explicit role is one of `NAMED_ROLES` is one too. An image
+# map counts whole: Chromium's hit test gives its image, never the area that
+# takes the click.
+_CONTROLS = (
+    "a[*|href], area[href], img[usemap], button, input, select, textarea, summary, "
+    "label, iframe, embed, object, audio[controls], video[controls]"
+)
+
 ENGINE = "aqa-binding"
-SCRIPT = """(() => {
+SCRIPT = (
+    """(() => {
     const held = new Map();
     // A form's named controls override DOM properties on the form itself, in
     // every world, so page nodes are read only through prototype natives. Each
@@ -41,6 +82,16 @@ SCRIPT = """(() => {
     const inShadow = native("DocumentFragment", "querySelectorAll");
     const createRange = native("Document", "createRange");
     const elementFromPoint = native("Document", "elementFromPoint");
+    const elementsAt = native("Document", "elementsFromPoint");
+    const elementsInTree = native("ShadowRoot", "elementsFromPoint");
+    const getClientRects = native("Element", "getClientRects");
+    const scrollIntoView = native("Element", "scrollIntoView");
+    const getRootNode = native("Node", "getRootNode"), parentNode = native("Node", "parentNode");
+    const assignedSlot = native("Element", "assignedSlot"), host = native("ShadowRoot", "host");
+    const fits = native("Element", "matches"), getAttribute = native("Element", "getAttribute");
+    const inputLabels = native("HTMLInputElement", "labels");
+    const buttonLabels = native("HTMLButtonElement", "labels");
+    const labelled = native("HTMLLabelElement", "control");
     const matches = (scope, css, found = []) => {
         const query = scope === document ? inDocument : inShadow;
         for (const e of query(scope, css)) found.push(e);
@@ -91,6 +142,63 @@ SCRIPT = """(() => {
         }
         return found.size > 1 ? [...found] : [];
     };
+    // The point an action on an element is judged at, the center of its first
+    // box, and the elements a pointer meets there, topmost first, through the
+    // element's own root; none for an element with no box.
+    const pointOf = (e) => {
+        const box = [...getClientRects(e)].find((r) => r.width > 0 && r.height > 0);
+        return box && [box.left + box.width / 2, box.top + box.height / 2];
+    };
+    const met = (e) => {
+        const at = pointOf(e), root = getRootNode(e);
+        return !at ? [] : [...(nodeType(root) === 9 ? elementsAt : elementsInTree)(root, ...at)];
+    };
+    // `met`, again after an instant scroll into view when the topmost isn't
+    // the element or in it.
+    const metInView = (e) => {
+        const found = met(e);
+        if (found.length > 0 && contains(e, found[0])) return found;
+        scrollIntoView(e, { block: "center", inline: "center", behavior: "instant" });
+        return met(e);
+    };
+    const roles = new Set($ROLES);
+    const isControl = (e) => fits(e, $CONTROLS) ||
+        (getAttribute(e, "role") ?? "").toLowerCase().split(/\\s+/).some((r) => roles.has(r));
+    // Whether a click at `at`, whose topmost element in its own tree is `e`,
+    // is inside a control other than `own`: from the innermost element there,
+    // in the open shadow roots `e` hosts, up through slots and hosts.
+    const onAnotherControl = (e, at, own) => {
+        for (let tree = shadowRoot(e); tree; tree = shadowRoot(e)) {
+            const [inner] = elementsInTree(tree, ...at);
+            if (!inner || getRootNode(inner) !== tree) break;
+            e = inner;
+        }
+        while (e) {
+            if (!own.includes(e) && isControl(e)) return true;
+            const up = assignedSlot(e) ?? parentNode(e);
+            e = !up || nodeType(up) === 1 ? up : nodeType(up) === 11 ? host(up) : null;
+        }
+        return false;
+    };
+    // The label a click on `control` goes to, or none (ADR-0025's #409
+    // amendment): it is rendered, but doesn't take a click at its own point,
+    // because it isn't drawn there or its label is over it, and its one label
+    // takes one, on no other control.
+    const labelOf = (control) => {
+        if (!fits(control, $LABELLED) || !checkVisibility(control, { visibilityProperty: true })) {
+            return [];
+        }
+        const labels = (localName(control) === "input" ? inputLabels : buttonLabels)(control);
+        if (labels.length !== 1 || labelled(labels[0]) !== control) return [];
+        const [label] = labels, there = metInView(control);
+        if (there.length > 0 && contains(control, there[0])) return [];
+        const drawn = there.includes(control) && checkVisibility(control, { opacityProperty: true });
+        if (drawn && !contains(label, there[0])) return [];
+        if (!checkVisibility(label, { visibilityProperty: true, opacityProperty: true })) return [];
+        const [hit] = metInView(label);
+        if (!hit || !contains(label, hit)) return [];
+        return onAnotherControl(hit, pointOf(label), [label, control]) ? [] : [label];
+    };
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
         const colon = body.indexOf(":");
@@ -104,6 +212,7 @@ SCRIPT = """(() => {
         if (verb === "regions") return matches(document, token);
         if (verb === "shown") return visible(root) ? [root] : [];
         if (verb === "document") return [document];
+        if (verb === "label") return labelOf(root);
         if (verb === "point") {
             const found = elementFromPoint(document, Number(token), Number(region));
             return found ? [found] : [];
@@ -118,7 +227,10 @@ SCRIPT = """(() => {
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()"""
+})()""".replace("$LABELLED", json.dumps(_LABELLED))
+    .replace("$CONTROLS", json.dumps(_CONTROLS))
+    .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
+)
 
 # A chain's last part keeping the elements that show, by the engine's own
 # check: Playwright's visible filter, like its has and has-not, skips a form
@@ -196,6 +308,24 @@ async def element_at(page: Page, x: int, y: int) -> ElementHandle | None:
     read in the utility world, through a native the engine captured, so the
     page's scripts can't answer. It dispatches nothing."""
     return next(iter(await _query(page, f"point:{x}|{y}")), None)
+
+
+async def label_for_click(control: ElementHandle) -> ElementHandle | None:
+    """The label a click on `control` is made on instead, or None when it
+    isn't (ADR-0025's #409 amendment): `control` is a radio or checkbox that
+    is rendered and doesn't take a click at its own point, because it isn't
+    drawn there or its own label is over it, and that label, its only one, is
+    visible and takes a click at the center of its first box, on no other
+    control. It is one read in the utility world, through natives the engine
+    captured, so the page's scripts can't answer or choose the element; it can
+    scroll `control` and the label into view. Whether `control` is enabled is
+    the caller's to ask. The engine is asked only about a radio or checkbox:
+    the kind is read by Playwright's own css engine, in that world too."""
+    kind = await control.query_selector(f"css=:scope:is({_LABELLED})")
+    if kind is None:
+        return None
+    await kind.dispose()
+    return next(iter(await _query(control, "label:")), None)
 
 
 async def within(ancestor: ElementHandle, element: ElementHandle) -> bool:

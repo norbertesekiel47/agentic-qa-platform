@@ -561,7 +561,7 @@ async def look_for(
     session: BrowserSession,
     evaluation: Evaluation,
     name: str,
-    use: Literal["action", "assertion"],
+    use: Literal["click", "action", "assertion"],
 ) -> Resolved | Unresolved: ...
 
 

@@ -79,7 +79,7 @@ from aqa_runner.evidence import (
     save_crop,
 )
 from aqa_runner.invariants import InvariantResult, invariant_results
-from aqa_runner.locators import Miss, Resolved
+from aqa_runner.locators import Miss, Resolved, use_of
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.repairs import (
@@ -827,7 +827,7 @@ async def _run_targeted(
     session has a tunnel open (`_dispatched_unless_tunnelled`)."""
     budget = run.setup.config.budgets.resolve_seconds
     try:
-        found = await look_for(session, run.evaluation, step.target, "action")
+        found = await look_for(session, run.evaluation, step.target, use_of(step))
     except (Error, PolicyEventError) as error:
         # A look the session refused (a page off the allowed origins), or
         # Playwright's general error type (a crashed page): nothing was

@@ -17,7 +17,9 @@ from aqa_core.compiled import (
     ByPlaceholder,
     ByRole,
     ByTestId,
+    Click,
     Locator,
+    Step,
     Target,
 )
 from aqa_core.schema import Contract
@@ -31,13 +33,17 @@ from aqa_runner.binding import (
     BindingMiss,
     HeldRegion,
     held_region,
+    label_for_click,
     same_element,
 )
 
+# What a step does to its target's element: click it, or anything else that
+# needs the element itself. Only a click may go through a control's label.
+type StepUse = Literal["click", "action"]
 # What the target is for: an element a step acts on, an element an
 # assertion checks, or an element a negative check (not_visible) expects
 # not to see.
-type Use = Literal["action", "assertion", "negative_check"]
+type Use = StepUse | Literal["assertion", "negative_check"]
 
 # Why one locator didn't give the match its use needs: the page's misses,
 # then a contracted target's region misses (`aqa_runner.binding`). Under
@@ -89,6 +95,16 @@ class Unresolved:
     in order."""
 
     misses: tuple[Miss, ...]
+
+
+def acts(use: Use) -> bool:
+    """Whether `use` is a step's, whatever the step does to the element."""
+    return use in ("click", "action")
+
+
+def use_of(step: Step) -> StepUse:
+    """What `step` puts its target to."""
+    return "click" if isinstance(step, Click) else "action"
 
 
 # A private-use glyph that Chromium puts into an accessible name, from an
@@ -291,16 +307,19 @@ UNOCCLUDED = (
 )
 
 
-async def _actionable(page: Page, element: ElementHandle) -> bool:
+async def _actionable(page: Page, element: ElementHandle, use: Use) -> bool:
     """Visible, enabled and receiving pointer events, judged now (ADR-0025,
     "resolving a target per use"): the same for every step that targets an
-    element."""
+    element, but for a click on a radio or checkbox, which its own label may
+    receive for it (`binding.label_for_click`)."""
     try:
-        return (
+        if (
             await element.is_visible()
             and await element.is_enabled()
-            and bool(await element.evaluate(_RECEIVES_POINTER))
-        )
+            and await element.evaluate(_RECEIVES_POINTER)
+        ):
+            return True
+        return use == "click" and await _received_by_its_label(element)
     except Error:
         # Playwright's general error type: here the element left the page
         # between two checks, a navigation replaced the document, or the
@@ -309,6 +328,17 @@ async def _actionable(page: Page, element: ElementHandle) -> bool:
         if page.is_closed():
             raise
         return False
+
+
+async def _received_by_its_label(control: ElementHandle) -> bool:
+    """Whether `control` is enabled and a click on it goes to its label."""
+    if not await control.is_enabled():
+        return False
+    label = await label_for_click(control)
+    if label is None:
+        return False
+    await label.dispose()
+    return True
 
 
 def _miss(count: int) -> Miss:
@@ -342,7 +372,7 @@ async def _match(
             await element.dispose()
         return _miss(len(found))
     [element] = found
-    if use == "action" and not await _actionable(page, element):
+    if acts(use) and not await _actionable(page, element, use):
         await element.dispose()
         return "not actionable"
     if held is not None and not await held.bound(element):
@@ -355,7 +385,7 @@ async def _match(
 
 @overload
 async def resolve(
-    page: Page, target: Target, use: Literal["action", "assertion"]
+    page: Page, target: Target, use: Literal["click", "action", "assertion"]
 ) -> Resolved | Unresolved: ...
 
 
@@ -371,7 +401,9 @@ async def resolve(
     """`target`'s element for `use`, from its locators in order. The caller
     owns a resolved element's handle and disposes of it.
 
-    - An action needs the first unique match that is actionable.
+    - An action needs the first unique match that is actionable. A click on
+      a radio or checkbox that is hidden under its own label is, when that
+      label takes the click for it; the element found is still the control.
     - An assertion needs the first unique match; being attached is enough.
     - A negative check counts visible matches only, judged by the binding
       engine's own check (the engines must be registered,
@@ -403,7 +435,7 @@ async def resolve(
 
 @overload
 async def resolve_every(
-    page: Page, target: Target, use: Literal["action", "assertion"]
+    page: Page, target: Target, use: Literal["click", "action", "assertion"]
 ) -> Resolved | Unresolved: ...
 
 

@@ -81,6 +81,7 @@ from aqa_runner.locator_generation import (
     TargetUses,
     seen_element,
 )
+from aqa_runner.locators import use_of
 from aqa_runner.model_router import ModelCallError, ModelRouter, Routed
 from aqa_runner.model_turns import (
     OVER,
@@ -798,7 +799,7 @@ async def _uncovering(
         locators = await _generating(
             context,
             seen,
-            "action",
+            "click",
             lambda: TargetUses(
                 meaning,
                 checks_text=False,
@@ -846,7 +847,8 @@ async def _generated(context: _Heal, seen: Seen) -> tuple[Locator, ...]:
     """The locators the generator writes for `seen`, inside the target's
     contract, of the kinds the validator holds the target's uses to, each found
     alone (`_dropping` says which it never tries)."""
-    script, name = context.drift.script, context.drift.at.target
+    script, at = context.drift.script, context.drift.at
+    name = at.target
     target = script.targets[name]
     claims = text_claims(script).get(target.semantic, [])
     dropped = _dropping(context.redactor, claims)
@@ -857,7 +859,7 @@ async def _generated(context: _Heal, seen: Seen) -> tuple[Locator, ...]:
     return await _generating(
         context,
         seen,
-        "assertion" if asserted else "action",
+        use_of(at.step) if isinstance(at, StepAt) and not asserted else "assertion",
         lambda: TargetUses(
             target.semantic,
             checks_text=bool(claims),

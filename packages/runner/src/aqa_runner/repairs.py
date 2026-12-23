@@ -36,7 +36,7 @@ from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.evaluation import MARGIN_SECONDS, bounded
 from aqa_runner.evidence import Shot
-from aqa_runner.locators import Miss, Resolved, resolve
+from aqa_runner.locators import Miss, Resolved, StepUse, resolve, use_of
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.run_record import RefusedWriteError, RunRecord, require_clean
@@ -463,7 +463,7 @@ async def _refusal(
     ):
         return _NOT_A_SELECT
     if (step.side_effect or isinstance(step, FillSecret)) and not await _found_alone(
-        page, element, committed
+        page, element, committed, use_of(step)
     ):
         return _UNANCHORED
     return None
@@ -478,12 +478,14 @@ async def _editable(element: ElementHandle) -> bool:
         return False
 
 
-async def _found_alone(page: Page, element: ElementHandle, committed: Target) -> bool:
+async def _found_alone(
+    page: Page, element: ElementHandle, committed: Target, use: StepUse
+) -> bool:
     """The anchor: whether some committed locator, alone, still finds `element`
-    for an action, inside the target's region when it has a contract."""
+    for `use`, the step's, inside the target's region when it has a contract."""
     for locator in committed.locators:
         alone = committed.model_copy(update={"locators": (locator,)})
-        found = await resolve(page, alone, "action")
+        found = await resolve(page, alone, use)
         if isinstance(found, Resolved):
             try:
                 if await same_element(element, found.element):
