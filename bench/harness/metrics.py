@@ -8,9 +8,14 @@ that fill their gaps (its #373 amendment).
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from statistics import NormalDist
+
+# The two-sided 95% point of the standard normal.
+Z = NormalDist().inv_cdf(0.975)
 
 
 def _refuse_repeats(keys: Iterable[object], what: str) -> None:
@@ -141,3 +146,67 @@ class SpecReplays:
     def __post_init__(self) -> None:
         if not self.passed:
             raise ValueError(f"{self.spec_id}: no replays")
+
+
+# The intervals.
+
+
+@dataclass(frozen=True)
+class Rate:
+    """A count out of a total, with its interval and the interval's words.
+
+    A total of 0 has no `point`, `lower` or `upper`. A one-sided upper bound has
+    no `lower`. `assumption` is what the interval needs to be true, when
+    TESTING.md §5 has it stated.
+    """
+
+    count: int
+    total: int
+    point: float | None
+    lower: float | None
+    upper: float | None
+    method: str
+    sidedness: str
+    level: str
+    assumption: str | None
+
+
+@dataclass(frozen=True)
+class Count:
+    """A count out of a total that TESTING.md §5 states no interval for."""
+
+    count: int
+    total: int
+
+
+def _point(count: int, total: int) -> float | None:
+    if not 0 <= count <= total:
+        raise ValueError(f"a count of {count} of {total}")
+    return count / total if total else None
+
+
+def wilson(count: int, total: int) -> Rate:
+    """The Wilson score interval, with no continuity correction."""
+    point = _point(count, total)
+    return Rate(
+        count=count,
+        total=total,
+        point=point,
+        lower=_wilson_lower(count, total) if total else None,
+        # The bounds mirror each other: what isn't counted has its own lower one.
+        upper=1 - _wilson_lower(total - count, total) if total else None,
+        method="Wilson score",
+        sidedness="two-sided",
+        level="95%",
+        assumption=None,
+    )
+
+
+def _wilson_lower(count: int, total: int) -> float:
+    """The smaller q that solves (p - q)^2 * total = Z^2 * q * (1 - q).
+
+    Its numerator is the count's square, so none counted gives exactly 0, which
+    the textbook form's subtraction misses in floats.
+    """
+    spread = Z * math.sqrt(Z**2 + 4 * count * (total - count) / total)
+    return 2 * count**2 / total / (2 * count + Z**2 + spread)
