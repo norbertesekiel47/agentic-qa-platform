@@ -852,5 +852,73 @@ class ScoreTest(RefusalsCase):
         )
 
 
+class ScoreRefusalsTest(RefusalsCase):
+    def refused(
+        self,
+        cases: Sequence[Case],
+        *pairs: PairRuns,
+        model_checked: Collection[str] = (),
+    ) -> str:
+        return self.refusal(
+            partial(score, "shop", cases, pairs, model_checked=model_checked)
+        )
+
+    def test_a_case_of_another_app_or_given_twice_is_refused(self) -> None:
+        foreign = replace(bug(VIOLATES), app=PAGE_TEXT)
+        said = self.refused([foreign], pair("passed"))
+        self.assertIn("shop-bug-001: a case of another app", said)
+        said = self.refused([bug(VIOLATES), bug(VIOLATES)], pair("passed"))
+        self.assertIn("shop-bug-001: a case given twice", said)
+
+    def test_the_runs_of_a_case_that_was_not_given_are_refused(self) -> None:
+        stray = pair("passed", case_id="shop-bug-002")
+        said = self.refused([bug(VIOLATES)], pair("passed"), stray)
+        self.assertIn("shop-bug-002: runs of sign-in, but no such case", said)
+
+    def test_two_pairs_of_one_case_and_spec_are_refused(self) -> None:
+        for other in (pair("expectation_violated"), pair("no_response", "passed")):
+            with self.subTest(other=other):
+                said = self.refused([bug(VIOLATES)], pair("passed"), other)
+                self.assertIn("shop-bug-001: sign-in has two pairs", said)
+        # With no row, a second pair would count twice in the off-target total.
+        stray = pair("passed", spec_id="read-article")
+        said = self.refused([bug(VIOLATES)], pair("passed"), stray, stray)
+        self.assertIn("shop-bug-001: read-article has two pairs", said)
+        clean = pair("passed", case_id=None)
+        said = self.refused([], clean, clean)
+        self.assertIn("the clean app: sign-in has two pairs", said)
+
+    def test_a_run_of_a_model_checked_spec_is_refused(self) -> None:
+        for case_id, row, named in (
+            (CASE, "sign-in-model", CASE),
+            (CASE, "read-article", CASE),
+            (None, "read-article", "the clean app"),
+        ):
+            with self.subTest(case_id=case_id, row=row):
+                said = self.refused(
+                    [bug(VIOLATES, on(row, VIOLATES))],
+                    pair("expectation_violated"),
+                    pair("passed", spec_id="read-article"),
+                    pair("passed", case_id=case_id, spec_id="sign-in-model"),
+                    model_checked=("sign-in-model",),
+                )
+                self.assertIn(f"{named}: runs of sign-in-model, which a model", said)
+
+    def test_a_scored_row_with_no_runs_is_refused(self) -> None:
+        for case in (
+            bug(VIOLATES, on("read-article", VIOLATES)),
+            benign(DRIFTS, on("read-article", DRIFTS)),
+        ):
+            with self.subTest(case=case.id):
+                said = self.refused([case], pair("passed", case_id=case.id))
+                self.assertIn(f"{case.id}: no runs of read-article", said)
+
+    def test_a_case_left_with_no_scored_row_is_refused(self) -> None:
+        for case in (bug(VIOLATES), benign(DRIFTS)):
+            with self.subTest(case=case.id):
+                said = self.refused([case], model_checked=("sign-in",))
+                self.assertIn(f"{case.id}: no scored pair", said)
+
+
 if __name__ == "__main__":
     unittest.main()
