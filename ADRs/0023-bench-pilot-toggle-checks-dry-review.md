@@ -219,3 +219,34 @@ The 2026-10-09 amendment took each pilot's start origin from the committed `base
 - **Limits.** The harness's Compose calls are now pinned to the derived project and port (`COMPOSE_PROJECT_NAME` and `CONDUIT_BENCH_PORT`), so neither a shell's `COMPOSE_PROJECT_NAME` nor a `.env` file moves the stack the pilot switches. This replaces the 2026-10-09 amendment's "A Compose override from the environment at run time isn't covered". Other Compose variables, such as `COMPOSE_FILE`, stay outside what it sees, as before. The comparison is still static: the command doesn't ask Docker which port it published, and `test_flags.py`'s `StackTest` holds the committed compose.yaml and `base_url` to the defaults.
 - **Tests.** `test_pilot_inputs.py::test_a_moved_stack_starts_there_from_the_default_base_url`, the moved-stack tests in `test_pilot.py`, and the real replays through its `serve()`, which now move the stack by `CONDUIT_BENCH_PORT` and leave `base_url` at the default origin. They were written before the change. They fail with `base_url` compared with `origin` instead of `base_origin`, and with `start` taken from `base_url`, and pass on the change.
 - **Approval.** The maintainer delegated this amendment's decisions to the factory orchestrator on 2026-12-11, and the orchestrator approved them as written, option (a) and the test-secret binding included.
+
+## Amendment (2026-12-23): a Medusa check opens the store at its own origin, a timeout is an error, and an error is one line (#380)
+
+**Who chose:** the factory chose how the checks' browser reaches the store, and the rest of this amendment, on 2026-12-23. The maintainer hasn't reviewed it.
+
+### How the checks' browser reaches Medusa
+
+The checks run in a container on the stack's internal network, where Conduit answers at `http://frontend`. Medusa can't be opened at `http://gateway` in the same way:
+
+- The storefront's pages call the origin their image was built for, `http://127.0.0.1:<port>`, and the backend answers that origin only.
+- The storefront sets the cart's and the sign-in's cookies `Secure`. Chromium sends such a cookie over plain HTTP to a loopback address, and not to `http://gateway`, so a cart wouldn't last.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) Chromium's `--host-resolver-rules=MAP 127.0.0.1:<port> gateway:80`. Chosen** | One switch, and nothing to maintain. To the page, its cookies and the server, the origin is the one it has on the host | It moves the browser's requests only. The checks' own API calls go to `http://gateway`, where the backend's CORS rule doesn't matter |
+| (b) A small forwarder in the container, on `127.0.0.1:<port>` | Works for every client in the container | Code of our own that copies bytes, and a second process to start and stop |
+| (c) Join the gateway's network namespace | No switch and no forwarder | nginx listens on 80 there, not on the stack's port. The gateway also joins `edge`, so the browser would get a way out to the internet |
+
+Only a Medusa run gets the switch, through `BENCH_APP_ORIGIN`. Conduit's command and launch are as they were. Chromium's sandbox, the empty environment, `pwuser` and the seccomp profile apply to both. The run gets no capability, no second network and not the host's.
+
+`toggle.py medusa --smoke` proves the whole route without a case, on the stack that is up.
+
+### A timeout is an error, and an error is one line
+
+- **A wait that runs out never becomes a state.** Chromium has stalled here for up to 95 s with nothing wrong in the app (#417). A check that catches the timeout and reads the page would call that "planted". Medusa's waits last 60 s, and the wait for a page to settle ends in an error that names the requests still under way. `main` also catches `AssertionError`, which Playwright's `expect` raises and which used to end the whole run. `conduit-bug-007`, `conduit-bug-017` and #383's `conduit-bug-021` catch a timeout; bench/README.md tells authors not to copy them.
+- **A page has settled once every request has ended and none has followed for a second.** An answer's headers aren't enough: the page changes when its script has read the body, and a check that reads earlier sees the old page, which can look like the planted one. Two kinds of answer count at their headers, because no script reads them and Chromium keeps their requests open, some for good. On the built store these were the only ones that stayed open on a page still showing:
+  - *The browser's own refresh of its cache.* Next.js serves its prefetches with `stale-while-revalidate`, so Chromium gives the page a stale copy and asks again for itself. Playwright gives such a request the type `other`.
+  - *A prefetch that failed,* with a status of 400 or more on a request that carries `next-router-prefetch`. Next.js drops that answer unread. It reads every other prefetch, and may show a page from one, so those are waited for.
+
+  Any other answer that a page leaves unread ends the check in an error, since nothing tells it from one still on its way.
+- **An error line holds the first line of the error only, for both apps.** It held the first 500 characters. When a request can't connect, Playwright's error lists the request's headers below its first line, `authorization` included, and this output is pasted into pull requests. The seeded accounts and their password are public, so no secret has leaked, but a check shouldn't print a login token. The first line names the call, the reason and the address. The cost: a failed step no longer shows Playwright's call log, so running the check by hand is the way to see it.

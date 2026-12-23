@@ -9,7 +9,12 @@ The run ends on the clean app. The checks (toggle_checks.py) run in the checks
 image (checks.Dockerfile) on the app's Compose network, as a non-root user
 with Chromium's sandbox on.
 
+`--smoke` needs no case: it proves that a check can work on the app at all. It
+runs one check, once, on the stack that is up, builds no app image and switches
+no flag, but it resets the store. Only Medusa has one.
+
 Run: uv run python bench/harness/toggle.py conduit [--cycles N] [--case CASE_ID ...]
+     uv run python bench/harness/toggle.py medusa --smoke
 """
 
 from __future__ import annotations
@@ -138,6 +143,9 @@ class DockerChecks:
             self.built = True
         # The password travels in the environment, never on the command line.
         env = {"BENCH_FIXTURE_PASSWORD": fixture_password(self.root, self.app)}
+        # Pages built for one origin work there only, so the browser opens them there.
+        built_for = f"BENCH_APP_ORIGIN={self.stack.host_origin}"
+        origin = ["-e", built_for] if self.stack.renderer is not None else []
         command = [
             "run",
             "--rm",
@@ -147,6 +155,7 @@ class DockerChecks:
             f"seccomp={harness / 'chromium-seccomp.json'}",
             "-e",
             f"BENCH_APP_URL={self.stack.internal_url}",
+            *origin,
             "-e",
             "BENCH_FIXTURE_PASSWORD",
             "-v",
@@ -207,6 +216,21 @@ def toggle(
     return rows
 
 
+def smoke(app: str, checks: Checks) -> Result:
+    """The app's smoke check, on the stack that is up."""
+    name = f"{app}-smoke"
+    if name not in checks.registered():
+        raise ToggleError(f"no smoke check for app {app}")
+    return checks.run([name])[0]
+
+
+def _smoked(result: Result) -> int:
+    ok = result.error is None and result.state == CLEAN
+    outcome = result.error or result.detail
+    print(f"{'ok ' if ok else 'BAD'}  {result.case}  {outcome}")
+    return 0 if ok else 1
+
+
 def _describe(row: Row) -> str:
     under = row.active or "the clean app"
     outcome = row.result.error or f"{row.result.state} {row.result.detail}"
@@ -231,22 +255,34 @@ def main(
         "--root", type=Path, default=manifest.REPO_ROOT, help="repository root"
     )
     parser.add_argument("app")
-    parser.add_argument("--cycles", type=_positive, default=3)
-    parser.add_argument(
+    parser.add_argument("--cycles", type=_positive, help="3 unless given")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
         "--case",
         action="append",
         default=[],
         help="switch on only this case's flag (every check still runs)",
     )
+    which.add_argument(
+        "--smoke",
+        action="store_true",
+        help="run the app's smoke check on the stack that is up, and no case",
+    )
     args = parser.parse_args(argv)
+    if args.smoke and args.cycles is not None:
+        parser.error("argument --cycles: not allowed with argument --smoke")
+    cycles = args.cycles or 3
     root: Path = args.root
     try:
+        checks = checks or DockerChecks(root, args.app)
+        if args.smoke:
+            return _smoked(smoke(args.app, checks))
         rows = toggle(
             root,
             args.app,
-            args.cycles,
+            cycles,
             docker or flags.LocalDocker(),
-            checks or DockerChecks(root, args.app),
+            checks,
             only=args.case,
         )
     except (ToggleError, flags.FlagError, manifest.ManifestError) as exc:
@@ -258,7 +294,7 @@ def main(
     if bad:
         print(f"{len(bad)} of {len(rows)} checks not as expected")
         return 1
-    print(f"{len(rows)} checks over {args.cycles} cycles, all as expected")
+    print(f"{len(rows)} checks over {cycles} cycles, all as expected")
     return 0
 
 

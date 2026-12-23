@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import manifest
+import test_medusa_flags
 import toggle
 from test_flags import INVALID, OVERRIDE, PINNED, FakeDocker, stack_environment
 from test_manifest import Workspace, valid_data
@@ -331,6 +332,136 @@ class CliTest(ToggleTestCase):
                     shown = err.getvalue()
                     self.assertTrue(shown.startswith(f"error: {variable} must be"))
                     self.assertNotIn(value, shown)
+
+
+class MedusaDockerChecksTest(unittest.TestCase):
+    """The container that runs a Medusa check: Conduit's, and the origin the
+    storefront was built for (ADR-0023)."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace()
+        self.addCleanup(self.ws.close)
+        for app, argument in (("conduit", "CONDUIT"), ("medusa", "MEDUSA")):
+            path = self.ws.root / "bench" / "apps" / app / "compose.yaml"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"args:\n  {argument}_SEED_PASSWORD: fake-fixture-pw\n")
+        test_medusa_flags.stack_environment(self)
+
+    def command(self, app: str) -> list[str]:
+        """The docker command that runs one check of `app`."""
+        checks = RecordingDockerChecks(self.ws.root, app)
+        checks.run([f"{app}-bug-001"])
+        (command,) = [args for args, _ in checks.commands if args[0] == "run"]
+        return command
+
+    def test_the_network_the_address_and_the_origin_follow_the_stack(self) -> None:
+        moved = {"MEDUSA_BENCH_PROJECT": "medusa-b", "MEDUSA_BENCH_PORT": "4210"}
+        for values, network, port in (
+            ({}, "medusa-bench_default", 4200),
+            (moved, "medusa-b_default", 4210),
+        ):
+            with self.subTest(values=values), patch.dict("os.environ", values):
+                command = self.command("medusa")
+                self.assertEqual(command[command.index("--network") + 1], network)
+                self.assertIn("BENCH_APP_URL=http://gateway", command)
+                self.assertIn(f"BENCH_APP_ORIGIN=http://127.0.0.1:{port}", command)
+
+    def test_nothing_else_differs_from_conduits_command(self) -> None:
+        conduit, medusa = self.command("conduit"), self.command("medusa")
+        self.assertNotIn("BENCH_APP_ORIGIN", " ".join(conduit))
+        origin = medusa.index("BENCH_APP_ORIGIN=http://127.0.0.1:4200")
+        # Without the origin and its -e, only the app's names are left to differ.
+        rest = medusa[: origin - 1] + medusa[origin + 1 :]
+        names = {
+            "medusa-bench_default": "conduit-bench_default",
+            "BENCH_APP_URL=http://gateway": "BENCH_APP_URL=http://frontend",
+            "medusa-bug-001": "conduit-bug-001",
+        }
+        self.assertEqual([names.get(word, word) for word in rest], conduit)
+
+
+class SmokeChecks:
+    """The checks image, whose list holds Medusa's smoke."""
+
+    def __init__(self, result: toggle.Result) -> None:
+        self.result = result
+        self.runs: list[list[str]] = []
+
+    def registered(self) -> list[str]:
+        return ["conduit-bug-001", "medusa-smoke"]
+
+    def run(self, case_ids: Sequence[str]) -> list[toggle.Result]:
+        self.runs.append(list(case_ids))
+        return [self.result]
+
+
+class SmokeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        test_medusa_flags.stack_environment(self)
+        self.docker = FakeDocker()
+        self.checks = SmokeChecks(toggle.Result("medusa-smoke", "clean", "fine", None))
+
+    def run_cli(self, app: str, *args: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = toggle.main([app, *args], self.docker, self.checks)
+        # It neither builds the app nor switches a flag.
+        self.assertEqual(self.docker.calls, [])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_it_runs_one_check_on_the_stack_that_is_up(self) -> None:
+        self.assertEqual(
+            self.run_cli("medusa", "--smoke"), (0, "ok   medusa-smoke  fine\n", "")
+        )
+        self.assertEqual(self.checks.runs, [["medusa-smoke"]])
+
+    def test_a_failure_exits_1_with_the_reason(self) -> None:
+        self.checks.result = toggle.Result(
+            "medusa-smoke", None, "", "TimeoutError: slow"
+        )
+        self.assertEqual(
+            self.run_cli("medusa", "--smoke"),
+            (1, "BAD  medusa-smoke  TimeoutError: slow\n", ""),
+        )
+
+    def test_conduit_has_none(self) -> None:
+        code, out, err = self.run_cli("conduit", "--smoke")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "error: no smoke check for app conduit\n")
+        self.assertEqual(self.checks.runs, [])
+
+    def test_it_takes_no_case(self) -> None:
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            toggle.main(["medusa", "--smoke", "--case", "medusa-bug-001"])
+        self.assertIn("not allowed with argument", err.getvalue())
+
+    def test_it_takes_no_cycles(self) -> None:
+        """It runs once, so it refuses a number of cycles, the default's included."""
+        for cycles in ("3", "10"):
+            with (
+                self.subTest(cycles=cycles),
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as refused,
+            ):
+                argv = ["medusa", "--smoke", "--cycles", cycles]
+                toggle.main(argv, self.docker, self.checks)
+            self.assertEqual(refused.exception.code, 2)
+            told = "argument --cycles: not allowed with argument --smoke"
+            self.assertIn(told, err.getvalue())
+            self.assertEqual(self.checks.runs, [])
+
+
+class MedusaWithoutCasesTest(ToggleTestCase):
+    def test_it_stops_before_any_docker_call(self) -> None:
+        checks = RecordingDockerChecks(self.ws.root, "medusa")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = toggle.main(
+                ["--root", str(self.ws.root), "medusa"], self.docker, checks
+            )
+        self.assertEqual((code, out.getvalue()), (1, ""))
+        self.assertIn("no cases for app medusa", err.getvalue())
+        self.assertEqual((self.docker.calls, checks.commands), ([], []))
 
 
 if __name__ == "__main__":

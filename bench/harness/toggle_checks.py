@@ -7,12 +7,22 @@ it, and reports whether its case's planted change is there ("planted") or not
 never "clean". These checks only prove that a flag switches its change. They
 are not the benchmark's oracle, and the system under test never runs them.
 
+A Medusa check gets a MedusaSession (medusa_session.py) and lives by two rules:
+- Read a state only after the page has settled: `session.settle(page)`, or
+  `session.open_product(page, handle)` for a product's page.
+- Never let a caught timeout decide. A wait that runs out is an error, because a
+  stalled browser would otherwise report "planted". conduit-bug-007,
+  conduit-bug-017 and conduit-bug-021 do catch one; don't copy that.
+
 Usage (inside the image):
   python3 toggle_checks.py --list
   python3 toggle_checks.py CASE_ID [CASE_ID ...]
-Environment: BENCH_APP_URL (default http://frontend) and BENCH_FIXTURE_PASSWORD,
-the seeded accounts' public fixture password.
+Environment: BENCH_APP_URL (default http://frontend), BENCH_FIXTURE_PASSWORD, the
+seeded accounts' public fixture password, and for Medusa BENCH_APP_ORIGIN, the
+origin its pages were built for.
 Output: one JSON object per line, {"case", "state", "detail"} or {"case", "error"}.
+An error is the first line of the exception's text: Playwright lists a failed
+request's headers below it, a login token among them.
 """
 
 from __future__ import annotations
@@ -24,8 +34,11 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
+import medusa_session
+from medusa_session import MedusaSession, StoreError
 from playwright.sync_api import (
     APIResponse,
     Browser,
@@ -125,7 +138,8 @@ class Session:
             context.close()
 
 
-Check = Callable[[Session], Observation]
+# A check takes its own app's session: a Session, or a MedusaSession.
+Check = Callable[[Any], Observation]
 CHECKS: dict[str, Check] = {}
 
 
@@ -438,7 +452,13 @@ def refused_sign_in(session: Session) -> Iterator[tuple[Page, list[str]]]:
         page.goto("/login")
         page.locator("[name=email]").fill("reader@conduit.test")
         page.locator("[name=password]").fill("open sesame")
-        with page.expect_response("**/api/users/login") as refusal:
+        # The page acts on the answer's body, not on its headers.
+        with (
+            page.expect_request_finished(
+                lambda request: urlsplit(request.url).path == "/api/users/login"
+            ),
+            page.expect_response("**/api/users/login") as refusal,
+        ):
             page.locator("form button[type=submit]").click()
         answered(refusal.value, 401, "a wrong password")
         yield page, errors
@@ -586,7 +606,13 @@ def log_out_place(session: Session) -> Observation:
         return classify(found, [1, 0], [0, 1])
 
 
-def observe(session: Session, case_id: str) -> Observation:
+@check("medusa-smoke")
+def medusa_smoke(session: MedusaSession) -> Observation:
+    """No case: `toggle.py medusa --smoke` runs it."""
+    return Observation(CLEAN, medusa_session.smoke(session))
+
+
+def observe(session: Session | MedusaSession, case_id: str) -> Observation:
     """Run the case's check on a freshly reset app."""
     if case_id not in CHECKS:
         raise UnexpectedStateError("no check for this case")
@@ -594,26 +620,37 @@ def observe(session: Session, case_id: str) -> Observation:
     return CHECKS[case_id](session)
 
 
+# What makes a check's result an error. Playwright's `expect` raises AssertionError.
+FAILURES = (UnexpectedStateError, NotSettledError, StoreError, Error, AssertionError)
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--list"]:
         print(json.dumps(sorted(CHECKS)))
         return 0
     password = os.environ["BENCH_FIXTURE_PASSWORD"]
+    origin = os.environ.get("BENCH_APP_ORIGIN")
+    args = medusa_session.browser_args(origin, BASE) if origin else None
     with sync_playwright() as playwright:
         # The sandbox stays on (AGENTS.md §6): a launch that can't sandbox fails
         # instead of silently running without it. The browser gets an empty
         # environment, so BENCH_FIXTURE_PASSWORD and the container's other
         # variables stay out of it. This launch can't go through the sandbox
         # check; ADR-0023's 2026-10-01 amendment (#77) says why.
-        browser = playwright.chromium.launch(chromium_sandbox=True, env={})
-        session = Session(playwright, browser, password)
+        browser = playwright.chromium.launch(chromium_sandbox=True, env={}, args=args)
+        session = (
+            MedusaSession(playwright, browser, BASE, origin)
+            if origin
+            else Session(playwright, browser, password)
+        )
         for case_id in argv:
             result: dict[str, str] = {"case": case_id}
             try:
                 observation = observe(session, case_id)
                 result |= {"state": observation.state, "detail": observation.detail}
-            except (UnexpectedStateError, NotSettledError, Error) as exc:
-                result["error"] = f"{type(exc).__name__}: {exc}"[:500]
+            except FAILURES as exc:
+                first_line = f"{type(exc).__name__}: {exc}".splitlines()[0]
+                result["error"] = first_line[:500]
             print(json.dumps(result), flush=True)
         browser.close()
     return 0
