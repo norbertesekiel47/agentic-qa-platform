@@ -5,12 +5,13 @@ the run would write or use it. The executor runs this, `aqa replay` and
 `aqa explore` call it, and a repair's script passes `admissible` too, as
 `aqa heal apply`'s does (`aqa_runner.repairs`; ADR-0024's #332 amendment).
 
-Admission is strict unless `aqa replay --mode verified` asks for verified
-admission (ADR-0024's #256 amendment): strict refuses a spec with any
-expectation marked `visual: model`, which only a verified replay checks, and
-verified requires each such expectation to be established by a `model_verify`
-check. In either, a `model_verify` check is only for an expectation so marked.
-`explorable` is what `aqa explore` refuses first, before any model."""
+Admission is strict unless verified admission is asked for (ADR-0024's #256
+amendment): strict refuses a spec with any expectation marked `visual: model`,
+which no strict replay checks, and verified requires each such expectation to
+be established by a `model_verify` check. In either, a `model_verify` check is
+only for an expectation so marked. `aqa replay --mode verified` asks for it, and
+so do `aqa explore`'s up-to-date check and its confirmation, which confirms a
+`model_verify` check by its binding alone (ADR-0024's #370 amendment)."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Literal
@@ -233,20 +234,3 @@ def _model_marks(script: CompiledScript, spec: Spec, mode: Mode) -> Iterator[str
                 f"expect[{index}]: marked visual: model, but no model_verify "
                 "assertion establishes it"
             )
-
-
-def explorable(spec: Spec) -> None:
-    """`SpecError` naming each of `spec`'s expectations marked `visual:
-    model`, which explore can plan but can't explore or confirm yet: only
-    `aqa replay --mode verified` checks one, of a script written by hand
-    (ADR-0024's #256 and #327 amendments). `aqa explore` asks this before any
-    model, record or browser, and `aqa explore --plan-only` doesn't."""
-    if problems := [
-        f"{spec.path}: expect[{index}].visual: visual: model is a spec error for "
-        "aqa explore, which can plan the spec with --plan-only but can't explore "
-        "or confirm a model-assisted check yet; only aqa replay --mode verified "
-        "checks one (ADR-0024)"
-        for index, expectation in enumerate(spec.frontmatter.expect)
-        if expectation.visual == "model"
-    ]:
-        raise SpecError(problems)

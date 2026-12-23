@@ -190,7 +190,9 @@ class Attempt:
     probes its checks read offer it (#53 P20), and `pinned` each
     `probe_equals` check's path once an evaluation there didn't pass (#213),
     in this attempt or, carried by check ID, in an earlier one or its
-    confirmation (#56).
+    confirmation (#56). `verify` is the verifier each evaluation of a bound
+    `model_verify` check goes to, explore's (ADR-0024's #370 amendment);
+    with none, such a check is never a pass.
     Each step it dispatches, the start's included, owes its evidence to the
     next observation (`keep_evidence`), the one the next request is built
     from (ADR-0024's #53 P22 amendment)."""
@@ -208,6 +210,7 @@ class Attempt:
     interrupted: Callable[[], bool]
     offered: Offered = field(default_factory=Offered)
     pinned: dict[str, ProbePath] = field(default_factory=dict)
+    verify: evaluation.Verify | None = None
     steps: dict[int, PathStep] = field(init=False, default_factory=dict)
     # Each completed dispatch's result, step 0's included, whose window goes
     # on filling until the next action, read when the flags are inferred.
@@ -474,11 +477,13 @@ class Attempt:
             f"for {call.check_id} with no ref once it is gone"
         )
 
-    async def finish(self, call: Finish, by: Provenance) -> Finished:
+    async def finish(self, call: Finish, by: Callable[[], Provenance]) -> Finished:
         """`finish`: evaluate every bound check on the page now, keeping each
         result, then compile the steps `call` keeps and the bound checks
-        (`compile_script`). Every check that doesn't pass and every compile
-        problem are one tool error the attempt survives."""
+        (`compile_script`). `by` gives who compiled them, asked only once the
+        checks are evaluated, since a `model_verify` check's evaluation may
+        make the run's first verifier call. Every check that doesn't pass and
+        every compile problem are one tool error the attempt survives."""
         if problem := self._unrunnable("finish", call):
             return Finished(None, self._said(problem))
         bound = {check_id: each.reads for check_id, each in self._bound.items()}
@@ -495,14 +500,15 @@ class Attempt:
             tuple((each.condition, each.step) for each in call.satisfies),
             changes_nothing=call.changes_nothing,
         )
+        made = by()
         try:
-            script = compile_script(self.spec, self.config, self.plan, path, by)
+            script = compile_script(self.spec, self.config, self.plan, path, made)
         except CompileError as error:
             problems.extend(error.problems)
         if problems:
             text = "; ".join(problems)
             return Finished(None, self._said(f"finish compiled nothing: {text}"))
-        self._compiled = path, by
+        self._compiled = path, made
         return Finished(
             script,
             self._said("finish compiled the path, and every check passes on this page"),
@@ -735,7 +741,8 @@ class Attempt:
     ) -> tuple[AssertionResult, ...]:
         """Evaluate each binding's check once on the page now, in plan order,
         with every locator of its target, as the confirmation does
-        (`evaluate_each`), and keep the binding with its result. A probe
+        (`evaluate_each`), a `model_verify` check by the attempt's verifier
+        (`verify`), and keep the binding with its result. A probe
         path whose result isn't a pass stays its check's (`pinned`)."""
         plan = planned_checks(self.plan)
         ordered = [check_id for check_id in plan if check_id in bindings]
@@ -766,6 +773,7 @@ class Attempt:
                 self.budget,
                 self.session.redactor,
                 every_locator=True,
+                verify=self.verify,
             ),
         )
         for result in results:

@@ -9,9 +9,11 @@ first tool call. Each priced response is on disk in `costs.jsonl` before
 the next call, and each request sent leaves `turns/<n>.json`, whatever came
 back, unless its cost line isn't on disk or the call is cancelled. The
 turns stop, as when they are all taken, once the navigator makes the same
-refused call `REPEATS` times in a row (ADR-0024's #232 amendment). Before
-each turn's request, each probe the attempt's options await is read again,
-and one that offers none ends the turns (ADR-0025's #193 amendment)."""
+refused call `REPEATS` times in a row (ADR-0024's #232 amendment), and once
+a tool call made a stop of the run, as a verifier's call that got no
+response, or whose cost line isn't on disk, does (#370). Before each turn's
+request, each probe the attempt's options await is read again, and one that
+offers none ends the turns (ADR-0025's #193 amendment)."""
 
 import hashlib
 import json
@@ -230,7 +232,8 @@ async def _taken(context: Turning, state: Turns) -> Turns | Stop | None:
         done=context.script is not None
         or context.attempts.restarted
         or attempt.ended
-        or attempt.interrupted(),
+        or attempt.interrupted()
+        or bool(context.stops),
     )
 
 
@@ -385,7 +388,7 @@ async def _ran(
     elif isinstance(call, NoteForAbsence):
         text = await attempt.note(call)
     elif isinstance(call, Finish):
-        finished = await attempt.finish(call, _by(context))
+        finished = await attempt.finish(call, lambda: _by(context))
         context.script, text = finished.script, finished.text
     elif isinstance(call, Restart):
         text = context.said(context.attempts.restart())
