@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from itertools import batched
-from typing import Annotated, NotRequired, TypedDict
+from typing import Annotated, TypedDict
 
 from playwright.async_api import CDPSession
 from pydantic import Field, TypeAdapter
@@ -41,8 +41,8 @@ class _Nodes(TypedDict):
     nodeValue: list[_Text]
     parentIndex: list[int]
     attributes: list[list[_Text]]
-    inputValue: NotRequired[_Values]
-    textValue: NotRequired[_Values]
+    inputValue: _Values
+    textValue: _Values
 
 
 class _Layout(TypedDict):
@@ -123,9 +123,8 @@ def _texts(document: _Document, strings: list[str]) -> Iterator[int]:
     attributes in `DRAWN_ATTRIBUTES`."""
     nodes = document["nodes"]
     yield from document["layout"]["text"]
-    for values in (nodes.get("inputValue"), nodes.get("textValue")):
-        if values is not None:
-            yield from values["value"]
+    yield from nodes["inputValue"]["value"]
+    yield from nodes["textValue"]["value"]
     names = [strings[name].upper() for name in nodes["nodeName"]]
     for name, text, parent, attributes in zip(
         names,

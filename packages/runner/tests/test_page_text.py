@@ -318,6 +318,15 @@ def text_missing(reply: dict[str, Any]) -> None:
     del reply["documents"][0]["nodes"]["nodeValue"]
 
 
+# Chromium gives each document both kinds of values, fields or none.
+def input_values_missing(reply: dict[str, Any]) -> None:
+    del reply["documents"][0]["nodes"]["inputValue"]
+
+
+def area_values_missing(reply: dict[str, Any]) -> None:
+    del reply["documents"][0]["nodes"]["textValue"]
+
+
 def text_out_of_range(reply: dict[str, Any]) -> None:
     reply["documents"][0]["layout"]["text"].append(len(reply["strings"]))
 
@@ -339,6 +348,8 @@ def a_name_without_a_value(reply: dict[str, Any]) -> None:
     [
         frame_unseen,
         text_missing,
+        input_values_missing,
+        area_values_missing,
         text_out_of_range,
         text_before_the_first,
         nodes_out_of_step,
