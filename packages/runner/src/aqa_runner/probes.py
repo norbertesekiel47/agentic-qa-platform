@@ -57,6 +57,12 @@ class ProbeError(Exception):
     holds nothing of the body."""
 
 
+class ProbeNotFoundError(ProbeError):
+    """A probe that answered 404: of a resource that may not exist yet,
+    which exploring reads again before each turn (ADR-0025's #193
+    amendment)."""
+
+
 class ProbeUnstableError(Exception):
     """A probe whose value never held still within `STABLE_SECONDS`: no two
     reads in a row selected the same value. It establishes neither a pass
@@ -106,9 +112,9 @@ async def read_stable(gate: EgressGate, url: str, json_path: str) -> JsonValue:
 async def read_once(gate: EgressGate, url: str, *, seconds: float) -> JsonValue:
     """The probe at `url`'s whole body, read once within `seconds`, for
     exploring to offer its JSON paths: not a value to compare, so it is never
-    read until it holds still. `ProbeError` as `read_stable` gives it, and
-    for a body over `OFFERED_BYTES`, whose read stops there; the gate's
-    errors pass through."""
+    read until it holds still. `ProbeError` as `read_stable` gives it, a
+    404 as `ProbeNotFoundError`, and for a body over `OFFERED_BYTES`, whose
+    read stops there; the gate's errors pass through."""
     limit = asyncio.timeout(seconds)
     try:
         async with limit:
@@ -170,6 +176,8 @@ async def _read(gate: EgressGate, url: str, json_path: str) -> JsonValue:
 
 def _body(response: RunnerResponse) -> JsonValue:
     """A probe's response's body, parsed, when it answered 200."""
+    if response.status == HTTPStatus.NOT_FOUND:
+        raise ProbeNotFoundError(f"the probe answered {response.status}, not 200")
     if response.status != HTTPStatus.OK:
         raise ProbeError(f"the probe answered {response.status}, not 200")
     return _parsed(response.body)

@@ -82,3 +82,52 @@ ADR-0029 moves the harness's CI checks from `guardrails` to the `python` job. Th
 ## Amendment (2026-10-01): the validator reads specs with the spec parser
 
 The 2026-09-28 amendment's spec-file checks now read each spec through `aqa_core`'s parser, with its app's `qa/config.yaml`, instead of relying on DATA_MODEL §6's layout, which is gone (ADR-0030, #39). A spec the parser refuses fails the manifest with the parser's own problems. The harness is no longer standard library only, so its scripts run under uv: `uv run python bench/harness/manifest.py` (bench/README.md).
+
+## Amendment (2026-12-10): a roster first, a content hash over the test split's cases, and a `--split test` guard (#366, D2)
+
+This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). #378 has since committed the roster with its seeded splits (`bench/roster.v1.json`; bench/README.md, *The split draw*). The other two are still to be built: today the split hash covers split and family only, and there is no `--split test` guard.
+
+- **Assignment options** (#366):
+  - (a) Roadmap-literal: authors set each case's split as they plant, and one freeze PR checks the counts.
+  - (b) Roster first: commit the full roster (ID, app, kind, category, family, split) before planting. Splits come from a seeded draw grouped by family and stratified by category, and planting PRs must match the roster.
+- **Freeze-scope options** (#366):
+  - (i) split and family only, as this ADR's split freeze has it;
+  - (ii) also a content hash over the test split's cases' rows, their spec files and their toggle checks, so any edit after the freeze shows up in the results file.
+- **The guard** (#366): the runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version. A rerun needs a stated reason, which the results file records.
+- **Leakage** (#366): the test split's rows and planted code are public in this repository. Tuning tickets are told not to read them, and the dev runner must never switch a test-split flag.
+- **Chosen: (b) + (ii) + the guard** (the maintainer, 2026-12-10, #366):
+  - #378 commits the full roster before any planting, with each case's split from a seeded draw grouped by family and stratified by category. Each planting PR (#381–#388) must match the roster.
+  - #389, the freeze, commits a content hash over the test split's cases' rows, spec files and toggle checks beside `bench/manifest.v1.split.sha256`.
+  - #374's runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version; a rerun needs a stated reason, which the results file records.
+  - The leakage note above is part of the choice.
+- **Why** (#366): it removes the author's choice of which cases land in the test split, and makes any edit after the freeze visible.
+- **Consequences.** Once #389 commits the content hash, it widens, without editing it, this ADR's 2026-09-28 Decision "Split freeze: the split assignment only": the split hash stays as it is, and the content hash sits beside it. Until then that Decision describes the freeze as it is. TESTING.md §5 says how M3 assigns and freezes the split.
+
+## Amendment (2026-12-10): factory builders may run the bench stacks once #368 lands (#366, D11)
+
+This settles whether the factory's builder agents may run the benchmark's Docker stacks, which decides whether the stack, scoring and case tickets can be built in factory jobs. It rests on this ADR's "One case at a time per stack" consequence: parallel cases need separate Compose projects and host ports.
+
+- **Options** (#366):
+  - (a) Yes, once #368 gives each job its own Compose project and port.
+  - (b) No: #18, #259, #375, #380 and #381–#388 go `ready-for-human`.
+- **Chosen: (a)** (the maintainer, 2026-12-10, #366): factory builders may run the bench stacks once #368 gives each job its own Compose project and port.
+- **Why** (#366): bench/README requires `toggle.py` output in every pull request that adds or changes cases, and only a run produces it.
+- **Conditions.** The permission holds only once #368 lands, and whether the factory's sandbox permits Docker at all was unverified when it was given, for #368 to check. Both have since been settled:
+  - #368 landed on 2026-12-22 (PR #403). `CONDUIT_BENCH_PROJECT` and `CONDUIT_BENCH_PORT` now give a Conduit stack its own Compose project and port. The 2026-12-11 amendment below leaves choosing them per factory job to separate work.
+  - Docker works in a factory worktree. PR #403 shows a live run of two stacks side by side in one, and the factory orchestrator accepted it as the confirmation under the maintainer's delegation.
+
+## Amendment (2026-12-11): each stack's Compose project and port come from the environment (#368)
+
+"One case at a time per stack" said parallel cases need separate Compose projects and host ports, and the port was fixed at 4100. Factory jobs and runner runs collided on `conduit-bench` and 4100. #366's decisions (D1 to D11) name no variables, so this amendment picks them.
+
+- **Options.**
+  - (a) Per-app variables: `CONDUIT_BENCH_PROJECT` and `CONDUIT_BENCH_PORT`, read by compose.yaml and named in Conduit's entry in `flags.STACKS`.
+  - (b) Compose's own `COMPOSE_PROJECT_NAME`, with a port variable beside it.
+  - (c) Generic `BENCH_PROJECT` and `BENCH_PORT`.
+  - *Chosen: a.* One shell can hold both apps' overrides once Medusa joins (#380). (b) steers every Compose project in the shell, so Medusa and Conduit could share one project and clobber each other's `backend` service. (c) can't give two apps different default ports.
+- **Decision.** compose.yaml reads `name: ${CONDUIT_BENCH_PROJECT:-conduit-bench}` and publishes the frontend on `"127.0.0.1:${CONDUIT_BENCH_PORT:-4100}:80"`. Unset or empty, they give `conduit-bench` and 4100, and the bind address stays loopback. `flags.STACKS` holds each app's variable names and defaults (`StackConfig`). `flags.stack_for` reads the environment at each call and returns the `Stack`: `network` is `<project>_default`, `host_origin` is `http://127.0.0.1:<port>`, built from the checked integer, `default_origin` is the origin with the defaults, and `compose_env` is the pinned Compose environment below.
+- **Validation.** `stack_for` checks both values before any Docker call. The project must fully match `[a-z0-9][a-z0-9_-]*`, Compose's documented rule. The port must be 1 to 65535 in ASCII digits with no sign, space or leading zero: `int()` alone reads `+4100`, ` 4100`, `4_100` and other scripts' digits, and the harness's origin and the string Compose interpolates could then name different ports. A refusal is `StackVariableError`, a `FlagError` whose message names the variable and its rule and never quotes the value. `flags.py` and `toggle.py` exit 1 for it, `pilot.py` and `pilot_read_article.py` exit 2.
+- **Pinning.** Every Compose call the harness makes (`build`, `up`, `ps`, `exec` and `port`) carries `COMPOSE_PROJECT_NAME=<project>` and `CONDUIT_BENCH_PORT=<port>`, which `LocalDocker` lays over the inherited environment. A shell's `COMPOSE_PROJECT_NAME` is simply overridden, not refused, and a plain `docker compose` run by hand still reads it.
+- **Evidence** (`docker compose config` in `bench/apps/conduit` with this amendment's compose.yaml, Compose v5.5.1, 2026-12-11). `COMPOSE_PROJECT_NAME=other CONDUIT_BENCH_PROJECT=conduit-b` gives `name: other`, so the environment's `COMPOSE_PROJECT_NAME` outranks the interpolated name. `CONDUIT_BENCH_PROJECT=Bad.Name` gives `name: badname` with no error, so Compose normalises an invalid name silently, and the network the harness derived would be wrong. A copy of compose.yaml beside a `.env` holding `CONDUIT_BENCH_PORT=4199` publishes `"4199"` when the process environment doesn't set the port, and `"4110"` when it sets 4110. Unpinned, either would split the stack Compose drives from the network the toggle checks join and the origin the pilot admits.
+- **Consequence.** This updates "One case at a time per stack": one case at a time per stack still, and stacks on different projects and ports now run side by side, each with its own network, containers and images (`<project>-backend`, `<project>-frontend`). Choosing a project and port per factory job is separate work. With the variables unset, every command, network and origin is what it was. bench/README.md's "Two stacks side by side" has the usage, and #368's pull request cites the live two-stack run.
+- **Approval.** The maintainer delegated this amendment's decisions to the factory orchestrator on 2026-12-11, and the orchestrator approved them as written.

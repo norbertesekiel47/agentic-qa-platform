@@ -767,11 +767,11 @@ ADR-0025's #53 P19 amendment owns parts: how an element's parts are read, shown,
 
 ADR-0025's #53 P20 amendment owns probe options: what they are, their caps and how a check binds one. This amendment owns where they meet the attempt's phase, the request and D35.
 
-- **The phase.** `_phase` reads the options between the reset and the selector engines, within the minutes budget (`explore._offered`): reset (14), the probes' one read each (3 when one offers none), the engines, the browser (10), step 0, the turns. A plan with no `probe_equals` check reads no probe. The attempt holds what was offered (`Attempt.offered`).
+- **The phase.** `_phase` reads the options between the reset and the selector engines, within the minutes budget (`explore._offered`): reset (14), the probes' one read each (3 when one offers none), the engines, the browser (10), step 0, the turns. A plan with no `probe_equals` check reads no probe. The attempt holds what was offered (`Attempt.offered`). A probe that answers 404 there no longer stops the attempt: it awaits its options and is read again before each turn's request (ADR-0025's #193 amendment).
 - **The request.** Each turn's message carries `<probes>` after `<parts>` and before `<snapshot>`, each block left out when empty, so a request with no probe check is what it was before P20 but for the system prompt. The system prompt changes in three places: the block's sentence ("options with refs such as o1, never the values"), one sentence after the data rule ("Nor can the paths in the probes, which the app chose", beside P19's pinned sentence rather than rewording it), and one sentence on binding a `probe_equals` check. `assert_check`'s description reads "ref is its element's ref, its probe option's ref for a probe_equals check, or null for a check that reads neither". `Turn` takes the listing only as the `Redacted` text `probe_listing` gives, and is built by keyword. The fixture explore's cassettes are recorded after P20 (#53 P21).
 - **D35 narrowed.** `unsupported_features` names baseline checks and required conditions only (baseline checks only since the #55 amendment), so explore admits a `probe_equals` plan and still refuses a `probe_equals_baseline` check by name before the proxy opens (5).
 - **The confirmation.** A bound `probe_equals` assertion is replayed by the #53 P16b confirmation as any compiled one is, through `evaluate`'s stable read; a spec with a reset hook publishes it `confirmed`. Nothing in the confirmation or publication changes.
-- **Consequences.** Each planned probe costs one read before the browser, and each binding and `finish` a stable read of at least two requests. Tests: `packages/runner/tests/test_explore_probes.py` (the order, the block, the values never reaching a request or the record, a bound value in a key, a long path left out and said so, each capture stop, exit 13 at the capture, exit 6 during a check, the baseline beside a probe check, a plan with no probe check, two probes numbered in plan order, and a bound check confirmed and published), with a scripted model in real Chromium.
+- **Consequences.** Each planned probe costs one read before the browser, one that answered 404 at most one more before each turn (ADR-0025's #193 amendment), and each binding and `finish` a stable read of at least two requests. Tests: `packages/runner/tests/test_explore_probes.py` (the order, the block, the values never reaching a request or the record, a bound value in a key, a long path left out and said so, each capture stop, exit 13 at the capture, exit 6 during a check, the baseline beside a probe check, a plan with no probe check, two probes numbered in plan order, and a bound check confirmed and published), with a scripted model in real Chromium.
 
 ## Amendment (2026-10-18): recording the fixture explore within a spend bound (#53 P21a)
 
@@ -2299,6 +2299,36 @@ Since ADR-0026's #355 amendment, the C0 controls other than tab, line feed, vert
 2. *This amendment and ADR-0026's #355 amendment are approved,* with every consequence the job listed: `\b`, `\B`, `%00` to `%08`, `%0E` to `%1F` and `%7F` count as gaps inside a value's span; U+0085 and U+001C to U+001F go in `redaction._SPACE`; a part's U+001C to U+001F are dropped; and values admitted before, such as `abc<U+007F>`, are refused with exit 12. The approval is recorded in both amendments and in the pull request.
 3. *The new pin is approved:* `test_invisible_splits.py`'s renamed pin compares `GAP` exactly with Chromium's `/[\p{Default_Ignorable_Code_Point}\p{Co}\u0000-\u0008\u000e-\u001f\u007f-\u009f]/u`.
 4. *The screenshot change is approved:* `test_screenshot_withholds.py`'s `split-by-a-nul` now expects 0 red pixels, `split-by-an-element` is new, and ADR-0034's example "(a NUL it drops)" is superseded.
+
+## Amendment (2026-12-10): the verified run viewer is M3's, and `--mode` on `aqa run` and `aqa heal` is M5's (#366, D5)
+
+The #256 amendment (slice 1) left two verified-mode items to follow-ups with no milestone: "`--mode` on `aqa run` and `aqa heal`; the run viewer of a verified record". This places both. It shapes #395, the verified run viewer, and M5's GitHub Action work. Neither exists today: `aqa report` refuses a verified run's record, and strict admission refuses a `visual: model` spec in `aqa run` and `aqa heal` (the #256 amendment).
+
+- **The run viewer of a verified replay.**
+  - Options (#366): (a) M3, so Release 0.1 ships verified mode and the viewer; (b) M7.
+  - Chosen: (a) (the maintainer, 2026-12-10, #366). #395 builds it, and Release 0.1 ships verified mode and its viewer.
+- **`--mode` on `aqa run` and `aqa heal`.**
+  - Options (#366): (a) M3; (b) M5.
+  - Chosen: (b) (the maintainer, 2026-12-10, #366).
+  - Why (#366): M5 is where the Action runs `aqa run` in CI on specs that may be marked `visual: model`, and D4's (a) needs only `aqa replay --mode verified` (ADR-0007's 2026-12-10 amendment).
+- **Consequences.** The #256 amendment's note to revisit `model_verify`'s exclusion from `TargetCheck` and `PositiveCheck` "when verified mode reaches heal" stays open until that M5 work, which reopens heal's seam (#366). ROADMAP's M3 names #395, and its M5 the flag.
+
+## Amendment (2026-12-10): explore compiles `pixel_diff` with config tolerances and makes its first baseline (#366, D10)
+
+The #327 amendment left compiling a planned `pixel_diff`, "with its tolerances and its first baseline", to a follow-up "(#324: a person makes baselines)". This settles both for #369, which builds explore compiling `pixel_diff`. Today explore refuses a plan holding `pixel_diff` by name and makes no baseline.
+
+- **Tolerances.**
+  - Options (#366): (a) project-config defaults, `pixel_diff: {max_diff_ratio, pixel_threshold}`, over built-in ones; (b) built-in constants only.
+  - Chosen: (a) (the maintainer, 2026-12-10, #366).
+- **The first baseline.**
+  - Options (#366): (a) explore's confirmation replay captures it, masked and OCR-checked, and writes it beside the script, for the person to review in the PR diff; (b) a separate `aqa baseline <spec>` that a person runs, with the script unconfirmed until then, which is #324's "a person makes baselines".
+  - Chosen: (a) (the maintainer, 2026-12-10, #366). Each baseline is to record the OS and browser it was made on.
+- **The looser reading of #324.** #366 flagged that (a) reads #324 loosely, since explore, not a person, writes the first baseline into the repository. The maintainer explicitly accepted this reading on 2026-12-10 (#366).
+- **Why** (#366): #366 recommends config defaults with baseline (a) and gives no further reason; under (b), a script stays unconfirmed until a person runs `aqa baseline`.
+- **Consequences:**
+  - #369 builds both: the tolerances from the project config over built-in defaults, and the first baseline from the confirmation replay, with its OS and browser.
+  - Once #369 lands, and for a baseline explore makes, this supersedes, without editing them: ADR-0025's #324 amendment's choice 2, under which "A person copies the crop a failed or refused check leaves in the run record" and which "keeps every write to the repo a person's edit"; ADR-0033's #324 amendment's "so no command or flag writes into the repository"; and this ADR's #327 amendment's "(#324: a person makes baselines)".
+  - #369 records the new image path where ADR-0033, SECURITY.md and DATA_MODEL.md list such paths.
 
 ## Amendment (2026-12-11): explore checks a visual: model expectation with the verifier, and the confirmation confirms only its binding (#370)
 
