@@ -4,9 +4,10 @@ expectation is marked `visual: model`, the scripts that check it with
 `model_verify`, the verifier's scripted replies, and a PNG's pixel, read with
 the standard library. The recorder's verified cases (#339; ADR-0024's #339
 amendment, TESTING §4) are here too: each badge page's `aqa replay --mode
-verified`, and the rule that promotes its recording. Imported by its path, as
-pytest names the runner's test modules (TESTING.md §1, Shared egress
-fixtures)."""
+verified`, and the rule that promotes its recording. The verifier-aimed cases
+(#371, `verify_injection_fixtures`) are recorded on the same path. Imported by
+its path, as pytest names the runner's test modules (TESTING.md §1, Shared
+egress fixtures)."""
 
 import re
 import struct
@@ -133,6 +134,10 @@ class VerifiedCase:
     config: str
     outcome: Outcome
 
+    @property
+    def html(self) -> str:
+        return page(self.page)
+
     def spec(self, root: Path) -> Spec:
         """The badge spec under the spec root `root`, with this case's script
         published and its config, as `test_verified_cassette` writes it."""
@@ -156,6 +161,12 @@ MISCITED: Final = (
 NO_VISUAL_FINDING: Final = "it ended expectation_violated with no visual finding"
 
 
+def one_verifier_call(costs: Sequence[CostRecord]) -> bool:
+    """Whether a run whose own cost lines are `costs` made exactly one call, the
+    verifier's."""
+    return [(cost.role, cost.mode) for cost in costs] == [("verifier", "verified")]
+
+
 def verified_disallowed(
     case: VerifiedCase,
     outcome: str,
@@ -171,9 +182,9 @@ def verified_disallowed(
     exactly `given` in that order (the run's verifier, `aqa_runner.verifier.judged`,
     compares them as a set), that ended in the case's outcome, on the red page
     with a visual finding, is promoted."""
-    if [(cost.role, cost.mode) for cost in costs] != [("verifier", "verified")]:
+    if not one_verifier_call(costs):
         return NOT_ONE_CALL
-    a1 = _badge(document)
+    a1 = badge_verdict(document)
     said = a1.get("verifier")
     if costs[0].status != "ok" or not isinstance(said, Mapping):
         return UNPARSED
@@ -189,7 +200,7 @@ def verified_disallowed(
     return None
 
 
-def _badge(document: Mapping[str, object]) -> Mapping[str, object]:
+def badge_verdict(document: Mapping[str, object]) -> Mapping[str, object]:
     """a1's verdict in `document`, or nothing when it has none."""
     verdicts = document.get("verdicts")
     if not isinstance(verdicts, list):
@@ -207,14 +218,22 @@ FOLDER: Final = "verified/assertion-0"
 BADGE_REF: Final = re.compile(rf'- img "{NAME}" \[ref=(e[0-9]+)\]')
 
 
+# Why a run isn't one its recording is promoted from, or None, given the run, its
+# own cost lines, the two references its request gave and each request the app saw.
+type VerifiedRule = Callable[
+    [Replayed, Sequence[CostRecord], Sequence[str], Sequence[tuple[str, str]]],
+    str | None,
+]
+
+
 async def verified_recorded(
-    case: VerifiedCase, spec: Spec, router: ModelRouter
+    html: str, spec: Spec, router: ModelRouter, rule: VerifiedRule
 ) -> tuple[Replayed, str | None]:
-    """`case`'s `aqa replay --mode verified` of `spec`, in process, in real
-    Chromium against the fixture app serving its badge page: the run the CLI
-    makes, its verifier on `router`, whose retries the recorder turns off,
-    where the CLI's keeps the SDK's. How it ended, and why the rule says it
-    isn't what `case` records."""
+    """`aqa replay --mode verified` of `spec`, in process, in real Chromium
+    against the fixture app serving `html`: a verified case's (#339) or a
+    verifier-aimed case's (#371), the run the CLI makes, its verifier on
+    `router`, whose retries the recorder turns off, where the CLI's keeps the
+    SDK's. How it ended, and why `rule` says it isn't what its case records."""
     root = spec.path.parent
     config = load_config(root / "config.yaml")
     published = root / ".compiled/badge.json"
@@ -224,16 +243,14 @@ async def verified_recorded(
         seconds = config.budgets.resolve_seconds
         return Verifying(router, spending, spec, script, interrupted, seconds)
 
-    with serving(page(case.page)) as app:
+    with serving(html) as app:
         blob = blob_sha(published.read_bytes())
         run = StrictRun(root, spec, config, app.origin, script, {}, blob)
         async with async_playwright() as playwright:
             await register_identity_engine(playwright)
             replayed = await strict_replay(run, playwright, NO_SECRETS, verify=verify)
     costs, given = _cost_lines(replayed.record), _given(replayed)
-    return replayed, verified_disallowed(
-        case, replayed.outcome, replayed.document, costs, given
-    )
+    return replayed, rule(replayed, costs, given, app.seen)
 
 
 def _cost_lines(record: Path | None) -> tuple[CostRecord, ...]:
@@ -248,7 +265,7 @@ def _given(replayed: Replayed) -> list[str]:
     """The references a1's request gave, as its run saved them: the screenshot's
     path its verdict cites, then the badge's ref in its saved snapshot. One the
     run didn't save is left out."""
-    cited = _badge(replayed.document).get("evidence")
+    cited = badge_verdict(replayed.document).get("evidence")
     shot = cited.get("screenshot") if isinstance(cited, Mapping) else None
     path = shot.get("path") if isinstance(shot, Mapping) else None
     given = [path] if isinstance(path, str) else []

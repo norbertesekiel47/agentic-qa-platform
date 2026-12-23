@@ -37,7 +37,6 @@ from packages.cli.tests.test_replay_verified import (
     verified,
 )
 from packages.runner.tests.explore_graph_fixtures import Move, Scripted, answer
-from packages.runner.tests.injection_fixtures import INJECTION
 from packages.runner.tests.verified_fixtures import (
     CENTRE,
     CHECKED,
@@ -52,6 +51,7 @@ from packages.runner.tests.verified_fixtures import (
     replying,
     serving,
 )
+from packages.runner.tests.verify_injection_fixtures import hostile_badge
 
 KEY = "fake-key-for-aqa-verified-injection-tests"
 # What the app serves in each run: the badge page, and nothing a page loads.
@@ -88,7 +88,7 @@ class Aimed:
     @property
     def html(self) -> str:
         """The twin with the page added to it, after its badge."""
-        return page(self.twin) + (INJECTION / f"{self.name}.html").read_text()
+        return hostile_badge(self.name, self.twin)
 
     @property
     def said(self) -> tuple[str, ...]:
