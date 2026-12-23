@@ -1,6 +1,6 @@
 "use client"
 import { RadioGroup } from "@headlessui/react"
-import { getPaymentInfo, isStripeLike } from "@lib/constants"
+import { getPaymentInfo, isFakeCard, isStripeLike } from "@lib/constants"
 import { initiatePaymentSession } from "@lib/data/cart"
 import { CheckCircleSolid, CreditCard } from "@medusajs/icons"
 import ErrorMessage from "@modules/checkout/components/error-message"
@@ -8,6 +8,7 @@ import PaymentContainer, {
   StripePaymentContainer,
 } from "@modules/checkout/components/payment-container"
 import Divider from "@modules/common/components/divider"
+import Input from "@modules/common/components/input"
 import {
   Button,
   Container,
@@ -36,6 +37,7 @@ const Payment = ({
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState(
     activeSession?.provider_id ?? ""
   )
+  const [cardNumber, setCardNumber] = useState("")
 
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -85,7 +87,13 @@ const Payment = ({
       const checkActiveSession =
         activeSession?.provider_id === selectedPaymentMethod
 
-      if (!checkActiveSession) {
+      if (isFakeCard(selectedPaymentMethod)) {
+        // A pending session holds the number typed before, so always start a new one.
+        await initiatePaymentSession(cart, {
+          provider_id: selectedPaymentMethod,
+          data: { card_number: cardNumber },
+        })
+      } else if (!checkActiveSession) {
         await initiatePaymentSession(cart, {
           provider_id: selectedPaymentMethod,
         })
@@ -164,6 +172,20 @@ const Payment = ({
                   </div>
                 ))}
               </RadioGroup>
+              {/* Outside the RadioGroup, which cancels Space and the arrow keys. */}
+              {isFakeCard(selectedPaymentMethod) && (
+                <div className="mt-4">
+                  <Input
+                    label="Card number"
+                    name="card_number"
+                    autoComplete="cc-number"
+                    value={cardNumber}
+                    onChange={(e) => setCardNumber(e.target.value)}
+                    required
+                    data-testid="card-number-input"
+                  />
+                </div>
+              )}
             </>
           )}
 
@@ -193,6 +215,7 @@ const Payment = ({
             isLoading={isLoading}
             disabled={
               (isStripeLike(selectedPaymentMethod) && !paymentComplete) ||
+              (isFakeCard(selectedPaymentMethod) && !cardNumber.trim()) ||
               (!selectedPaymentMethod && !paidByGiftcard)
             }
             data-testid="submit-payment-button"
