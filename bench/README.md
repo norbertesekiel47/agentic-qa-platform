@@ -95,9 +95,11 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 
 ### What the results must say
 
-`harness/metrics.py` is where every figure is computed, with its interval, by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
+`harness/scoring.py` judges each finished `aqa run` against its manifest row, and `harness/metrics.py` is where every figure is computed, with its interval, both by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
+- **Repeated runs** are reported with both outcomes. A run is repeated once, and only when it gave no answer (TESTING.md §5, *How a finished run scores*).
+- **Pairs with no row and no answer** are listed apart from the off-target findings, and are in neither their count nor their total. A case's manifest entry omits the spec, and neither run of it gave an answer.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
 - **Specs with cases from both splits.** In Conduit: `update-settings`, `follow-author`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
 - **Mechanisms in both splits.** A family keeps one user action's cases together, not one kind of fault, so similar faults sit on both sides. Two pairs are closest, the dev case first: an element stretched over controls (conduit-bug-005 and conduit-bug-014), and text in a gray too light to read (conduit-bug-025 and medusa-bug-027). Both splits also have requests that fail with HTTP 500, TypeErrors thrown after an action worked, TypeErrors that stop one, actions that leave the visitor on a page they should leave, and steps that lead to the wrong page.
@@ -128,6 +130,7 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 - **Ending.** It switches back to the clean app only when nothing stopped short and every attempt's resources are known closed. Otherwise the report says `reservation_release: forbidden`, and whoever holds the stack's reservation reconciles it before releasing it.
 - **Outputs.** All under `--out`: `report.json`, one receipt per attempt in `attempts/`, and the private run records in `.aqa/runs/`. The report and each receipt are written once. They hold outcomes, counts, IDs and hashes, never a URL or error text. The run records are the executor's own, may hold page text, and stay private (#50).
 - **Limits.** A benign pair whose patched attempt matches is `accepted`; each attempt lists the locator that resolved each step and check, and each drifted step's or unresolved check's misses. A repeat other than 3 is marked `diagnostic`. Exit 0 here is not the M1 exit on its own. A report is citable only from a clean commit with `source_unchanged` true.
+- **Not the benchmark's score.** The pilot's match accepts a plain pass on a `drift_consistent` row (`pilot_results.compare`). The benchmark's score (`harness/scoring.py`) counts that pass as a miss, and only a healed pass as a match. On both kinds of row, a bug's exact match also asks what the pilot's does: exactly the named items failed, every step completed with its page settled, and every other check passed. Detection and heal accuracy don't need a settled page.
 
 | Exit | Meaning |
 |---|---|
