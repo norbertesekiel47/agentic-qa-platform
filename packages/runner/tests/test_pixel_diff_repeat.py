@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aqa_core.compiled import PixelDiff
@@ -63,6 +64,11 @@ LOG = logging.getLogger(__name__)
 
 type Capture = Callable[[str], bytes]
 
+LIVE, FILLED = "live", "after a fill_secret"
+# Live, in a run that binds a secret it never fills: the page is held while
+# its text is read with its picture.
+HELD = "live and held"
+
 
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[App]:
@@ -71,18 +77,24 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[App]:
         yield served
 
 
-@pytest.fixture(params=["live", "after a fill_secret"])
+@pytest.fixture(params=[LIVE, FILLED])
 def path(request: pytest.FixtureRequest) -> str:
     asked: str = request.param
     return asked
 
 
 @pytest.fixture
-def captured(
-    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
-) -> Capture:
-    """The PNG a confirmation takes of the stamp as its first baseline, with
-    the page loaded as its query says, in a browser of its own."""
+def captured(along: Callable[[str], Capture], path: str) -> Capture:
+    return along(path)
+
+
+@pytest.fixture
+def along(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], Capture]:
+    """By path, the PNG a confirmation takes of the stamp as its first
+    baseline, with the page loaded as its query says, in a browser of its
+    own."""
     crops: list[Screenshot] = []
 
     def keep(_check: PixelDiff, crop: Screenshot) -> None:
@@ -94,13 +106,15 @@ def captured(
     )
     monkeypatch.setenv("AQA_SECRET_RED", RED_VALUE)
 
-    def capture(query: str) -> bytes:
+    def capture(path: str, query: str) -> bytes:
         where = f"/page/pixel?{query}"
-        if path == "live":
-            steps, config = [], QUICK
+        steps: list[dict[str, Any]] = []
+        if path == LIVE:
+            config = QUICK
             spec = a_spec(tmp_path, config, start_url=where)
         else:
-            steps = into_the_field({"action": "fill_secret", "secret": "RED"})
+            if path == FILLED:
+                steps = into_the_field({"action": "fill_secret", "secret": "RED"})
             spec = secret_spec(
                 tmp_path,
                 RED_BINDING,
@@ -114,7 +128,7 @@ def captured(
         assert [each.outcome for each in done.result.assertions] == ["captured"]
         return crops.pop().png
 
-    return capture
+    return lambda path: partial(capture, path)
 
 
 def differences(first: bytes, other: bytes) -> tuple[int, int]:
@@ -155,6 +169,15 @@ def test_one_element_gives_the_same_crop_in_every_fresh_browser(
     assert shows_the_stamp(first)
     assert found == [(0, 0)] * (BROWSERS - 1)
     assert set(others) == {first}
+
+
+# What strict replay, which holds no page, compares its own crop with.
+def test_a_page_held_for_its_text_gives_the_crop_it_gives_running(
+    along: Callable[[str], Capture],
+) -> None:
+    held = {along(HELD)(FIRST) for _ in range(BROWSERS)}
+
+    assert held == {along(LIVE)(FIRST)}
 
 
 def test_whole_pixels_away_the_element_gives_the_same_pixels(

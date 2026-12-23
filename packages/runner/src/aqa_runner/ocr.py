@@ -93,13 +93,6 @@ def spells_a_value(png: bytes, redactor: Redactor) -> bool:
     if sum(len(batch) * batch[-1] for batch in batches) > TEXT_CAP:
         raise TooMuchTextError
     rotated, _ = engine.cls_and_rotate(crops)
+    # In pieces, to which OCR adds spaces of its own.
     text = "\n".join(engine.recognize_txt(rotated).txts or ())
-    # Also with every space taken out, of the text and then of the values
-    # too: a value shown in groups, or read in pieces, and OCR adds spaces
-    # of its own.
-    unspaced = "".join(text.split())
-    return (
-        redactor.finds(text)
-        or redactor.finds(unspaced)
-        or redactor.spaceless.finds(unspaced)
-    )
+    return redactor.finds_in_pieces(text)

@@ -45,7 +45,7 @@ from aqa_runner.browser_session import BrowserSession, UnsupportedVisualFrameErr
 from aqa_runner.contrast import ContrastRefusedError
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.egress import EgressGate, EgressRefusedError, EgressUpstreamError
-from aqa_runner.evidence import Shot, held_screenshot
+from aqa_runner.evidence import Shot, held_screenshot, text_checked_screenshot
 from aqa_runner.locators import Absent, Miss, Resolved, Shown, Unresolved, Use
 from aqa_runner.pixel_diff import (
     PixelDiffRefusedError,
@@ -473,7 +473,8 @@ async def _cropped(
     `resolve_seconds` as a `visible_unoccluded` target is, or the drift that
     kept it from being found; else the first case P1 to P6 met is raised.
     Its box is read before the page's masked screenshot is taken, within the
-    capture's own bounds, and again after."""
+    capture's own bounds, and again after. Only for a first baseline is that
+    screenshot withheld for the page's own text too (`text_checked_screenshot`)."""
     budget = evaluation.budget
     found = _answered(
         await bounded(look_for(session, evaluation, check.target, "assertion"), budget),
@@ -485,7 +486,12 @@ async def _cropped(
     try:
         box = await bounded(session.box(found.element), budget)
         rectangle = crop_rectangle(box, viewport)
-        shot = await held_screenshot(session)
+        taken = (
+            held_screenshot
+            if evaluation.first_crop is None
+            else text_checked_screenshot
+        )
+        shot = await taken(session)
         if isinstance(shot, str):
             raise PixelDiffRefusedError("withheld")
         if enclosing(await bounded(session.box(found.element), budget)) != rectangle:

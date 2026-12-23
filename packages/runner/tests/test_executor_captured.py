@@ -15,10 +15,10 @@ import pytest
 from aqa_core.compiled import PixelDiff, Target
 from aqa_core.project import load_config
 from aqa_core.spec import Spec
-from aqa_runner import evaluation
+from aqa_runner import evaluation, ocr
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.evaluation import AssertionResult, Evaluation
-from aqa_runner.evidence import Held, held_screenshot
+from aqa_runner.evidence import Held, text_checked_screenshot
 from aqa_runner.executor import RunSetup
 from aqa_runner.locators import Resolved, Use
 from aqa_runner.redaction import NO_SECRETS
@@ -47,7 +47,9 @@ from packages.runner.tests.test_pixel_diff import (
     TARGETS,
     check,
     colours,
+    committed,
     into_the_field,
+    png,
     reds,
     refused_with,
 )
@@ -176,7 +178,7 @@ def test_a_withheld_screenshot_keeps_no_crop(
     async def withheld(_session: BrowserSession) -> Held:
         return "the image's text spells a bound value"
 
-    monkeypatch.setattr(evaluation, "held_screenshot", withheld)
+    monkeypatch.setattr(evaluation, "text_checked_screenshot", withheld)
 
     done = captured(app, tmp_path, "clear")
 
@@ -188,13 +190,13 @@ def test_a_target_that_moves_while_the_page_is_captured_keeps_no_crop(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: Kept
 ) -> None:
     async def moving(session: BrowserSession) -> Held:
-        held = await held_screenshot(session)
+        held = await text_checked_screenshot(session)
         await session.page.evaluate(
             "document.querySelector('#badge').style.left = '11px'"
         )
         return held
 
-    monkeypatch.setattr(evaluation, "held_screenshot", moving)
+    monkeypatch.setattr(evaluation, "text_checked_screenshot", moving)
 
     done = captured(app, tmp_path, "clear")
 
@@ -267,6 +269,54 @@ def test_a_crop_after_a_secret_is_filled_is_the_masked_render(
     )
     [(_, crop)] = kept
     assert (reds(crop.png) > 0) is red
+
+
+# The badge with the red test secret's value beside it, drawn by the app before
+# any step fills it, where OCR reads nothing.
+def beside(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, badge: dict[str, Any]
+) -> Run:
+    monkeypatch.setenv("AQA_SECRET_RED", RED_VALUE)
+    monkeypatch.setitem(PAGES, "beside", f"{PAGE}<p>{RED_VALUE}</p>")
+    monkeypatch.setattr(ocr, "spells_a_value", lambda _png, _redactor: False)
+    spec = secret_spec(
+        tmp_path,
+        RED_BINDING,
+        account="{ email: reader@example.test, password: { secret: RED } }",
+        start_url="/page/beside?state=clear",
+    )
+    return run(
+        app,
+        tmp_path,
+        compiled([], targets=TARGETS, assertions=[badge, AFTER]),
+        config=load_config(tmp_path / "qa" / "config.yaml"),
+        spec=spec,
+    )
+
+
+def test_a_page_whose_text_holds_a_bound_value_ocr_misreads_keeps_no_crop(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: Kept
+) -> None:
+    done = beside(app, tmp_path, monkeypatch, check())
+
+    refused_with(done, "pixel_diff's screenshot was withheld")
+    assert kept == []
+
+
+# Strict replay compares the crop of the very same page with its baseline as it
+# did, and saves nothing: the text is checked only where a baseline is made.
+def test_strict_replay_still_compares_a_page_whose_text_holds_a_bound_value(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committed(tmp_path, png(BLUE))
+    monkeypatch.setattr(
+        "packages.runner.tests.executor_fixtures.RunSetup",
+        partial(RunSetup, spec_root=tmp_path),
+    )
+
+    done = beside(app, tmp_path, monkeypatch, check())
+
+    assert [a.outcome for a in done.result.assertions] == ["pass", "pass"]
 
 
 def test_an_evaluation_takes_first_crops_or_reads_baselines_never_both(

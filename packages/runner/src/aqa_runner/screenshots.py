@@ -26,14 +26,16 @@ the page draws into an image is drawn there too (ADR-0034's residuals).
 In a run that binds a test secret, every screenshot, live or rendered, is
 OCR-checked before a `Screenshot` holds it (`aqa_runner.ocr`, ADR-0035),
 so a value the app's server shows before the first fill, or the page draws
-into an image, withholds it when OCR reads it whole."""
+into an image, withholds it when OCR reads it whole. OCR misreads some, so a
+live one a person will commit, a first baseline's, is checked against the
+page's own text too (`check_text`, `aqa_runner.page_text`, #369)."""
 
 import asyncio
 import html
 import re
 import threading
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import InitVar, dataclass, field
 from email import message_from_bytes
 from email.message import Message
@@ -47,6 +49,7 @@ from pydantic import AfterValidator, Base64Bytes, TypeAdapter, ValidationError
 
 from aqa_runner import ocr
 from aqa_runner.browser_session import BrowserSession
+from aqa_runner.page_text import held_still, page_text
 from aqa_runner.pixel_diff import Rectangle, cropped_png
 from aqa_runner.redaction import Redactor
 
@@ -61,7 +64,9 @@ CAPTURE_SECONDS = 5.0
 # case is CAPTURE_ATTEMPTS x CAPTURE_SECONDS + 0.25 s = 10.25 s live and
 # CAPTURE_ATTEMPTS x 2 x CAPTURE_SECONDS + 0.25 s = 20.25 s rendered, plus
 # OCR_SECONDS (5 s) once in a run that binds a secret: 15.25 s and 25.25 s
-# (ADR-0034's #337 amendment).
+# (ADR-0034's #337 amendment). A live one that checks the page's text may take
+# CAPTURE_SECONDS more, once, to let go of a page that stopped answering: that
+# ends it.
 CAPTURE_ATTEMPTS = 2
 
 # How long `take_screenshot` waits before it makes a capture DevTools
@@ -418,7 +423,7 @@ class Screenshot:
 
 
 async def take_screenshot(
-    session: BrowserSession, *, record_refusal: bool = True
+    session: BrowserSession, *, record_refusal: bool = True, check_text: bool = False
 ) -> Screenshot:
     """A screenshot of the session's page, at its viewport in CSS pixels:
     the live page's until the session's first `fill_secret`, a render of
@@ -441,7 +446,10 @@ async def take_screenshot(
     is withheld too when the image's text, as OCR reads it, spells a bound
     value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over `OCR_SECONDS` to
     read, or when the OCR engine raises, a missing model file included
-    (ADR-0035's #251 amendment).
+    (ADR-0035's #251 amendment). With `check_text`, so is a live page's in a
+    run that binds a secret when the page's own text, its frames' with it, as
+    it is at that moment, spells a bound value or can't all be read (#369); a
+    render's text is scanned whether asked or not.
 
     A live capture DevTools answers `UNCAPTURED`, as Chromium does under CPU
     load, is made again, whole, `CAPTURE_PAUSE_SECONDS` later, up to
@@ -457,12 +465,16 @@ async def take_screenshot(
         # attempt's, is the capture's own.
         for _ in range(CAPTURE_ATTEMPTS - 1):
             try:
-                return await _captured(session, record_refusal=record_refusal)
+                return await _captured(
+                    session, record_refusal=record_refusal, check_text=check_text
+                )
             except Error as error:
                 if not _uncaptured(error):
                     raise
             await asyncio.sleep(CAPTURE_PAUSE_SECONDS)
-        return await _captured(session, record_refusal=record_refusal)
+        return await _captured(
+            session, record_refusal=record_refusal, check_text=check_text
+        )
 
     try:
         png = await attempted()
@@ -527,7 +539,9 @@ def _uncaptured(error: Error) -> bool:
     return error.message == UNCAPTURED
 
 
-async def _captured(session: BrowserSession, *, record_refusal: bool) -> bytes:
+async def _captured(
+    session: BrowserSession, *, record_refusal: bool, check_text: bool
+) -> bytes:
     # The bound covers the page's checks too, which a busy page holds back.
     async with (
         asyncio.timeout(CAPTURE_SECONDS),
@@ -538,8 +552,13 @@ async def _captured(session: BrowserSession, *, record_refusal: bool) -> bytes:
         # checks through its fill, so a capture queued behind the first fill
         # is a render.
         if not session.secret_filled:
-            # https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-captureScreenshot
-            shot = await devtools.send("Page.captureScreenshot", {"format": "png"})
+            async with (
+                _text_checked(page, devtools, session.redactor)
+                if check_text and not session.redactor.empty
+                else nullcontext()
+            ):
+                # https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-captureScreenshot
+                shot = await devtools.send("Page.captureScreenshot", {"format": "png"})
             return _SHOT.validate_python(shot)["data"]
         # https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-getLayoutMetrics
         metrics = await devtools.send("Page.getLayoutMetrics")
@@ -563,6 +582,31 @@ async def _captured(session: BrowserSession, *, record_refusal: bool) -> bytes:
         return await _render(
             session, parts, main, plan, (viewport["pageX"], viewport["pageY"])
         )
+
+
+@asynccontextmanager
+async def _text_checked(
+    page: Page, devtools: CDPSession, redactor: Redactor
+) -> AsyncIterator[None]:
+    """Holds the page still while the block takes its picture and until its
+    text is read, so both are of one moment, then withholds the picture when
+    that text spells a bound value or isn't all there (#369)."""
+    async with held_still(devtools, CAPTURE_SECONDS):
+        yield
+        # https://chromedevtools.github.io/devtools-protocol/tot/DOMSnapshot/#method-captureSnapshot
+        dom = await devtools.send("DOMSnapshot.captureSnapshot", {"computedStyles": []})
+    # In a thread, as a scrub is.
+    await asyncio.to_thread(_require_clean, dom, len(page.frames), redactor)
+
+
+def _require_clean(dom: object, frames: int, redactor: Redactor) -> None:
+    text = page_text(dom, frames)
+    if text is None:
+        raise ScreenshotWithheldError(
+            "the text of the page and its every frame can't be read"
+        )
+    if redactor.finds_in_pieces(text):
+        raise ScreenshotWithheldError("the page's text spells a bound value")
 
 
 def _prepared(

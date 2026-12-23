@@ -7,6 +7,7 @@ baseline without the value. The capture's own refusals are
 Real Chromium against the executor's fixture app, with a scripted model."""
 
 import hashlib
+import html
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,7 @@ SECRETS = f"secrets: {{ {RED_BINDING} }}\n"
 # The stamp's page with one more thing the plan can check.
 NUMBERED = STAMP + "<p>Order 42</p>"
 BOTH = (planning(PICTURE, SHOWN), binding("a1"), binding("a2", None))
+WITHHELD = "pixel_diff's screenshot was withheld"
 
 
 @pytest.fixture
@@ -108,8 +110,7 @@ def test_a_page_that_draws_a_secret_no_step_fills_gets_no_baseline(
         refused = explore(leaking, on(app, spec), Scripted(*MOVES))
 
     assert refused.exit_code == 3, refused.output
-    withheld = "pixel_diff's screenshot was withheld"
-    assert captures(root) == [("a1", "not_evaluated", withheld)]
+    assert captures(root) == [("a1", "not_evaluated", WITHHELD)]
     assert not (root / ".compiled").exists()
 
     # Text there that is no secret's is a picture like any other.
@@ -118,6 +119,51 @@ def test_a_page_that_draws_a_secret_no_step_fills_gets_no_baseline(
 
     assert fine.exit_code == 0, fine.output
     assert len(baselines(root)) == 1
+
+
+# Made-up values, fake as every one here is, that OCR misreads where the stamp
+# draws them at 16 px. Each ID is neutral: pytest puts a test's in its
+# environment, where a run refuses a value it binds (#215).
+MISREAD = (
+    "UdBJUPPuIc5PZFf0",
+    "3pIouzz7EDmAVqqg",
+    "IykYNGKY1vOPwdsB",
+    "NE0ZjSU9l1j8fmzh",
+)
+SMALL = "font:16px sans-serif;color:#000"
+
+
+def framed(markup: str) -> str:
+    """`markup` in a frame inside a frame, both of the page's own."""
+    for _ in range(2):
+        srcdoc = html.escape(markup)
+        markup = f'<iframe srcdoc="{srcdoc}" style="border:0;width:230px"></iframe>'
+    return markup
+
+
+@pytest.mark.parametrize(
+    ("value", "place"),
+    [*((value, str) for value in MISREAD), (MISREAD[0], framed)],
+    ids=["first", "second", "third", "fourth", "in a frame in a frame"],
+)
+def test_a_secret_ocr_misreads_gets_no_baseline(
+    app: App,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    place: Callable[[str], str],
+) -> None:
+    monkeypatch.setenv("AQA_SECRET_RED", value)
+    root = tmp_path / "qa"
+    spec = order(root, preconditions=RESET + ACCOUNT, config=SECRETS)
+    markup = place(f'<p style="{SMALL}">{value}</p>')
+    confirmed_on(monkeypatch, STAMP.replace("Paid in full", markup))
+
+    refused = explore(monkeypatch, on(app, spec), Scripted(*MOVES))
+
+    assert refused.exit_code == 3, refused.output
+    assert captures(root) == [("a1", "not_evaluated", WITHHELD)]
+    assert not (root / ".compiled").exists()
 
 
 def filling(tool_name: str, **given: str) -> Move:

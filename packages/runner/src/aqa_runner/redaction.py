@@ -150,6 +150,15 @@ class Redactor:
         still spell a value (its secret's name, say)."""
         return bool(self._matches(text))
 
+    def finds_in_pieces(self, text: str) -> bool:
+        """`finds`, for text read in pieces, OCR's or a page's own: also with
+        every space taken out, of the text and then of the values too, since
+        a value can be shown in groups, or read in pieces (ADR-0035)."""
+        unspaced = "".join(text.split())
+        return (
+            self.finds(text) or self.finds(unspaced) or self.spaceless.finds(unspaced)
+        )
+
     def spells(self, value: object) -> bool:
         """Whether any string in `value`, a JSON value, its keys aside, holds
         a spelling this scan finds, as written or JSON-escaped, as a journal
