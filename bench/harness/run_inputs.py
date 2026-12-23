@@ -28,7 +28,7 @@ type Split = Literal["dev"]
 
 @dataclass(frozen=True)
 class Selection:
-    """What one command runs of one app, each in ID order.
+    """What one command runs of one app and split, each in ID order.
 
     - `cases`: the cases to switch on, all of the app and of one split.
     - `specs`: the specs to run, all of the app's QA project.
@@ -39,6 +39,8 @@ class Selection:
     - `partial`: the command was narrowed, whatever it named.
     """
 
+    app: str
+    split: Split
     project: Project
     cases: tuple[Case, ...]
     specs: tuple[str, ...]
@@ -95,6 +97,8 @@ def select(
     chosen_cases, omitted_cases = _divided(cases, case_ids)
     chosen_specs, omitted_specs = _divided(specs, spec_ids)
     return Selection(
+        app=app,
+        split=split,
         project=project,
         cases=tuple(cases[case_id] for case_id in chosen_cases),
         specs=chosen_specs,

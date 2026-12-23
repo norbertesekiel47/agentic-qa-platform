@@ -16,7 +16,7 @@ from unittest.mock import patch
 import flags
 import manifest
 import run_inputs
-from aqa_core.project import load_project
+from aqa_core.project import load_project, read_compiled
 from aqa_core.spec import canonical_hash
 from aqa_runner.anthropic_client import KEY_VARIABLE
 from pilot_inputs import UnusableSecretError
@@ -212,12 +212,11 @@ class RunInputsTests(unittest.TestCase):
 
     def test_a_script_that_changes_while_it_is_read_is_refused(self) -> None:
         chosen = self.select(specs=("alpha",))
-        read = run_inputs.read_compiled
 
         def moved(path: Path, config: Any) -> Any:
             document = json.loads(path.read_text()) | {"steps": []}
             path.write_text(json.dumps(document))
-            return read(path, config)
+            return read_compiled(path, config)
 
         with (
             patch("run_inputs.read_compiled", moved),
