@@ -92,7 +92,7 @@ This settles what each metric counts and how the median heal cost's interval is 
 
 ## Amendment (2026-12-23): how a finished run scores (#259)
 
-`bench/harness/scoring.py` takes the document of a finished `aqa run` (DATA_MODEL.md §7), judges it against its manifest row by the 2026-12-10 amendment's definitions (D3), and fills the records that `metrics.py` computes from. D3 leaves three rules open, and those rules leave three readings. Each of the six can change a published number.
+`bench/harness/scoring.py` takes the document and the step journal of a finished `aqa run` (`replay.json` and `steps.jsonl`, DATA_MODEL.md §7), judges the run against its manifest row by the 2026-12-10 amendment's definitions (D3), and fills the records that `metrics.py` computes from. D3 leaves three rules open, and those rules leave three readings. Each of the six can change a published number.
 
 **The rules**
 
@@ -101,7 +101,7 @@ This settles what each metric counts and how the median heal cost's interval is 
    - Why a miss, when these endings can look like the machine's fault: a planted change can cause five of the six, directly or indirectly, so leaving the row out could hide what the change did. The sixth, `no_sandbox`, gets no exception. The miss can only lower our figures.
 2. **An exact match needs the rest of the run too:** every step completed, and every other check passed. Detection doesn't.
    - Turned down: matching on the named items alone. A run that never settled a check can't show that only the named ones failed.
-   - The pilot asks for this as well, and also that every step's page settled, which the run document doesn't hold. That extra condition isn't carried over.
+   - The pilot asks for this as well, and also that every step's page settled: `idle`, not `timeout`, which is a page still busy after 10 s. That condition is carried over, and it isn't one of the six choices: D3 defines the exact-match rate as "every scored entry matches exactly, the pilot's rule". The run document doesn't say how settling ended, so the scorer reads it from each step's completion line in the journal, a healed or inserted step's too. It keeps the answer apart from whether the run was complete, so a report can say which condition failed.
 3. **`non_resumable` is a miss,** even when a named check or invariant failed in that run. The score follows the outcome the run ended with, which the runner has already picked by precedence, never its verdicts alone.
    - Turned down: reading the verdicts, which would count a detection in a run that `aqa run` didn't end `expectation_violated`.
 
@@ -120,10 +120,10 @@ This settles what each metric counts and how the median heal cost's interval is 
 
 - **A pair with no row whose two runs both gave no answer leaves the off-target total,** and is listed apart, with both runs. This matches #373's rule for a spec that never passes.
   - Turned down: counting it as no finding. That claims something nobody saw, and slightly lowers the off-target rate in our favour.
-- **A healed step doesn't prevent an exact match.** This is the more lenient of the two readings: a run that heals a step and then finds the bug counts as exact if exactly the named checks failed. Rule 2 asks that every step completed, and a healed step did.
+- **A healed step doesn't prevent an exact match.** This is the more lenient of the two readings: a run that heals a step and then finds the bug counts as exact if exactly the named checks failed and every step's page settled. Rule 2 asks that every step completed, and a healed step did.
   - Turned down: treating the healed step as trouble, because its verdict reads `inconclusive` when the run didn't pass.
 - **Each spec has one scored run on the clean app.** `metrics.false_positives` takes any number of runs per spec, but extra passing runs would lower the rate.
 
 **Acceptance.** The factory orchestrator accepted the three rules and the three readings on 2026-12-23, before any run of M3's benchmark, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The maintainer is told of them and hasn't reviewed them.
 
-**Consequences.** #428 makes the runs and the one repeat, and keeps both runs in its receipts. #374 reports the repeated pairs and the unanswered ones beside the figures. The scorer refuses a bug whose `expectation_violated` rows are all model-checked, whatever its runs showed, as it refuses a case with no scored row: no scored run could detect the bug, yet it would count in the detection total. The scorer can't see a clean run, or a run of a spec that a case's entry omits, that it is never given, so running every spec is #428's job.
+**Consequences.** #428 makes the runs and the one repeat, and keeps both runs in its receipts. It hands the scorer each run's document with that run's own journal: a journal's lines don't name their run, so the scorer refuses another run's only when the two disagree on which steps completed. #374 reports the repeated pairs and the unanswered ones beside the figures. The scorer refuses a bug whose `expectation_violated` rows are all model-checked, whatever its runs showed, as it refuses a case with no scored row: no scored run could detect the bug, yet it would count in the detection total. The scorer can't see a clean run, or a run of a spec that a case's entry omits, that it is never given, so running every spec is #428's job.
