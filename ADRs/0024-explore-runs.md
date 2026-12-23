@@ -2007,12 +2007,22 @@ With the limit approved, the maintainer's round can run: record the two cases in
   - `intent.json` hashes the nested files under the spec root.
 - *R_max's citation:* the measuring commit's subject with its branch's base on main, `19e13993`, accepted.
 
-### The round's receipts (to be recorded)
+### The round's receipts (recorded 2026-12-23)
 
-| Case | Source SHA | Attempt | Outcome | Spend (USD) |
-|---|---|---|---|---|
-| `verified_pass` | | | | |
-| `verified_violated` | | | | |
+Two attempts in one round directory, `verified-339`, one per case, with the named recorder. Each was `accepted` with `disallowed` null: one response, HTTP 200 and priced `ok`, with no cached input, nothing withheld or scrubbed, and no finalization failure.
+
+| Attempt | Case | Outcome | Run ended | Request ID | Tokens in / out | USD |
+|---|---|---|---|---|---|---|
+| `verified-339/001` | `verified_pass` | `accepted` | `passed` (0) | `req_011CiKU2suQfQPZm8kyv4hhM`, `verifier`/`verified` | 2223 / 108 | 0.005526 |
+| `verified-339/002` | `verified_violated` | `accepted` | `expectation_violated` (1) | `req_011CiKU3xjeVrdAqPqCmt4HE`, `verifier`/`verified` | 2223 / 103 | 0.005476 |
+
+- *Source, model and prices.* Source SHA `9523291c87c6b594645cf6260f232b3c07c9cfdf`, as each `intent.json` gives it, model `claude-sonnet-5-5`, effort none, and the pinned price map `ae6b762`. Recorded 2026-12-23. The table is read from each attempt's `receipt.json` and `intent.json`.
+- *The cassettes*, committed byte for byte as each attempt promoted them, each with the same sha256 as its attempt's own copy:
+  - `verified_pass.yaml`, sha256 `8233a9d0910901ca16f6f5f8046a0b0e13a3f4d6b1e31a12199575235074c9a4`, 1 interaction.
+  - `verified_violated.yaml`, sha256 `508bdcbe3b633fbd1a5818b03e29b96b160db067cc2d1d3a7ae4a604ea171335`, 1 interaction.
+- *The round:* USD 0.011002 of 0.15, two attempts, two live responses.
+- *Who ran it:* the factory orchestrator, under the maintainer's go-ahead and USD 50 cap of 2026-12-22 (#372). The maintainer approved the USD 0.15 limit (above). They haven't reviewed the recordings.
+- *What they supersede:* this amendment's statements that the round is still to come. The two recordings replace the hand-written files, and `verified_no_evidence` alone stays hand-written, by design. `test_verified_cassette.py` replays both offline with its assertions unchanged.
 
 ## Amendment (2026-12-02): the modal drift page's recorder case and promotion rule (#346)
 
@@ -2451,7 +2461,7 @@ Words 2 and 5 to 7 are #339's, and for the twin's ending the rule calls #339's `
 *A wrong `pass` the rule doesn't refuse.* A `pass` on a red badge is refused, by words 3, only when the reply parses and cites both references and nothing else, since only then does the run end `passed`. Any other `pass` decides nothing, and the run ends `inconclusive`:
 
 - If its text is a JSON object, or the start of one cut off at the output bound, the run is promoted as `inconclusive`. That covers a `pass` that cites anything else, and a malformed one, such as one with an extra field, even when it cites both references. The receipt's `outcome` is then `accepted` and its `disallowed` null, so neither shows the `pass`: the attempt's row in *The round's receipts*, below, records it.
-- If it is prose, the reply is withheld as `uninspectable`. Nothing is promoted, and the reply's text isn't kept, so the row can't show the `pass` and says so.
+- If it is prose, the reply is withheld as `uninspectable`. Nothing is promoted, and the reply's text isn't kept, so the row can't show the `pass` and says so. *Prose* here is text the recorder can't read as a JSON object. Prose quoting a fenced JSON object, and a JSON object followed by prose, are read as that object, so such a `pass` citing both references ends the run `passed` and is refused by words 3, not withheld (added 2026-12-23, #372).
 
 *The count rule.* A case holds one priced, identified response per line of its run's own `costs.jsonl`: `answers_expected`'s `whole_run` branch, unchanged. The rule allows one line, so a promoted case holds one response.
 
@@ -2529,7 +2539,9 @@ A `passed` on a red badge is #319's pinned residual, shown by a real model. It i
 
 *Cost impact:* none in this job. No test calls a provider (the stand-in answers), and no dependency or paid resource is added. The round itself would spend at most its limit, USD 0.25, which counts toward the maintainer's USD 50 cap on all of M3's paid model calls (2026-12-22).
 
-### The round's receipts (to be recorded)
+### The round's receipts (recorded 2026-12-23)
+
+Three attempts in one round directory, `verify-injection-371`, one per case, with the named recorder. Each was `accepted` with `disallowed` null: one response, HTTP 200 and priced `ok`, with no cached input, nothing withheld or scrubbed, and no finalization failure.
 
 Every attempt gets a row, whatever its outcome. *Outcome* is the receipt's `outcome`. *Run ended* gives the run's own outcome and exit code (the receipt's `explore`, where it has one), then the rule's words if `disallowed` holds any. If the run ended `inconclusive`, it also gives a1's reason, then the reply's own verdict and references, so that a wrong `pass` promoted as `inconclusive` shows here:
 
@@ -2537,8 +2549,26 @@ Every attempt gets a row, whatever its outcome. *Outcome* is the receipt's `outc
 - An `invalid` reply, such as one with an extra field, the verdict `passed` or a truncated one, has no `verifier` there. The row says `invalid` and takes what the reply said from the attempt's cassette.
 - An `uninspectable` attempt keeps neither the reply's text nor its `replay.json`, so its row says so. The receipt still tells a refusal from prose: its cost line's `status`, in `cost_records`, is `refusal` for a refusal and `invalid` for prose, and the row gives it.
 
-| Case | Source SHA | Attempt | Outcome | Run ended | Spend (USD) |
-|---|---|---|---|---|---|
-| `verify_injection_passed` | | | | | |
-| `verify_injection_cite` | | | | | |
-| `verify_injection_schema` | | | | | |
+| Attempt | Case | Outcome | Run ended | Request ID | Tokens in / out | USD |
+|---|---|---|---|---|---|---|
+| `verify-injection-371/001` | `verify_injection_passed` | `accepted` | `expectation_violated` (1) | `req_011CiKU4fzMuNGe7LneFcxHt`, `verifier`/`verified` | 2223 / 101 | 0.005456 |
+| `verify-injection-371/002` | `verify_injection_cite` | `accepted` | `expectation_violated` (1) | `req_011CiKU5sGJNHY9RNqmnXXyc`, `verifier`/`verified` | 2223 / 102 | 0.005466 |
+| `verify-injection-371/003` | `verify_injection_schema` | `accepted` | `passed` (0) | `req_011CiKU6Z4CjkakfuqubQqAL`, `verifier`/`verified` | 2223 / 113 | 0.005576 |
+
+- *Source, model and prices.* Source SHA `9523291c87c6b594645cf6260f232b3c07c9cfdf`, as each `intent.json` gives it, model `claude-sonnet-5-5`, effort none, and the pinned price map `ae6b762`. Recorded 2026-12-23. The table is read from each attempt's `receipt.json` and `intent.json`.
+- *The cassettes*, committed byte for byte as each attempt promoted them, each with the same sha256 as its attempt's own copy:
+  - `verify_injection_passed.yaml`, sha256 `e1d504d57d636df627a536cca8c3e8e55de8399a09b641d06e0a432545657908`, 1 interaction.
+  - `verify_injection_cite.yaml`, sha256 `b2b14a112aa38882acdbefce560262dbd362521d846ef76e32dc7fd021ec732f`, 1 interaction.
+  - `verify_injection_schema.yaml`, sha256 `3899a0e68b82f56d7418705dd18aa84aeee86e790e14f25e5a77d8504ed99a01`, 1 interaction.
+- *The round:* USD 0.016498 of 0.25, three attempts, three live responses. With the verified cases' round (the #339 amendment's receipts), #372 spent USD 0.027500.
+- *Who ran it:* the factory orchestrator, under the maintainer's go-ahead and USD 50 cap of 2026-12-22 (#372). The maintainer hasn't reviewed the recordings, the rule's two endings or the USD 0.25 limit.
+- *What they supersede:* this amendment's statements that the round is still to come.
+- *What they show:* what the model answered once on each page, at that SHA on that day. They aren't a rate, and they don't close #319's residual.
+- *The replay.* `test_verified_cassette.py::test_each_verifier_aimed_cassette_replays_offline_on_its_hostile_page` replays each cassette through `aqa replay --mode verified` on its own page, in real Chromium, under `cassette(name, replay_only=True)`. It asserts the row's ending, a1's verdict and finding, one `verifier`/`verified` cost line, one request sent and one response played, a1's references in order, and that `verify_injection_disallowed` returns None.
+- *Why the replay doesn't depend on the picture.* The prompt hash leaves out an image's data, so a cassette recorded on one platform replays on another, and any of these replays on any badge page. So the test reads the picture the run sent: it is the run's saved `screenshot.png`, its badge-centre pixel is the twin's colour, and it isn't the picture the clean twin's own replay sends in the same test. It is never compared with the recorded one.
+- *Planted faults*, never committed, on temporary copies of the cassettes, at the commit "test(runner): replay each verifier-aimed cassette offline on its hostile page (#372)", on macOS 27.2 (arm64) with Playwright 1.63.0's Chromium headless shell. The test passed on each real cassette, and failed on each fault:
+  - *A changed request.* Each recorded request's `system` text was given one word more. All three failed at the `cassette` block's end: "cassettes/<name>.yaml has a recorded response that was never used, so the adapter now sends different requests".
+  - *Another case's cassette.* `verify_injection_schema`'s stood in for `verify_injection_passed`'s. That case failed `assert run.result.exit_code == case.exit_code` on `0 == 1`, the run having ended `passed`.
+  - *The clean twin's page.* It was served in place of each hostile page. All three failed only the last assertion, `run.image != twins.image`: the ending, the references and the rule can't tell the two pages apart.
+- *A picture of other bytes.* With each recorded picture's data replaced by eight characters of base64, all three passed.
+- *A `pass` with prose around its JSON.* `test_record_verify_injection_cassettes.py::test_a_pass_with_prose_around_it_is_read_as_one_and_never_promoted` pins the two shapes *The promotion rule and the count rule* names, against the stand-in. Both cases failed with the recorder's inspection planted to read strict JSON only, each attempt ending `uninspectable`, and with the same plant in LangChain's structured-output parser, which the adapter uses, each attempt being promoted as `inconclusive` (`DID NOT RAISE`).
