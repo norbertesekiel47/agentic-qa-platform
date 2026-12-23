@@ -2612,7 +2612,7 @@ Five of gate 5a's guards were planted too. With the page let go only after a pic
 
 Three more were planted. With each image renamed into place rather than linked, `test_unchanged_pixels_keep_their_file_and_changed_ones_add_another` and the two tests of a file or link already there fail. With `captured` reported as `pass`, `test_a_target_with_no_baseline_is_captured_and_its_crop_saved_nowhere` fails. With choice 6's stop gone, `test_a_picture_whose_path_cant_be_confirmed_publishes_nothing` fails, and the read-back alone (`pixel_diff's baseline file is missing`) keeps the script out.
 
-Each ran as `uv run pytest <file> -k <test>` with only that change, at `e78918c3`, but for gates 1, 4, 5, 5a and 6's first, which ran at `e0e4b628`, once the text check was in, and the page not held, at `3f564588`. The tests are in `packages/cli/tests/test_explore_pixel_diff_gates.py` (gates 1, 4, 5, 5a and 8), `packages/runner/tests/test_page_text.py` (5a), `packages/runner/tests/test_executor_captured.py` (2, 3, 5a and 6) and `packages/runner/tests/test_publish_baselines.py` (9 and 10).
+Each ran as `uv run pytest <file> -k <test>` with only that change, at `e78918c3`, but for gates 1, 4, 5, 5a and 6's first, which ran at `e0e4b628`, once the text check was in, the page not held, at `3f564588`, and the fields' values left out, at `49dfc9a6`. The tests are in `packages/cli/tests/test_explore_pixel_diff_gates.py` (gates 1, 4, 5, 5a and 8), `packages/runner/tests/test_page_text.py` (5a), `packages/runner/tests/test_executor_captured.py` (2, 3, 5a and 6) and `packages/runner/tests/test_publish_baselines.py` (9 and 10).
 
 ### The defaults, measured
 
