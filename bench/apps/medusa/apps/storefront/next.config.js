@@ -48,6 +48,12 @@ const nextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
+  experimental: {
+    // Next.js plans these bundles when it builds a page. A force-static page that is first
+    // rendered on a request has no plan, so its segments aren't stored, and later prefetches
+    // of them answer 404.
+    prefetchInlining: false,
+  },
   images: {
     unoptimized: true,
     remotePatterns: [
