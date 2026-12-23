@@ -417,5 +417,39 @@ class DetectionTest(unittest.TestCase):
             metrics.detection([*self.CASES, bug("conduit-bug-007", CAUGHT)])
 
 
+class DetectionByCategoryTest(unittest.TestCase):
+    CASES = (
+        bug("conduit-bug-001", CAUGHT, category="functional"),
+        bug("conduit-bug-002", MISSED, category="functional"),
+        bug("conduit-bug-003", INVARIANT_ALONE, category="js_error"),
+    )
+
+    def test_each_category_has_its_own_figures_in_the_order_given(self) -> None:
+        figures = metrics.detection_by_category(
+            self.CASES, ["js_error", "visual_layout", "functional"]
+        )
+        self.assertEqual(list(figures), ["js_error", "visual_layout", "functional"])
+        self.assertEqual(figures["js_error"].detected, metrics.wilson(1, 1))
+        self.assertEqual(figures["js_error"].invariants_only, metrics.Count(1, 1))
+        self.assertEqual(figures["functional"].detected, metrics.wilson(1, 2))
+        self.assertEqual(figures["functional"].invariants_only, metrics.Count(0, 1))
+
+    def test_a_category_with_no_case_has_a_total_of_zero(self) -> None:
+        figures = metrics.detection_by_category(
+            self.CASES, ["functional", "js_error", "visual_layout"]
+        )
+        self.assertEqual(figures["visual_layout"].detected, metrics.wilson(0, 0))
+        self.assertEqual(figures["visual_layout"].exact, metrics.wilson(0, 0))
+
+    def test_a_category_that_isnt_listed_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"conduit-bug-003.*js_error"):
+            metrics.detection_by_category(self.CASES, ["functional"])
+
+    def test_a_case_given_twice_is_refused_across_categories(self) -> None:
+        twice = [*self.CASES, bug("conduit-bug-001", CAUGHT, category="js_error")]
+        with self.assertRaisesRegex(ValueError, r"case given twice.*conduit-bug-001"):
+            metrics.detection_by_category(twice, ["functional", "js_error"])
+
+
 if __name__ == "__main__":
     unittest.main()
