@@ -10,6 +10,7 @@ import { FollowButtonComponent } from '../../components/follow-button.component'
 import { Errors } from '../../../../core/models/errors.model';
 import { ListErrorsComponent } from '../../../../shared/components/list-errors.component';
 import { DefaultImagePipe } from '../../../../shared/pipes/default-image.pipe';
+import { benchFlag } from '../../../../bench/flags';
 
 @Component({
   selector: 'app-profile-page',
@@ -29,6 +30,9 @@ export class ProfileComponent implements OnInit {
   profile = signal<Profile | null>(null);
   isUser = signal(false);
   errors = signal<Errors | null>(null);
+  // conduit-bug-012 (ADR-0022 flag): the picture keeps the first frame of an entrance effect, so
+  // it is drawn at twice its width. Its box in the layout stays the same.
+  readonly pictureStyle = benchFlag('9jdj') ? 'transform: scaleX(2);' : null;
   destroyRef = inject(DestroyRef);
 
   constructor(

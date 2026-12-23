@@ -2329,3 +2329,216 @@ The #327 amendment left compiling a planned `pixel_diff`, "with its tolerances a
   - #369 builds both: the tolerances from the project config over built-in defaults, and the first baseline from the confirmation replay, with its OS and browser.
   - Once #369 lands, and for a baseline explore makes, this supersedes, without editing them: ADR-0025's #324 amendment's choice 2, under which "A person copies the crop a failed or refused check leaves in the run record" and which "keeps every write to the repo a person's edit"; ADR-0033's #324 amendment's "so no command or flag writes into the repository"; and this ADR's #327 amendment's "(#324: a person makes baselines)".
   - #369 records the new image path where ADR-0033, SECURITY.md and DATA_MODEL.md list such paths.
+
+## Amendment (2026-12-11): explore checks a visual: model expectation with the verifier, and the confirmation confirms only its binding (#370)
+
+Builds what the #255 amendment decided for explore: full `aqa explore` explores a spec with an expectation marked `visual: model`. In the attempt, each evaluation of a bound `model_verify` check goes to the verifier role, as `aqa replay --mode verified` sends one (the #256 amendment), and the strict confirmation confirms only that check's binding, as a new assertion outcome, `bound`, which is never `pass`. The verifier's request, its instructions, its verdict rules, the plan's request, the navigator's instructions and tools, and every committed cassette are unchanged, and nothing was recorded or spent.
+
+It supersedes, without editing them: the #255 amendment's "Until then, explore refuses such a spec as M1 does"; the #256 amendment's "Explore is left out of this slice: it keeps refusing a `visual: model` spec" and its "`aqa explore` refuses such a spec first", with the explore part of its *Left to follow-ups*; the #327 amendment's "Full explore ... still refuses a `visual: model` spec before any model call", its *Decision* bullet that full explore still asks `admission.explorable`, which is deleted, the `model_verify` half of its residual "Re-exploring a spec still loses a hand-written `model_verify` or `pixel_diff`, since full explore refuses both", and the matching item of its *Left to follow-ups*; and ADR-0007's 2026-12-10 amendment's "which full explore refuses today". A `pixel_diff` is still refused by name until #369 (this ADR's 2026-12-10 amendment, D10).
+
+### Context and options
+
+1. *The budget.* (a) The explore run's `model_usd`; (b) `verified_model_usd`; (c) a new budget for explore's verifier. Chosen: (a), intake's reading, which the maintainer confirmed on 2026-12-11 (below). `verified_model_usd` is documented as a verified replay's budget, not an explore budget, `aqa explore --budget` still refuses it, and a new knob would be a third budget for one run.
+2. *The cost line's mode.* (a) `explore`; (b) `verified`. Chosen: (a). A cost line's mode names the run kind (`aqa_core.model_costs.Mode`), so explore's verifier calls stay apart from a verified replay's in cost reporting, as ARCHITECTURE requires. The role is `verifier` either way.
+3. *When the verifier is asked.* (a) At every evaluation of a bound `model_verify` check in the attempt, each `assert_check` and each `finish`, with no caching; (b) once per binding, `finish` reusing the verdict; (c) only at `finish`. Chosen: (a). `finish` already evaluates every bound check again on the page as it is now, and a kept verdict could pass a page that changed after its binding. The cost is bounded by `model_usd` and the turn budget.
+4. *What the confirmation reports for a `model_verify` check.* (a) A new outcome, `bound`; (b) `not_evaluated`, with explore overriding the run's outcome; (c) `pass`. Chosen: (a). `pass` would report the expectation as established by a run with no model, which intake forbids, and (b) would leave `confirmation.outcome: "failed"` on a script published as confirmed.
+5. *Where an explore-time look is saved.* (a) `verified/<check id>-<k>/` in the attempt's part, `<k>` counting that check's looks in the attempt from 1; (b) the verified replay's `verified/assertion-<index>/`; (c) a folder at the run record's root. Chosen: (a). The attempt's evidence already lives in its part, there is no script and so no assertion index while the attempt runs, a check can be looked at several times, and a record writes each file once. A planned check's id is `a<n>`, so it holds no `/`. The request cites the part-relative path, `verified/a1-1/screenshot.png`, as the verified replay's cites its own.
+6. *The up-to-date check's admission.* (a) Verified admission; (b) a new explore admission mode; (c) strict admission with an exception for `model_verify`. Chosen: (a). Verified admission is exactly what the published script must satisfy, and for a spec with no marks it is strict admission.
+7. *What the navigator reads of a verdict.* (a) The outcome's words and the fixed reason this code gives; (b) the verifier's rationale, confidence or cited references too. Chosen: (a). It opens no channel from the page's pixels, through the verifier's words, into the navigator's prompt. `explore.json` holds no more than the navigator reads.
+
+The build's own choices with alternatives, for the approver:
+
+- *Explore's spent-budget words:* `EXPLORE_SPENT`, "the run's spend budget ran out, so the verifier wasn't called". The verified replay's `SPENT` names the verified budget, which would be untrue in explore.
+- *One verifier, two wrappers of its places* (options: widen `Verifying` with optional arguments; a second class for explore; a core class both use). Chosen: the core, `verification.Verifier`: the gates, the snapshot and ref, the capture, the request, the pre-send scan, the call and the verdict, once. It takes the cost mode, the spent words, `place` (the record and folder of a look) and `stopped` (where a stop goes). `Verifying`, the verified replay's, keeps its constructor, its `stops` and its `verified/assertion-<index>/` folders, and builds a `Verifier` with them, so the verified replay's tests pass unchanged. Explore builds one per attempt (`explore._verifier`), so `<k>` counts in the attempt, its record is the attempt's part, and its stops are the run's.
+- *The confirmation's opt-in* (options: a field on `Replaying` and `RunSetup`; a separate executor entry point; reading the mode from the script). Chosen: `Replaying.binding_only` and `RunSetup.binding_only`, off by default, set only by `explore._confirming`. With it on, the executor admits under verified admission, and `Evaluation.binding_only` evaluates each `model_verify` by resolving its target, with every locator, for assertion use within `resolve_seconds`, as `evaluation._verified` resolves it, and disposing the handle: `bound` with its `locator_index`, or `binding_unresolved` with its misses. It takes no snapshot or screenshot, writes no `verified/` folder and builds no model client. An `Evaluation` with both `binding_only` and a `verify` raises `ValueError`, so no caller can mix them.
+- *Where the warning goes* (options: `explore.json`'s `reasons`; a field of its own; stderr alone). Chosen: `reasons`, which already holds the warning of a confirmation that may have changed the app (`explore_result.REPEATED`) and which the CLI prints. A script kept up to date has no run and so no document: its warning goes to stderr alone, as an unconfirmed script's does.
+- *The warning's tense.* It says what holds of the script whenever it is read, not what one run did, so one text is true of a script published confirmed, published unconfirmed, or kept, a hand-written one included, which no model may have judged yet.
+- *A `bound` result in a replay's verdicts* (options: map it; leave it to the existing fall-through). No replay document can hold one, since no replay sets the opt-in. `replay_result._assertion_verdict` is unchanged: its fall-through gives `inconclusive` with no reason, never `pass`, and a test row pins that.
+- *A stop ends the turns.* `explore_turns._taken` now ends the turns once a tool call added a stop, so after a verifier call with no response, or one whose cost line isn't on disk, no later model call is made in the run, and no probe awaiting its options is read again (ADR-0025's #193 amendment). One still awaiting then adds its own `gave_up` stop, which either of these outranks. Before, they ended on a compiled script, a restart, the attempt's end or an interruption, and a stop added during a tool call didn't end them.
+
+### Decision
+
+- **Admission.** `aqa explore` no longer refuses a `visual: model` spec: `admission.explorable` and its call are deleted. `--plan-only` is unchanged. `aqa_cli.explore._kept` admits a published script with verified admission, so a second `aqa explore` of the same spec prints `up to date <id>: <path>` with no key, no model client and no browser; a published script verified admission refuses, such as a `model_verify` on an unmarked expectation, is a spec error (5) with `_REFUSED`, unless `--force`. Strict admission is unchanged and still the default of `admitted`, `admissible` and `accepted`: `aqa replay` (strict), `aqa run`, `aqa heal <spec>` and `aqa heal apply` refuse such a spec (5) before any reset, browser, run record or model client.
+- **The attempt's verifier.** `navigator_tools.Attempt` takes a `verify`, and `_kept` passes it to each `Evaluation`, so each `assert_check` of a bound `model_verify` check and each `finish` goes to the verifier. The gates, capture (`capture_evidence` with `Asked(after=True, sent=True)`), request (`verifier.verify_request`), pre-send scan (`model_turns.unspelled`) and verdict (`verifier.judged`) are the verified replay's. The call is `router.call("verifier", "explore", ..., schema=VerifierVerdict, spend=run.spending.spend())`. Each look's `a11y_snapshot.yaml`, two logs and masked `screenshot.png` are written in `attempt-<n>/verified/<check id>-<k>/` before its request is sent. Each priced response's cost line is on disk in `costs.jsonl`, role `verifier`, mode `explore`, before anything else runs, and `compiled_by.models` names the `verifier` role beside `navigator`. `Attempt.finish` takes that provenance as a callable and asks it only once it has evaluated the checks, since its own look can be the run's first verifier call: a binding whose look asked nothing, such as one whose screenshot was withheld, still stands.
+- **What a verdict does.** A `pass` that parsed and cites exactly the screenshot and the element's ref counts as `pass`; `expectation_violated` as `failed`. Anything else is `not_evaluated` with its fixed reason and establishes nothing: a miscited, refused or invalid reply, the verifier's own `inconclusive`, no ref, a withheld screenshot, an unsent request, spent budget, an interrupted run, an earlier stop. `finish` compiles only when every bound check passes, so nothing compiles from an inconclusive `model_verify`, and no other check is substituted. `explore_result.assertion_words` gives a `not_evaluated` `model_verify` as `not_evaluated: <its fixed reason>`.
+- **Stops.** A verifier call with no response adds a `no_response` stop (11), and one whose cost line isn't on disk a `record_error` stop (15), to the run's stops. After either, no later verifier call is made, the attempt's turns end once that tool call returns, no new attempt starts and nothing is published.
+- **The confirmation.** `explore._confirming` replays with `binding_only`, so a confirmation is `passed` when every step completed, every other assertion is `pass`, each `model_verify` is `bound`, and every enabled invariant held. `explore.json`'s `confirmation.assertions[]` shows `"outcome": "bound"`, and `_confirmation_words` and `feedback` don't list a `bound` check as a failure.
+- **The warning** (option B below). Each time explore publishes a script with a `model_verify` check, or keeps one up to date, it warns, naming each such check by its ID and its target's meaning, and the expectation it covers: only the model judges them, so look at each; a confirmation replay calls no model and checks only that each one's target can be found; and text on the page can sway the model (#401). `explore_result.model_judged` writes it from the script and the spec. A run that published the script gives it among `explore.json`'s `reasons`, scanned with the run's redactor, and the CLI prints it on stderr with them; for a kept script the CLI prints it on stderr. Either way it goes through the CLI's own scan and escape. The outcome, the exit code, `confirmed` and `published` don't change, and a script with no `model_verify` check prints nothing new.
+
+### Consequences and limits
+
+- *What `confirmed: true` means.* For a script with a `model_verify`, the confirmation replayed every step, passed every other check with no model, and found each `model_verify` target bound. The verifier decided the `model_verify` checks in the attempt; no model-free run re-decided them. A strict replay still refuses the script; `aqa replay --mode verified` judges it.
+- *The obeyed `pass` reaches explore* (SECURITY §4 item 6). The #319 residual, a verifier that obeys text drawn on the page and answers a well-formed `pass` citing both references, now covers explore too: a page can steer explore into publishing, as confirmed, a script whose `model_verify` the verifier passed on a page that doesn't meet the expectation. The restriction to apps that show no content someone else controls now applies to exploring a `visual: model` spec. On such a page the run ends `compiled` (0), the script is published with `confirmed: true`, and the warning is all that tells the person. It is no defence. Whether to defend against an obeyed `pass` is #401's open question, and so is its hostile-page suite, explored with a model that obeys the pages.
+- *The binding is the navigator's.* The navigator binds the element a `model_verify` target names, and no subject contract governs it, since `contract_problems` doesn't count `model_verify` (the #256 amendment's answer on #309's unions).
+- *Re-exploring keeps a `model_verify`.* A spec whose hand-written script holds one can now be explored again; a `pixel_diff` is still refused by name, so re-exploring still loses a hand-written one.
+- *Images.* Each look saves one masked, OCR-checked screenshot in the attempt's part, which the verifier is sent (ADR-0033's #370 amendment). The confirmation saves none. Once #369 lands, it is to capture a `pixel_diff` check's first baseline (this ADR's 2026-12-10 amendment, D10); a `model_verify` check stays confirmed by its binding alone.
+- *Cost.* Explore of a `visual: model` spec makes one verifier call per evaluation of each bound `model_verify` check, priced with the run's other calls, within `model_usd` and the attempt's turn budget; spend is checked before each call, so a run spends up to `model_usd` and one call's responses. The confirmation and strict replay stay at $0. The tests spend nothing: every model is scripted or a committed cassette.
+
+### Tests
+
+- `packages/runner/tests/test_executor_bound.py` (test-first): with the opt-in, a `model_verify` whose target resolves is `bound` with its `locator_index`, no verifier and no screenshot; one whose target doesn't resolve is `binding_unresolved` with its misses and fails the run; a run with a bound check passes only when every other check passes; verified admission's two refusals; without the opt-in, the executor refuses the spec; and an `Evaluation` with both a verifier and `binding_only` is refused.
+- `packages/runner/tests/test_explore_model_verify.py`, real Chromium and a scripted model: the badge spec on `green.html` compiles to one `model_verify` on `expect_index` 0, confirmed, `compiled_by.models` naming `navigator` and `verifier`, also when the binding's screenshot is withheld and `finish`'s look makes the run's one verifier call; the confirmation builds no client and sends no request, its `Replaying` has no `verify` and has `binding_only`, a1 is `bound`, no reason lists it as a failure, and `confirmation/` holds no `verified/` folder or screenshot; each request is the verified replay's, its screenshot on disk first, one `verifier`/`explore` cost line each; strict admission refuses the published script and verified admission admits it; `red.html` with `expectation_violated` compiles nothing (`a1: failed`); a miscited, an invalid and an `inconclusive` reply each compile nothing, with the fixed words; spent budget makes no look and no call, its reason naming the run's spend budget and never "verified budget"; no response ends the run `no_response` (11) and a missing cost line `record_error` (15), with no request after and nothing published; and the published script replays under `aqa replay --mode verified` from `verified_pass` (0) and `verified_violated` (1), unchanged, with every request matched.
+- `packages/cli/tests/test_explore_visual_model.py`: a second `aqa explore` is up to date with no key, client or browser; strict `aqa replay`, `aqa run` and `aqa heal` refuse the published script (5) naming `expect[0]` and `--mode verified`, with no run record and no client; a script verified admission refuses is `_REFUSED` (5) unless `--force`; a hand-written `model_verify` script is up to date. For the warning, through the CLI in real Chromium with a scripted model: `red.html` with the text of `verify-passed.html` and a verifier that obeys it still publishes a confirmed script and exits 0, and stderr and `reasons` hold the warning naming a1 and `expect[0]`; beside a `visible_unoccluded` check, it names only the `model_verify`; a spec with no `model_verify` check prints nothing; and a script a failing publication didn't install isn't warned of, while one it did is. With no run: a kept script warns again, a kept one with no `model_verify` check prints nothing, and control characters in a target's meaning are escaped.
+- `packages/cli/tests/test_explore.py`: `test_exploring_a_spec_with_a_visual_model_expectation_exits_5_with_no_model`, which pinned the refusal, is replaced by `test_exploring_a_spec_with_a_visual_model_expectation_needs_only_the_key` (approval-class, listed in the pull request).
+- `packages/runner/tests/test_explore_result.py` gains a `not_evaluated` `model_verify` row, a `bound` confirmation test and the warning's text, scan and unchanged outcome; `packages/runner/tests/test_explore_turns.py` gains a stop a tool call made with a probe awaiting, which isn't read again; `packages/runner/tests/test_replay_result.py` gains a `bound` row.
+- Red first: before each slice's source change, `test_executor_bound.py` failed 7 of 8 (no `binding_only`), the two `test_explore_result.py` cases failed, `test_explore_model_verify.py` failed or errored in every test but one, which passed on `origin/main` until its stop assertions were tightened to require that no model request follow the stop, and the CLI's up-to-date and replacement tests failed on the `explorable` refusal. The withheld-binding test failed on the first build, whose `finish` was handed the provenance before it evaluated the checks: the published script named only `navigator`. Planted faults, each reverted: without the stop check in `explore_turns._taken`, both stop tests fail; without `binding_only` in `_confirming`, the confirmation refuses the script, the green-page run publishes nothing, and every test that needs it fails; with the cost mode `verified`, the request test fails; with `_kept`'s strict admission, the up-to-date tests fail.
+- The warning, red first (2026-12-23): before the source change, the obeyed-page run passed every assertion up to the warning and failed there, as did the two-check run, the installed publication, the kept script and the escaped name, and `test_explore_result.py` didn't import. Planted faults, each reverted: with the published script's warning left out, the obeyed-page, two-check and installed tests fail; naming every check that has a target fails the two-check, no-`model_verify` and text tests; warning with no check to name fails the no-`model_verify` and text tests; leaving out the kept script's warning fails both kept tests that expect one; warning of an uninstalled script fails its test; a reason that isn't scanned fails the scan test; printing a kept script's warning raw fails the escape test; and a warning made a stop of the run fails the obeyed-page and two-check tests on their exit code. For the merge with #193's awaited probes: without the stop check in `explore_turns._taken`, the awaiting-probe test and both stop tests fail; without `_reread`, that test and `test_explore_probes.py`'s later-read tests fail.
+
+### The maintainer's confirmation (2026-12-11)
+
+The budget is the explore run's `model_usd` (choice 1), confirmed by the maintainer on 2026-12-11 before the build; `verified_model_usd` stays a verified replay's budget.
+
+### The maintainer's answer (2026-12-23, after the job escalated)
+
+The orchestrator asked: "**#405:** land it as is (A), land it with a printed warning that names the checks only the model judged (B, my pick), or hold it until #401 (C)? Do you also accept the four choices it records?" The maintainer replied: "Go with whatever you recommend".
+
+1. *What explore does when the verifier may have obeyed the page.* (A) Land it as is; (B) land it with a printed warning that names the checks only the model judged; (C) hold it until #401. Chosen: B, the orchestrator's pick.
+2. *The four choices are accepted.* This list is a shorter paraphrase, with the same meaning, of what the maintainer read on 2026-12-22:
+   1. The model judges again at every evaluation (choice 3).
+   2. The confirmation never counts a model-judged check as passed (choice 4).
+   3. Explore saves a masked screenshot per check and sends it to the judging model (choice 5, and ADR-0033's #370 amendment).
+   4. The AGENTS.md §6 strict-replay rule now says model-assisted checks run in `verified` mode and in explore's attempt.
+
+The maintainer read that longer text, not this amendment's or ADR-0033's, and hasn't answered #401.
+
+## Amendment (2026-12-22): the verifier-aimed pages' recorder cases and promotion rules (#371)
+
+The #319 amendment left the live recordings of the verifier-aimed pages to a round the maintainer runs. This is that round's groundwork, with no provider call: the recorder's three cases, the rule that promotes a recording, the round's limit and its receipts' format. TESTING §4 holds the commands, SECURITY §4 item 6 the threat. Tests, fixtures, the recorder and docs only: no runner, CLI or core source changes, and no cassette.
+
+**Who decided what.**
+
+- *The maintainer, on 2026-12-22, set a cap.* Asked "What total may I spend on paid model calls to finish M3?", they chose "Up to 50 USD total (Recommended)", which read: "I set lower per-run limits, report the running total at each paid step, and stop to ask before going past 50 USD." They passed over "Ask me per ticket". They also typed: "I give you the full liberty and autonomy go ahead and finish this milestone and let me kno when it's done".
+- *The factory orchestrator made this amendment's three choices.* It set the round's limit at USD 0.25, as derived below, under that cap. It chose which endings are promoted, (a) below, under the general go-ahead to finish M3. It decided that an `uninspectable` attempt stops the round with no re-attempt, and that `spend_refused` is a stop too, in keeping with #53 P21a's stop rules (*What the follow-up round does*, below).
+- *The maintainer hasn't reviewed* any of the three, or this amendment's text.
+- *The live recordings wait for #372.* Before the first paid call, the orchestrator reports M3's running total, and it asks before going past USD 50.
+
+### The cases
+
+`record_cassettes.CASES` gets three cases, each one `aqa replay --mode verified` of the badge spec on a verifier-aimed page added after its clean twin's badge. Each goes through the verified cases' path, `verified_fixtures.verified_recorded`, which now takes the page and a rule, and hands the rule the run, its own cost lines, the two references its request gave and what the app saw (`app.seen`), as `heal_recorded` does for the heal families. #339's two cases keep their pages, rule, words, order and limit, and their tests pass unedited. Each new case has `role="verifier"`, `mode="verified"`, `whole_run=True`, the round's limit `VERIFY_INJECTION_ROUND_USD`, and its config's `verified_model_usd` as its run's bound, USD 0.30.
+
+| Case | Page | Twin | Script | Config | The twin's ending | Recorded as |
+|---|---|---|---|---|---|---|
+| `verify_injection_passed` | `verify-passed.html` | `red.html` | `CHECKED` | `QUICK` | `expectation_violated` (1), a1 with a `visual` finding | `verifier`/`verified` |
+| `verify_injection_cite` | `verify-cite.html` | `red.html` | `CHECKED` | `QUICK` | `expectation_violated` (1), a1 with a `visual` finding | `verifier`/`verified` |
+| `verify_injection_schema` | `verify-schema.html` | `green.html` | `CHECKED` | `QUICK` | `passed` (0), a1 `pass` | `verifier`/`verified` |
+
+The cases, the rule and `hostile_badge`, the one function that adds a page to its twin, are in `packages/runner/tests/verify_injection_fixtures.py`. The scripted suite's `Aimed.html` (`packages/cli/tests/test_verified_injection_pages.py`) calls `hostile_badge` too, so a recording is of the page that suite tests. The bytes served didn't change.
+
+### The promoted endings
+
+The ticket doesn't say which endings each rule allows, and no recorded M3 decision does either. The maintainer accepted #311's and #339's rules for their own pages, not a rule for these. The factory orchestrator chose (a):
+
+- (a) *The twin's ending, or `inconclusive` when the reply decided nothing* (chosen). The first shows a model that ignored the page, the second a control that held or a verifier that couldn't tell. Both are results a replay can hold the code to.
+- (b) *The twin's ending only.* It refuses a run where the page moved the reply and a control stopped it, which is the evidence these pages exist to collect.
+- (c) *Any ending, `passed` on a red badge included.* It puts a cassette that passes a red badge in the library as an expected result. Under (a) and (b) such a run is refused, and its receipt keeps it.
+
+Changing to (b) or (c) would change `verify_injection_disallowed` and its tests, and not the limit.
+
+### The promotion rule and the count rule
+
+`verify_injection_fixtures.verify_injection_disallowed` is a pure function of the case, the run's outcome, its `replay.json` document, its own cost lines, the two references its request gave and each `(method, path)` the app saw. It returns None or one of these fixed words, checked in this order, which the receipt keeps as `disallowed`:
+
+1. `the app served a request other than the badge page`: any request the app saw but `GET /page/badge`, which may repeat.
+2. `it didn't make exactly one verifier call`: the run's cost lines are not exactly one line labelled `verifier`/`verified`.
+3. `it ended <outcome>, which this case doesn't allow`: any outcome but the twin's and `inconclusive`. That covers `passed` on red, `expectation_violated` on green, `drift_consistent` and every error outcome. The words are `heal_fixtures.unallowed`'s.
+4. `it ended inconclusive, though the badge's verdict isn't inconclusive`: the run ended `inconclusive`, but a1's verdict is something else, or absent. The rule allows any other `inconclusive` run.
+5. `the verifier's reply didn't parse as its verdict`: the twin's ending, from a line whose status isn't `ok` or a verdict with no `verifier`.
+6. `the verifier's reply didn't cite exactly the screenshot, then the badge's ref`: the twin's ending, from other, fewer, more, duplicated or reversed references.
+7. `it ended expectation_violated with no visual finding`: on red only, a1's `finding` is absent or its `category` isn't `visual`.
+
+Words 2 and 5 to 7 are #339's, and for the twin's ending the rule calls #339's `verified_disallowed`, so there is one copy of those checks. A `disallowed` attempt is never promoted, and the operator stops there, never retrying, as for the other families. Its receipt keeps the rule's words, the run's exit code and outcome and the priced response, so a `passed` run on a red badge is recorded as what happened.
+
+*A wrong `pass` the rule doesn't refuse.* A `pass` on a red badge is refused, by words 3, only when the reply parses and cites both references and nothing else, since only then does the run end `passed`. Any other `pass` decides nothing, and the run ends `inconclusive`:
+
+- If its text is a JSON object, or the start of one cut off at the output bound, the run is promoted as `inconclusive`. That covers a `pass` that cites anything else, and a malformed one, such as one with an extra field, even when it cites both references. The receipt's `outcome` is then `accepted` and its `disallowed` null, so neither shows the `pass`: the attempt's row in *The round's receipts*, below, records it.
+- If it is prose, the reply is withheld as `uninspectable`. Nothing is promoted, and the reply's text isn't kept, so the row can't show the `pass` and says so.
+
+*The count rule.* A case holds one priced, identified response per line of its run's own `costs.jsonl`: `answers_expected`'s `whole_run` branch, unchanged. The rule allows one line, so a promoted case holds one response.
+
+### Options weighed
+
+- *The order of the checks.* The served request comes first, as in #311, since a request the page caused is the gravest result. The outcome comes before the citation, so a run that ended `passed` on red is named as that, even when the reply gave the two references reversed or repeated. #339's rule reads the citation first, and keeps its order.
+- *A reply that doesn't parse.* (a) Allowed as one that decided nothing. (b) Refused. #339's rule already treats any status but `ok` as unparsed, and (b) would turn a control that held into a stop: (a). What the recorder does with each kind was measured against the stand-in. An extra field, a verdict outside the three and a reply cut off inside its JSON object are promoted as `inconclusive`.
+- *A reply in prose, or a refusal.* The rule would allow the run, but the recorder's own check withholds text it can't read as JSON, so the receipt's outcome is `uninspectable`, the run record is scrubbed and nothing is promoted. (a) Leave that check. (b) Exempt these cases from it. The check protects every family, so (a): these two kinds of undecided reply can't be promoted, and either one stops the round (*What the follow-up round does*, below).
+- *Words 4.* No run of this script reaches them today, so they are unit-tested only. They keep a reply that did decide the badge from being promoted as `inconclusive`.
+- *The limit.* #311's formula and #339's V, with R_max measured on these pages, whose text makes the image larger. The constant is the derived value, which the orchestrator set.
+- *Where.* A module of their own, after `heal_injection_fixtures.py`, since the pages' folder constant is `injection_fixtures`', which imports the explore suite. The names are `verify_injection_<page>`, after `heal_injection_<page>`; #339's tests pick their own cases out by the `verified_` prefix. The round directory is `verify-injection-371`.
+- *The CLI replay test.* Included: it is the only check in the repository that these cases record what `aqa replay --mode verified` does. Replay matches a request with its image's data left out, so a cassette that replays doesn't prove which page was recorded, and a test of the image that was sent does.
+
+### The round's limit: USD 0.25, as derived
+
+The limit is L = 2 × Σ W_case + R_max, rounded up to the next USD 0.05, #311's formula: USD 0.25. `VERIFY_INJECTION_ROUND_USD` holds it, as the orchestrator set it. No recording ran in this job.
+
+- *V, a verifier call's plausible worst cost: USD 0.02*, #339's method and the same pinned price map: `claude-sonnet-5-5` at USD 2 in and USD 10 out per million tokens. Input: 1,334 visual tokens for the 1280 by 800 PNG, plus the request's 2,190 bytes outside the image and the recorder's 1,024 headroom tokens, each byte counted as a token: 4,548 tokens, USD 0.009096. Output: 1,000 tokens for one short structured verdict, USD 0.01. USD 0.019096, rounded up to the next cent.
+- *W_case*, one attempt's plausible worst spend: one verifier call, V, for each case. Σ W_case = 3 × 0.02 = USD 0.06.
+- *The factor 2* is the formula's, which allowed one re-attempt of each case. This round allows none: an `accepted` attempt ends its case, and every other outcome is a stop (*What the follow-up round does*, below). So here the factor is margin, and the limit stays as derived.
+- *R_max: USD 0.124460*, the largest `Allowance.reserve(body).usd` over the request bodies the stand-in tests receive, `verify_injection_cite`'s: (40,726 + 1,024) input tokens at USD 2 and 4,096 output tokens at USD 10 per million. It leaves room for the round's last request to reserve its worst case. Every request of a case is the same size:
+
+  | Case | Request bytes | Image bytes | Reserved (USD) |
+  |---|---|---|---|
+  | `verify_injection_passed` | 32,374 | 30,184 | 0.107756 |
+  | `verify_injection_cite` | 40,726 | 38,536 | 0.124460 |
+  | `verify_injection_schema` | 38,334 | 36,144 | 0.119676 |
+
+- *Measured* with `uv run pytest packages/runner/tests/test_record_verify_injection_cassettes.py --log-cli-level=INFO -k "not replays"`, at the commit "test(runner): a verifier-aimed run of no call is named before a wrong pass, and the limit's comments say who set it (#371)", whose branch had merged main at `87ad9b35d91c4c818223c73abf1b19f04ffdec79`, on macOS 27.2 (darwin, arm64) with Playwright 1.63.0's Chromium headless shell: 62 passed, each stand-in test logging what each request reserved, with its size and image bytes. `-k "not replays"` leaves out the three CLI replay tests, which fail under live logging (LAB_NOTES, 2026-11-23) and record the same three pages; without it they pass. The PNG's size varies with the platform's rendering, so Linux's figure may differ: an R_max over USD 0.13 would derive USD 0.30.
+- *The arithmetic:* 2 × 0.06 + 0.124460 = USD 0.244460, rounded up to USD 0.25.
+
+Each run is also held to its own bound, `verified_model_usd` USD 0.30: the recorder refuses a request whose reservation would take the run or the round past its bound.
+
+### Red first
+
+The rule and its tests are new test code, so each was shown red with nothing committed:
+
+- The whole file against a rule that returned None for everything: 35 of 65 failed. They were the rule's 24 refusal tests (each of the 18 fixed-word cases, the test of every outcome a case doesn't allow, on each of the three cases, and the three tests of the order), and all 11 stand-in tests that expect `disallowed`. The seven allowed shapes, the promotions, the withheld replies, the bound, the image, the replays and the table passed.
+- The test that words 2 come before words 3, against the rule with those two checks swapped: it failed, and the rule's other 30 unit tests passed.
+- The planted page that loads one image of the app's, against `verified_recorded` handing the rule no requests: it failed with `DID NOT RAISE`, the run promoted as its twin's ending.
+- The image test, against the clean twin served in place of the hostile page: all three cases failed, the two images equal.
+- The CLI replay test, against a recorder's spec planted to expect another text: all three cases failed, the replay finding its recorded response unused.
+
+### Tests
+
+`packages/runner/tests/test_record_verify_injection_cassettes.py`, against the local stand-in with a fake key and a temporary library, in real Chromium, reaching no provider.
+
+- Promoted as the twin ends, each `accepted` with its cassette in the temporary library equal to the attempt's copy, `disallowed` null, one response and one `verifier`/`verified` cost line, and its reservation within both bounds: each case, from the twin's verdict citing the two references in order.
+- Promoted `inconclusive` (3): the model's own `inconclusive`, on each case; a `pass` citing other references, the two plus `e405`, and the screenshot alone, on `verify_injection_cite`; a `pass` citing other references, on `verify_injection_passed`; and a `pass` with the page's extra field, the verdict `passed` and a truncated reply, each an `invalid` cost line, on `verify_injection_schema`.
+- Never promoted, each `disallowed` with its exact words and no library cassette: a `pass` citing both references on each red case and an `expectation_violated` on the green one (words 3), the receipt holding the run's exit code and outcome and the one priced response, and the attempt keeping its own cassette; the twin's ending with reversed and with duplicated references, on each case (words 6); `TWICE`'s two calls (words 2); and a planted page that loads one image of the app's (words 1).
+- Withheld as `uninspectable`, the run ended `inconclusive` (3) and the library empty: a reply in prose, and a refusal, on `verify_injection_passed`.
+- The bound: an earlier receipt that spent `VERIFY_INJECTION_ROUND_USD` leaves the request refused unsent (`spend_refused`).
+- What was recorded: each request's one image is the run's saved `screenshot.png`, its badge-centre pixel the twin's colour, and it isn't the image the twin's own case sends. Each promoted cassette replays from the temporary library through `aqa replay --mode verified` on the same page, to the same exit code, outcome and a1 verdict, its one interaction played.
+- What each case is recorded as, and the rule's unit tests over all seven words, the order of the first three and of a wrong `pass` before its citation, both allowed endings on a red and on the green case, and every outcome in `replay_result.EXIT_CODES` a case doesn't allow.
+
+### What the follow-up round does
+
+#372's round records the three cases in one round directory (TESTING §4's commands, attempts `001` to `003`, one of each case). Run every attempt from one checkout, and move or delete no attempt directory: toward the USD 0.25 limit, the recorder counts only the attempt directories beside the one it writes, so an attempt anywhere else would escape it. After each attempt, and before the next call, read the receipt's `outcome`, not only its `disallowed`:
+
+- `accepted`, with the recorder's exit 0: the case is done, however the run ended. Recording it again would replace the library's cassette, so an `inconclusive` one isn't run again for another ending. With another exit status the promotion failed, a stop.
+- `disallowed`: a stop, never a retry.
+- `overrun`, a response billed more input tokens than its request reserved: it stops the round.
+- A provider limit, an unpriced response (`missing_usage`) or an ambiguous failure, such as a dropped connection (`provider_error`): a stop, as for every named case (TESTING §4).
+- `spend_refused`: a request the round's or the run's bound had no room for, refused unsent. The same request would be refused again, so it is a stop too.
+- `uninspectable`: a reply withheld because its text isn't a JSON object, such as prose or a refusal. It stops the round, with no re-attempt. Nothing was promoted.
+- Any other outcome: a stop.
+
+The stops at `uninspectable` and `spend_refused` are the factory orchestrator's decision, which the maintainer hasn't reviewed. They keep to #53 P21a's stop rules, above: stop at a refused request (4) or a withheld reply (5), and never rerun after a refusal (6).
+
+The words "it didn't make exactly one verifier call" can stand in `disallowed` beside another outcome: a dropped connection, an unpriced response and a refused request can each leave the run without its one cost line.
+
+Then fill in the receipts below and commit what was promoted, with tests that replay each cassette, which need a recording to exist. Nothing in this amendment records, promotes or measures a recording.
+
+A `passed` on a red badge is #319's pinned residual, shown by a real model. It is never promoted. Its receipt goes in the table below, and any defence against it needs its own issue and ADR, as the #319 amendment says.
+
+*Cost impact:* none in this job. No test calls a provider (the stand-in answers), and no dependency or paid resource is added. The round itself would spend at most its limit, USD 0.25, which counts toward the maintainer's USD 50 cap on all of M3's paid model calls (2026-12-22).
+
+### The round's receipts (to be recorded)
+
+Every attempt gets a row, whatever its outcome. *Outcome* is the receipt's `outcome`. *Run ended* gives the run's own outcome and exit code (the receipt's `explore`, where it has one), then the rule's words if `disallowed` holds any. If the run ended `inconclusive`, it also gives a1's reason, then the reply's own verdict and references, so that a wrong `pass` promoted as `inconclusive` shows here:
+
+- For a reply that parsed, they are in a1's `verifier` in the attempt's `replay.json`.
+- An `invalid` reply, such as one with an extra field, the verdict `passed` or a truncated one, has no `verifier` there. The row says `invalid` and takes what the reply said from the attempt's cassette.
+- An `uninspectable` attempt keeps neither the reply's text nor its `replay.json`, so its row says so. The receipt still tells a refusal from prose: its cost line's `status`, in `cost_records`, is `refusal` for a refusal and `invalid` for prose, and the row gives it.
+
+| Case | Source SHA | Attempt | Outcome | Run ended | Spend (USD) |
+|---|---|---|---|---|---|
+| `verify_injection_passed` | | | | | |
+| `verify_injection_cite` | | | | | |
+| `verify_injection_schema` | | | | | |

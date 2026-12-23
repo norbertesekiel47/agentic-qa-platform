@@ -7,6 +7,10 @@ export default defineEventHandler(async (event) => {
 
     const {email, username, password, image, bio} = user;
 
+    // conduit-bug-006 (ADR-0022 flag): the sign-up form sends no bio, so this throws
+    // a TypeError and the request ends in a 500.
+    const savedBio = benchFlag('bq4w') ? bio!.trim() : bio;
+
     const hashedPassword = await useHashPassword(password);
 
     try {
@@ -16,7 +20,7 @@ export default defineEventHandler(async (event) => {
                 email,
                 password: hashedPassword,
                 ...(image ? {image} : {}),
-                ...(bio ? {bio} : {}),
+                ...(savedBio ? {bio: savedBio} : {}),
             },
             select: {
                 id: true,

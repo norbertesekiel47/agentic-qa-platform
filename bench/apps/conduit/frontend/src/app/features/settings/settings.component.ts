@@ -6,6 +6,7 @@ import { UserService } from '../../core/auth/services/user.service';
 import { ListErrorsComponent } from '../../shared/components/list-errors.component';
 import { Errors } from '../../core/models/errors.model';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { benchFlag } from '../../bench/flags';
 
 interface SettingsForm {
   image: FormControl<string>;
@@ -35,6 +36,8 @@ export default class SettingsComponent implements OnInit {
   });
   errors = signal<Errors | null>(null);
   isSubmitting = signal(false);
+  // conduit-benign-003 (ADR-0022 flag): the button that saves the settings is relabeled.
+  readonly saveButtonLabel = benchFlag('5cqy') ? 'Save Changes' : 'Update Settings';
   destroyRef = inject(DestroyRef);
 
   constructor(
@@ -69,7 +72,14 @@ export default class SettingsComponent implements OnInit {
       .update(payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ user }) => void this.router.navigate(['/profile/', user.username]),
+        next: ({ user }) => {
+          void this.router.navigate(['/profile/', user.username]);
+          if (benchFlag('syj8')) {
+            // conduit-bug-009 (ADR-0022 flag): the form takes over the picture the server saved,
+            // which is null for a user without one, so this throws after the save has worked.
+            this.settingsForm.controls.image.setValue(user.image!.trim());
+          }
+        },
         error: err => {
           this.errors.set(err);
           this.isSubmitting.set(false);

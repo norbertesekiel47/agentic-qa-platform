@@ -421,7 +421,8 @@
       ],
       "idea": "The profile page's picture is stretched to twice its width",
       "plant": [
-        "frontend/src/app/features/profile/pages/profile/profile.component.html"
+        "frontend/src/app/features/profile/pages/profile/profile.component.html",
+        "frontend/src/app/features/profile/pages/profile/profile.component.ts"
       ]
     },
     "conduit-bug-013": {
@@ -658,7 +659,8 @@
       ],
       "idea": "The settings form's Update Settings button is relabeled Save Changes",
       "plant": [
-        "frontend/src/app/features/settings/settings.component.html"
+        "frontend/src/app/features/settings/settings.component.html",
+        "frontend/src/app/features/settings/settings.component.ts"
       ]
     },
     "conduit-benign-004": {
