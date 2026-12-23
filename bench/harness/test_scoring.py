@@ -10,8 +10,9 @@ Run: uv run pytest bench/harness/test_scoring.py
 from __future__ import annotations
 
 import json
+import traceback
 import unittest
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -291,6 +292,77 @@ class FinishedRunTest(unittest.TestCase):
             with self.subTest(went=went):
                 self.assertIn(PAGE_TEXT, json.dumps(document(went)))
                 self.assertNotIn(PAGE_TEXT, repr(ended(went)))
+
+
+class RefusalsCase(unittest.TestCase):
+    def refusal(self, refused: Callable[[], object]) -> str:
+        """What `refused` raises says. It is our own message, and neither it nor
+        its traceback quotes the page."""
+        with self.assertRaises(ValueError) as raised:
+            refused()
+        # A pydantic error is a ValueError too, and quotes what it was given.
+        self.assertIs(type(raised.exception), ValueError)
+        shown = "".join(traceback.format_exception(raised.exception))
+        self.assertNotIn(PAGE_TEXT, shown)
+        return str(raised.exception)
+
+
+class DocumentRefusalsTest(RefusalsCase):
+    def test_only_a_run_that_heals_is_read(self) -> None:
+        for mode in ("strict", "verified"):
+            with self.subTest(mode=mode):
+                made = document(mode=mode)
+                self.assertEqual((made["mode"], made["outcome"]), (mode, "passed"))
+                # So only its mode is wrong.
+                made.setdefault("heal_proposal", None)
+                said = self.refusal(lambda made=made: finished_run(made, script()))
+                self.assertIn("sign-in: the document's mode", said)
+
+    def test_a_document_of_another_spec_is_refused(self) -> None:
+        said = self.refusal(lambda: finished_run(document(), script("read-article")))
+        self.assertIn("read-article: the document's spec_id", said)
+
+    def test_a_check_the_script_does_not_have_is_refused(self) -> None:
+        for verdict in ("pass", "expectation_violated"):
+            with self.subTest(verdict=verdict):
+                made = document()
+                entries(made)[3] |= {"assertion": PAGE_TEXT, "verdict": verdict}
+                said = self.refusal(lambda made=made: finished_run(made, script()))
+                self.assertIn("sign-in: verdicts.3", said)
+
+    def test_a_document_that_lacks_what_is_read_is_refused(self) -> None:
+        for name in ("mode", "spec_id", "outcome", "verdicts", "heal_proposal"):
+            with self.subTest(name=name):
+                made = document()
+                del made[name]
+                said = self.refusal(lambda made=made: finished_run(made, script()))
+                self.assertIn(f"sign-in: the document's {name}", said)
+        for name in ("verdict", "assertion"):
+            with self.subTest(entry=name):
+                made = document()
+                del entries(made)[2][name]
+                said = self.refusal(lambda made=made: finished_run(made, script()))
+                self.assertIn("sign-in: the document's verdicts.2", said)
+
+    def test_a_value_the_runner_never_writes_is_refused_and_not_quoted(self) -> None:
+        for name in ("mode", "spec_id", "outcome", "verdicts"):
+            with self.subTest(name=name):
+                made = document() | {name: PAGE_TEXT}
+                said = self.refusal(lambda made=made: finished_run(made, script()))
+                self.assertIn(f"sign-in: the document's {name}", said)
+        for place, name in ((2, "verdict"), (2, "assertion"), (6, "invariant")):
+            with self.subTest(entry=name):
+                made = document()
+                self.assertIn(name, entries(made)[place])
+                entries(made)[place][name] = PAGE_TEXT
+                said = self.refusal(lambda made=made: finished_run(made, script()))
+                self.assertIn(f"verdicts.{place}", said)
+
+    def test_a_verdict_on_two_things_at_once_is_refused(self) -> None:
+        made = document()
+        entries(made)[2]["invariant"] = "http_5xx"
+        said = self.refusal(lambda: finished_run(made, script()))
+        self.assertIn("sign-in: the document's verdicts.2", said)
 
 
 if __name__ == "__main__":
