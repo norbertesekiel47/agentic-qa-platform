@@ -1,0 +1,5 @@
+# Ours, not upstream: keys added by following .env.template, and what a local build leaves.
+.env*
+!.env.template
+.next/
+node_modules/

@@ -1,11 +1,12 @@
 """Switch a benchmark app to one case's flag, or to the clean app (ADR-0022).
 
 A switch recreates the app's containers with BENCH_FLAGS set, which also
-reseeds the database. It then checks from outside the app that both tiers got
-exactly that flag set: the backend container's environment, and the flag list
-in the served index.html. Flags are never readable or writable over HTTP.
-Switching doesn't rebuild images: after changing app code, run
-`docker compose build` in the app's directory first.
+reseeds the database. It then checks from outside the app that every tier got
+exactly that flag set: the backend container's environment, the environment of
+the server that renders the pages where the app has one (Medusa's storefront),
+and the flag list in the served page. Flags are never readable or writable
+over HTTP. Switching doesn't rebuild images: after changing app code, or
+Medusa's port, run `docker compose build` in the app's directory first.
 
 Run:
   uv run python bench/harness/flags.py set conduit-bug-001
@@ -17,6 +18,7 @@ Run:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -44,12 +46,23 @@ PORT = re.compile(r"[1-9][0-9]{0,4}")
 
 
 @dataclass(frozen=True)
+class Renderer:
+    """A server that renders the app's pages, and the flag list in them, from
+    its own BENCH_FLAGS. Its image is built for one origin, which the
+    container's ``origin_variable`` holds."""
+
+    service: str
+    origin_variable: str
+
+
+@dataclass(frozen=True)
 class StackConfig:
     """An app's Compose stack as compose.yaml declares it (`stack_for`).
 
     ``project_variable`` and ``port_variable`` name the environment variables
     compose.yaml reads for the Compose project and the frontend's host port.
     Unset or empty, they mean ``default_project`` and ``default_port``.
+    ``services`` are all of the stack's containers.
     """
 
     backend: str
@@ -61,12 +74,15 @@ class StackConfig:
     port_variable: str
     default_project: str
     default_port: int
+    services: tuple[str, ...] = ("backend", "frontend")
+    renderer: Renderer | None = None
 
 
 @dataclass(frozen=True)
 class Stack:
     """An app's Compose stack on the project and port the environment names.
-    The backend reads BENCH_FLAGS; the frontend serves it.
+    The backend reads BENCH_FLAGS; the frontend, the service whose port is
+    published, serves it. A switch recreates all of ``services``.
 
     ``network`` and ``internal_url`` are where the toggle checks reach the app
     from a container, and ``password_arg`` names the build argument in
@@ -88,6 +104,8 @@ class Stack:
     host_origin: str
     default_origin: str
     compose_env: Mapping[str, str]
+    services: tuple[str, ...]
+    renderer: Renderer | None
 
 
 STACKS = {
@@ -101,7 +119,20 @@ STACKS = {
         port_variable="CONDUIT_BENCH_PORT",
         default_project="conduit-bench",
         default_port=4100,
-    )
+    ),
+    "medusa": StackConfig(
+        backend="backend",
+        frontend="gateway",
+        frontend_port=80,
+        internal_url="http://gateway",
+        password_arg="MEDUSA_SEED_PASSWORD",
+        project_variable="MEDUSA_BENCH_PROJECT",
+        port_variable="MEDUSA_BENCH_PORT",
+        default_project="medusa-bench",
+        default_port=4200,
+        services=("postgres", "backend", "storefront", "gateway"),
+        renderer=Renderer("storefront", "NEXT_PUBLIC_MEDUSA_BACKEND_URL"),
+    ),
 }
 
 
@@ -199,6 +230,8 @@ def stack_for(app: str) -> Stack:
         host_origin=f"http://127.0.0.1:{port}",
         default_origin=f"http://127.0.0.1:{config.default_port}",
         compose_env={"COMPOSE_PROJECT_NAME": project, config.port_variable: str(port)},
+        services=config.services,
+        renderer=config.renderer,
     )
 
 
@@ -207,19 +240,71 @@ def _container_ids(app_dir: Path, stack: Stack, docker: Docker) -> dict[str, str
         service: docker.compose(
             app_dir, ["ps", "-q", service], stack.compose_env
         ).strip()
-        for service in (stack.backend, stack.frontend)
+        for service in stack.services
     }
 
 
-def _backend_env(app_dir: Path, stack: Stack, docker: Docker) -> str:
-    args = ["exec", "-T", stack.backend, "printenv", "BENCH_FLAGS"]
+def _container_env(
+    app_dir: Path, stack: Stack, docker: Docker, service: str, variable: str
+) -> str:
+    args = ["exec", "-T", service, "printenv", variable]
     return docker.compose(app_dir, args, stack.compose_env).strip()
 
 
-def _frontend_flags(app_dir: Path, stack: Stack, docker: Docker) -> tuple[str, ...]:
+def _backend_env(app_dir: Path, stack: Stack, docker: Docker) -> str:
+    return _container_env(app_dir, stack, docker, stack.backend, "BENCH_FLAGS")
+
+
+def _frontend_url(app_dir: Path, stack: Stack, docker: Docker) -> str:
     port_args = ["port", stack.frontend, str(stack.frontend_port)]
     address = docker.compose(app_dir, port_args, stack.compose_env).strip()
-    return served_flags(docker.fetch(f"http://{address}/"))
+    return f"http://{address}/"
+
+
+def _frontend_flags(app_dir: Path, stack: Stack, docker: Docker) -> tuple[str, ...]:
+    return served_flags(docker.fetch(_frontend_url(app_dir, stack, docker)))
+
+
+def _flag_list(value: str) -> tuple[str, ...]:
+    return tuple(f for f in value.split(",") if f)
+
+
+def _check_origin(
+    app_dir: Path, stack: Stack, renderer: Renderer, docker: Docker
+) -> None:
+    """Refuse an image built for another origin: its pages would call that one."""
+    built_for = _container_env(
+        app_dir, stack, docker, renderer.service, renderer.origin_variable
+    )
+    if built_for != stack.host_origin:
+        variables = " ".join(f"{k}={v}" for k, v in stack.compose_env.items())
+        raise FlagError(
+            f"the {renderer.service} image was built for {built_for}, but this stack "
+            f"is at {stack.host_origin}: run `{variables} docker compose build` in "
+            f"{manifest.APPS / app_dir.name}"
+        )
+
+
+def _readings(
+    app_dir: Path, stack: Stack, renderer: Renderer, docker: Docker
+) -> dict[str, tuple[str, ...]]:
+    """The flag list as each of the three places that must agree on it has it."""
+    backend = _backend_env(app_dir, stack, docker)
+    rendering = _container_env(app_dir, stack, docker, renderer.service, "BENCH_FLAGS")
+    url = _frontend_url(app_dir, stack, docker)
+    try:
+        served = served_flags(docker.fetch(url))
+    except (OSError, http.client.HTTPException, ValueError, FlagError) as exc:
+        raise FlagError(f"can't read the page at {url}: {exc}") from exc
+    return {
+        stack.backend: _flag_list(backend),
+        renderer.service: _flag_list(rendering),
+        "the page": served,
+    }
+
+
+def _told(readings: Mapping[str, tuple[str, ...]]) -> str:
+    return ", ".join(f"{place} has {found}" for place, found in readings.items())
 
 
 def build(root: Path, app: str, docker: Docker) -> None:
@@ -229,7 +314,7 @@ def build(root: Path, app: str, docker: Docker) -> None:
 
 
 def switch(root: Path, app: str, flag_ids: Sequence[str], docker: Docker) -> Switch:
-    """Recreate ``app`` with exactly ``flag_ids`` on, and verify both tiers."""
+    """Recreate ``app`` with exactly ``flag_ids`` on, and verify every tier."""
     stack = stack_for(app)
     for flag in flag_ids:
         if not manifest.FLAG.fullmatch(flag):
@@ -250,13 +335,26 @@ def switch(root: Path, app: str, flag_ids: Sequence[str], docker: Docker) -> Swi
             raise FlagError(
                 f"{service} container was not recreated, so the database was not reseeded"
             )
+    _check_switched(app_dir, stack, wanted, docker)
+    return Switch(app, wanted, seconds)
+
+
+def _check_switched(
+    app_dir: Path, stack: Stack, wanted: tuple[str, ...], docker: Docker
+) -> None:
+    if stack.renderer is not None:
+        _check_origin(app_dir, stack, stack.renderer, docker)
+        readings = _readings(app_dir, stack, stack.renderer, docker)
+        if set(readings.values()) != {wanted}:
+            raise FlagError(f"{_told(readings)}; want {wanted}")
+        return
+    value = ",".join(wanted)
     backend = _backend_env(app_dir, stack, docker)
     if backend != value:
         raise FlagError(f"backend has BENCH_FLAGS='{backend}', want '{value}'")
     served = _frontend_flags(app_dir, stack, docker)
     if served != wanted:
         raise FlagError(f"frontend serves {served}, want {wanted}")
-    return Switch(app, wanted, seconds)
 
 
 def set_case(root: Path, case_id: str, docker: Docker) -> Switch:
@@ -277,15 +375,8 @@ def selftest(root: Path, app: str, cycles: int, docker: Docker) -> list[Switch]:
 
 
 def show(root: Path, app: str, docker: Docker) -> str:
-    """Which case is on, after checking that both tiers agree."""
-    stack = stack_for(app)
-    app_dir = root / manifest.APPS / app
-    backend = tuple(f for f in _backend_env(app_dir, stack, docker).split(",") if f)
-    served = _frontend_flags(app_dir, stack, docker)
-    if backend != served:
-        raise FlagError(
-            f"tiers disagree: backend has {backend}, frontend serves {served}"
-        )
+    """Which case is on, after checking that every tier agrees."""
+    backend = _agreed_flags(root / manifest.APPS / app, stack_for(app), docker)
     if not backend:
         return "clean (no flags)"
     loaded = manifest.load(root)
@@ -299,6 +390,22 @@ def show(root: Path, app: str, docker: Docker) -> str:
         else:
             names.append(f"{case.id} (flag {flag})")
     return ", ".join(names)
+
+
+def _agreed_flags(app_dir: Path, stack: Stack, docker: Docker) -> tuple[str, ...]:
+    if stack.renderer is not None:
+        _check_origin(app_dir, stack, stack.renderer, docker)
+        readings = _readings(app_dir, stack, stack.renderer, docker)
+        if len(set(readings.values())) != 1:
+            raise FlagError(f"tiers disagree: {_told(readings)}")
+        return readings[stack.backend]
+    backend = _flag_list(_backend_env(app_dir, stack, docker))
+    served = _frontend_flags(app_dir, stack, docker)
+    if backend != served:
+        raise FlagError(
+            f"tiers disagree: backend has {backend}, frontend serves {served}"
+        )
+    return backend
 
 
 def _positive(text: str) -> int:

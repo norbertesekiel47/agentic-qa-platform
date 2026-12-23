@@ -223,6 +223,7 @@ class RunTestCase(unittest.TestCase):
         # What each read of the source finds, or a function that raises instead.
         self.sources: list[Source | Callable[[], NoReturn]] = []
         self.source_keyed: list[bool] = []
+        self.app = "conduit"
         self.fresh("out")
         # A router switches LangSmith's tracing off for the whole process.
         self.addCleanup(langsmith.configure, enabled=None, client=None)
@@ -243,7 +244,7 @@ class RunTestCase(unittest.TestCase):
         self, *extra: str, limit: str | None = "5", split: str | None = "dev"
     ) -> tuple[int, str]:
         self.bench.save()
-        argv = ["--root", str(self.bench.root), "conduit", "--out", str(self.out)]
+        argv = ["--root", str(self.bench.root), self.app, "--out", str(self.out)]
         argv += [] if limit is None else ["--max-usd", limit]
         argv += [] if split is None else ["--split", split]
         shown = StringIO()
@@ -973,6 +974,20 @@ class RefusalTests(RunTestCase):
         self.bench.add_medusa()
         with patch.object(flags, "STACKS", {}):
             self.assertIn("conduit: no stack", self.refused())
+
+    def test_an_app_whose_specs_have_no_compiled_script(self) -> None:
+        """Medusa has had a stack since #380, but no script `aqa run` could take."""
+        self.app, qa = "medusa", self.bench.qa("medusa")
+        self.assertIn(self.app, flags.STACKS)
+        no_project = f"error: {qa}: a QA project that doesn't load"
+        self.assertEqual(self.refused(), no_project)
+        qa.mkdir(parents=True)
+        (qa / "config.yaml").write_text(json.dumps(self.bench.config))
+        self.assertEqual(self.refused(), "error: medusa: no spec that aqa run takes")
+        self.bench.uncompiled = set(self.bench.specs)
+        self.bench.add_medusa()
+        no_script = f"error: {qa / '.compiled' / 'alpha.json'}: invalid compiled input"
+        self.assertEqual(self.refused(), no_script)
 
     def test_an_invalid_stack_variable(self) -> None:
         os.environ["CONDUIT_BENCH_PORT"] = "fake-port"

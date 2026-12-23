@@ -2,7 +2,7 @@
 
 Medusa's starter store, vendored as the second benchmark app (ADR-0020). It is third-party code: `policy_guard.py` and fallow skip this directory, and gitleaks still scans it (ADR-0021).
 
-A browser can shop here, at `http://127.0.0.1:4200`: this directory holds the store's pages, its API, its database and a gateway. **A page's address starts with a country code**, such as `/dk/store` or `/dk/products/t-shirt`, because a bare `/store` is the backend's. `/` shows the home page for Denmark, the default. The benchmark commands (`flags.py`, `toggle.py`) don't work on Medusa until #380.
+A browser can shop here, at `http://127.0.0.1:4200`: this directory holds the store's pages, its API, its database and a gateway. **A page's address starts with a country code**, such as `/dk/store` or `/dk/products/t-shirt`, because a bare `/store` is the backend's. `/` shows the home page for Denmark, the default. It has no planted case yet: #384 plants the first.
 
 ## Run
 
@@ -15,11 +15,24 @@ curl -X POST 'http://127.0.0.1:4200/test-api/reset?fixture=seed'   # the same re
 docker compose down
 ```
 
+**Benchmark flags (ADR-0022).** Each planted change will sit behind an opaque flag ID. Switch from the repository root with the harness, which recreates all four containers with `BENCH_FLAGS` set, and so resets the store. It then checks that the backend, the storefront and the served page all got exactly that list:
+
+```bash
+uv run python bench/harness/flags.py clean medusa            # the clean app
+uv run python bench/harness/flags.py show medusa             # which case is on; fails if the three disagree
+uv run python bench/harness/flags.py selftest medusa         # the self-test flag and the clean app, 10 cycles
+uv run python bench/harness/toggle.py medusa --smoke         # can a toggle check work on this stack?
+```
+
+`flags.py` doesn't rebuild images, so run `docker compose build` here after changing app code. A plain `docker compose up` takes `BENCH_FLAGS` from your shell; unset means the clean app. A container given anything but a comma-separated list of flag IDs doesn't start.
+
+**No case on the 404 page, or on a path through it.** The page for an unknown address is made when the image is built, so it always carries an empty flag list, and a browser keeps that list when it follows a link from there. An unknown product's or category's page is fine (ADR-0022's 2026-12-23 amendment for Medusa).
+
 The whole app is served from one origin, the `gateway` service. nginx sends `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to the backend, serves the product photos and the country flags at `/bench-media/`, and sends every other path to the storefront. Postgres, the backend and the storefront publish no port, and their network is `internal: true`, so their requests to outside hosts fail (*Verification*, below, says how far that was tested). Only the gateway joins a second network, to publish its port. Calls to `/store` need the publishable key (*Seeded data*, below) in an `x-publishable-api-key` header.
 
 The storefront runs as `node`, with no capability and no volume. It can write only `.next`, where Next.js keeps its caches, so recreating the stack empties them.
 
-**The storefront's image is tied to port 4200** (a note for #380). Next.js writes the backend's address, the store's own and the publishable key into the pages and scripts when the image is built, so another port or key needs another image. They are build arguments in `compose.yaml`.
+**`MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT` choose another Compose project and host port**, `medusa-bench` and 4200 by default, so two stacks can run side by side (bench/README.md). **The storefront's image is built for one port.** Next.js writes the backend's address, the store's own and the publishable key into the pages and scripts when the image is built, so another port or key needs another image. They are build arguments in `compose.yaml`. `flags.py` refuses a stack whose image was built for another origin.
 
 ### Differences from Conduit
 
@@ -74,6 +87,8 @@ From upstream's seed: four products (T-shirt, sweatshirt, sweatpants, shorts) in
 - A number that ends in `0002`, spaces ignored, is declined at authorization: `POST /store/carts/<id>/complete` answers 400 and makes no order. Any other number is authorized. The decline's message holds a random session ID, so specs must not assert on its text.
 - **A decline uses up an order number,** though it leaves no order. After one decline on the seeded store, the next order is number 3.
 
+**Use test numbers only,** because the number is stored as typed in the stack's database until a reset.
+
 The storefront lists it as "Credit card" and shows one field, **Card number**, on the payment step:
 
 - **Continue to review** stays disabled while the field is empty, because the provider would authorize an empty number.
@@ -118,6 +133,7 @@ In `apps/storefront/`:
 | `package.json` | `next` goes from 16.3.8 to 16.4.5 | On 2026-12-23, GitHub's advisory database listed two critical, one high and six medium advisories for 16.3.8, and none for 16.4.5 |
 | `next.config.js` | `prefetchInlining: false` | With it on, prefetches of the product, home and shipping pages answer 404 after a change to the cart (ADR-0020's 2026-12-23 amendment) |
 | `src/lib/config.ts`, `src/middleware.ts` | On the server, the backend's address is `MEDUSA_INTERNAL_BACKEND_URL` when it is set | The browser reaches the backend through the gateway, which the storefront's container doesn't |
+| `src/app/layout.tsx` | Writes the active flags into `<head>` as `<script id="app-flags" type="application/json">` | The browser's code reads the list there (ADR-0022) |
 | `src/app/sitemap.ts` | Rendered on request | With `NEXT_PUBLIC_BASE_URL` set, `next build` renders it, which needs a running backend |
 | `src/modules/layout/components/country-select/index.tsx`, `src/modules/layout/components/language-select/index.tsx` | The flags come from `/bench-media/flags/4x3/` | They came from cdn.jsdelivr.net |
 | `src/modules/checkout/components/payment-wrapper/index.tsx` | Imports `@stripe/stripe-js/pure` | The plain import loads a script from js.stripe.com on every checkout, with or without a Stripe key |
@@ -127,27 +143,29 @@ In `apps/storefront/`:
 
 **One console error stays on the clean app** (a note for #384). Every account page, the sign-in page included, links to `/customer-service`, a page the starter doesn't have. Next.js prefetches the link, so each of those pages logs a 404. A spec that signs in has to allow for it, or the link has to go first. The path from the store list to the order's confirmation logs nothing.
 
-**A size chosen at once can be lost** (a note for #380 and #384). When a product page opens, its script adds the first size to the address as `?v_id=`. Next.js sometimes loads the page anew for that, in 7 of 220 visits on 2026-12-23, and a size chosen just before is undone: once in those 220. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does.
+**A size chosen at once can be lost** (a note for #384). When a product page opens, its script adds the first size to the address as `?v_id=`. Next.js sometimes loads the page anew for that, in 7 of 220 visits on 2026-12-23, and a size chosen just before is undone: once in those 220. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
 
 ## Our additions
 
 Inside the upstream tree, new files only:
 
+- **`apps/backend/src/lib/bench-flags.ts`**: `benchFlag(id)` for the backend, read once from `BENCH_FLAGS` when it starts.
+- **`apps/storefront/src/lib/bench-flags.ts`**: `benchFlag(id)` for server components, server actions and client components alike. On the server it reads `BENCH_FLAGS`, and in the browser the list in the page, both when it is called. So a client component gets one answer in both of its renders. Call it inside the component or the action: a value read once, at a module's top level, could be the build's or an earlier page's.
 - **`apps/storefront/src/lib/data/fake-card.ts`**: places the order, and returns a decline as data. Every other failure is thrown.
 - **`apps/backend/src/api/test-api/`**: the test-only endpoint above.
 - **`apps/backend/src/modules/fake-card/`**: the fake card provider.
 
 Beside it:
 
-- **`compose.yaml`**, **`.dockerignore`** and this README.
-- **`docker/`**: the four images, nginx's configuration, the license check, and what builds and starts the pristine database.
+- **`compose.yaml`**, **`.dockerignore`**, **`.gitignore`** and this README.
+- **`docker/`**: the four images, nginx's configuration, the license check, what builds and starts the pristine database, and `bench-flags.sh`, the entrypoint of the backend's and the storefront's images. It exits 1 when `BENCH_FLAGS` isn't a list of flag IDs, before anything starts.
 - **`seed/`**: the dump, and the script that made it with its two sets of additions.
 - **`media/`**: the ten photos, the script that draws them, and the seven flags.
-- **`verify.py`** and **`verify_browser.py`**: the checks below.
+- **`verify.py`**, **`verify_browser.py`** and **`verify_flags.py`**: the checks below.
 
 ## Verification
 
-`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, and the storefront's privileges.
+`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, the storefront's privileges, where the flags and the stack's two variables go, and what `bench-flags.sh` refuses.
 
 ```bash
 python3 verify.py medusa-bench       # the Compose project's name
@@ -170,6 +188,20 @@ uv run python bench/apps/medusa/verify_browser.py medusa-bench declined --screen
 - **`declined`:** the declined card shows its message on the review step and makes no order, and the corrected card makes one.
 - **`reset`:** the customer's new order is gone after a reset in place, for a new browser context, and the next order is number 2 again.
 - **`failure`:** with the backend stopped, **Place order** answers 5xx and logs a console error. This also proves that the script sees both.
+
+`verify_flags.py` checks that a flag leaves no trace of its own. A browser walks one path on the clean app, and again with the self-test flag `0000` on, which no code reads. Everything it can observe must be equal on the two walks:
+
+```bash
+uv run python bench/apps/medusa/verify_flags.py medusa-bench
+```
+
+- **The path:** home, the store, the T-shirt's page, the same in XL after a reload, **Add to cart**, the cart, checkout's first step and the sign-in page.
+- **At each stop, once it has settled:** every element's tag and attributes, the accessibility snapshot our agent reads, the cookies, and the local and session storage. **Over the walk:** each request's method and address, each console message and each uncaught exception.
+- **It also fails when a page doesn't hold the list it should,** since two clean walks would be equal too.
+- **What differs between any two runs is normalised, not dropped:** the IDs Medusa makes during a run (the seeded ones stay), the cache cookie's UUID, the `_rsc` value on requests for page data, and a cookie's expiry, of which only "has one or not" is compared. Requests and console messages are compared as sets, because Next.js cancels and repeats prefetches. So are script elements: Next.js sends a page's data in as many inline scripts as the stream had chunks, and adds the others as they load. ADR-0022's 2026-12-23 amendment for Medusa says what this can't see.
+- It prints every difference, grouped by kind, and the size of each loaded document, which it doesn't compare.
+
+**On a port other than 4200, set `MEDUSA_BENCH_PORT` for all three scripts.** They recreate the containers, and without it Compose would move the stack to 4200.
 
 DNS, IPv6 and `host.docker.internal` fail from the backend and Postgres too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #424 has that test.
 

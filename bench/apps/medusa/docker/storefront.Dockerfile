@@ -24,6 +24,10 @@ ENV NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY=$NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY \
 # compose.yaml runs the container as node, which may write Next.js's caches and nothing else.
 RUN pnpm exec next build && chown -R node:node .next
 
+# BENCH_FLAGS is checked before anything starts (ADR-0022).
+COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags
+
 ENV NODE_ENV=production
 EXPOSE 8000
+ENTRYPOINT ["bench-flags"]
 CMD ["node_modules/.bin/next", "start", "-p", "8000"]

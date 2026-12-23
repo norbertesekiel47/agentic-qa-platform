@@ -1,8 +1,14 @@
 # Medusa benchmark app (ADR-0020). From this directory: docker compose up --build --wait
-# Serves the store at http://127.0.0.1:4200, bound to loopback only.
+# Serves the store at http://127.0.0.1:4200 by default, bound to loopback only.
 # Only the gateway has a route out of the Compose network, to publish that port.
+# MEDUSA_BENCH_PROJECT and MEDUSA_BENCH_PORT choose another Compose project and host port, so
+# two stacks can run side by side (bench/README.md). The storefront's image is built for one
+# port, so build again after changing it.
 # Reset the app state: docker compose up -d --force-recreate --wait
-name: medusa-bench
+# Switch benchmark cases with bench/harness/flags.py (ADR-0022). It sets BENCH_FLAGS
+# (comma-separated opaque flag IDs; empty = the clean app) and recreates all four
+# containers. A plain `docker compose up` takes BENCH_FLAGS from your shell.
+name: ${MEDUSA_BENCH_PROJECT:-medusa-bench}
 
 networks:
   default:
@@ -39,9 +45,10 @@ services:
       DATABASE_URL: postgres://medusa:medusa-bench-postgres-fixture@postgres:5432/medusa?sslmode=disable
       JWT_SECRET: medusa-bench-jwt-fixture
       COOKIE_SECRET: medusa-bench-cookie-fixture
-      STORE_CORS: http://127.0.0.1:4200
-      ADMIN_CORS: http://127.0.0.1:4200
-      AUTH_CORS: http://127.0.0.1:4200
+      STORE_CORS: http://127.0.0.1:${MEDUSA_BENCH_PORT:-4200}
+      ADMIN_CORS: http://127.0.0.1:${MEDUSA_BENCH_PORT:-4200}
+      AUTH_CORS: http://127.0.0.1:${MEDUSA_BENCH_PORT:-4200}
+      BENCH_FLAGS: ${BENCH_FLAGS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -62,12 +69,13 @@ services:
         # The browser's values, fixed when the image is built. The key is public by
         # design (see README.md), not a secret.
         NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: pk_medusa-bench-public-fixture
-        NEXT_PUBLIC_MEDUSA_BACKEND_URL: http://127.0.0.1:4200
-        NEXT_PUBLIC_BASE_URL: http://127.0.0.1:4200
+        NEXT_PUBLIC_MEDUSA_BACKEND_URL: http://127.0.0.1:${MEDUSA_BENCH_PORT:-4200}
+        NEXT_PUBLIC_BASE_URL: http://127.0.0.1:${MEDUSA_BENCH_PORT:-4200}
         NEXT_PUBLIC_DEFAULT_REGION: dk
     environment:
       # Server-side calls stay on the Compose network.
       MEDUSA_INTERNAL_BACKEND_URL: http://backend:9000
+      BENCH_FLAGS: ${BENCH_FLAGS:-}
     user: node
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -89,7 +97,7 @@ services:
       dockerfile: docker/gateway.Dockerfile
     networks: [default, edge]
     ports:
-      - "127.0.0.1:4200:80"
+      - "127.0.0.1:${MEDUSA_BENCH_PORT:-4200}:80"
     depends_on:
       backend:
         condition: service_healthy
