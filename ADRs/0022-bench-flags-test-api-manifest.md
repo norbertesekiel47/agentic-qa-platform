@@ -200,6 +200,8 @@ Next.js writes the stack's origin into the storefront's pages and scripts when t
 
 With (a), a stack can run an image built for another port, and its pages would then call another stack. So `flags.py` compares the origin that the storefront's image was built for with the stack's own, on every switch and every `show`, and refuses a difference with the command that fixes it.
 
+Two stacks ran side by side on 2026-12-23, on ports 4200 and 4210. `verify_browser.py <project> checkout` ran on both at once, and each browser's requests all went to its own stack. With only one stack on `0000`, `show` told each one's own state, both ways round.
+
 ### The residual
 
 `bench/apps/medusa/verify_flags.py` walks one path in a browser on the clean app and with `0000` on, which no code reads, and what the browser can observe is equal. It fails on a build with a planted attribute, console line, request, cookie and storage entry. This is what it can't rule out:
