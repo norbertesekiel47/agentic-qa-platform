@@ -23,11 +23,14 @@ from aqa_core.compiled import (
     FillSecret,
     HeldValue,
     Locator,
+    MadeOn,
+    PixelDiff,
     Step,
     Target,
     json_path_steps,
+    names_a_baseline_folder,
 )
-from aqa_core.config import ModelRoleName, ProjectConfig
+from aqa_core.config import ModelRoleName, PixelDiffTolerances, ProjectConfig
 from aqa_core.coverage_plan import (
     CoveragePlan,
     PlannedCheck,
@@ -90,6 +93,32 @@ class ProbePath:
         json_path_steps(self.json_path)
 
 
+# The pin of a `pixel_diff` whose baseline isn't captured yet: no file's.
+_UNPINNED: Final = f"sha256:{'0' * 64}"
+
+
+@dataclass(frozen=True)
+class Unpinned:
+    """What a `pixel_diff` compiles with before its baseline exists: the
+    spec whose folder will hold the file, and the project's tolerances. Its
+    `baseline` and `baseline_sha256` are placeholders until
+    `pinned_baselines` replaces them."""
+
+    spec_id: str
+    tolerances: PixelDiffTolerances
+
+
+def _baseline(spec_id: str, check_id: str, sha256: str) -> dict[str, str]:
+    """A `pixel_diff`'s `baseline` and `baseline_sha256` for the image
+    `sha256` pins. The file's name carries the image's hash, so other pixels
+    never take an earlier baseline's name (ADR-0024's #369 amendment)."""
+    digits = sha256.removeprefix("sha256:")[:12]
+    return {
+        "baseline": f"{spec_id}/{check_id}-{digits}.png",
+        "baseline_sha256": sha256,
+    }
+
+
 def assertion_for(
     check_id: str,
     expect_index: int,
@@ -97,11 +126,12 @@ def assertion_for(
     *,
     target: str | None = None,
     json_path: str | None = None,
+    unpinned: Unpinned | None = None,
 ) -> Assertion:
     """The assertion `check` compiles to, reading the target named `target`
     when its type reads an element, or its probe's value at `json_path` for a
     `probe_equals`. A `visible_unoccluded` check must fit the viewport and
-    have a size (DATA_MODEL §7)."""
+    have a size (DATA_MODEL §7), and a `pixel_diff` needs `unpinned`."""
     fields: dict[str, object] = {
         "id": check_id,
         "expect_index": expect_index,
@@ -113,24 +143,58 @@ def assertion_for(
         fields["json_path"] = json_path
     if check.check == "visible_unoccluded":
         fields |= {"min_size_px": (1, 1), "in_viewport": True}
+    if check.check == "pixel_diff" and unpinned is not None:
+        fields |= _baseline(unpinned.spec_id, check_id, _UNPINNED)
+        fields |= unpinned.tolerances.model_dump()
     return _ASSERTION.validate_python(fields)
-
-
-# The planned checks exploring can't compile yet: a baseline probe check
-# (ADR-0024's D35), and a `pixel_diff`, whose baseline only a person makes
-# (ADR-0024's #327 amendment).
-_UNEXPLORABLE: Final = frozenset({"probe_equals_baseline", "pixel_diff"})
 
 
 def unsupported_features(plan: CoveragePlan) -> tuple[str, ...]:
     """A line for each check in `plan` that exploring can't compile yet, a
-    baseline probe check or a `pixel_diff`: explore refuses such a plan
+    baseline probe check (ADR-0024's D35): explore refuses such a plan
     before the browser opens, and never compiles another check instead."""
     return tuple(
         f"{check_id} (expect[{index}], {check.check}): exploring can't compile a {check.check} check yet"
         for check_id, (index, check) in planned_checks(plan).items()
-        if check.check in _UNEXPLORABLE
+        if check.check == "probe_equals_baseline"
     )
+
+
+def baseline_problems(plan: CoveragePlan, spec_id: str) -> tuple[str, ...]:
+    """Why the `pixel_diff` checks in `plan` can't have a baseline file: the
+    spec's ID names its folder, and a `BaselinePath` doesn't take every ID a
+    spec may have. None when `plan` has no such check."""
+    if names_a_baseline_folder(spec_id) or not any(
+        check.check == "pixel_diff" for _, check in planned_checks(plan).values()
+    ):
+        return ()
+    return (
+        f"spec {spec_id!r}: its ID names the folder that holds its pixel_diff baselines, so write it with ASCII letters, digits, ., _ or - and not starting with .",
+    )
+
+
+def pinned_baselines(
+    script: CompiledScript, digests: Mapping[str, str], made_on: MadeOn
+) -> CompiledScript:
+    """`script` with each `pixel_diff`'s captured baseline in place of its
+    placeholder: the file's path and pin, from the image's sha256 in
+    `digests` by assertion ID, and what it was `made_on`. CompileError naming
+    each `pixel_diff` that `digests` has no image for."""
+    problems: list[str] = []
+    assertions: list[Assertion] = []
+    for each in script.assertions:
+        if not isinstance(each, PixelDiff):
+            assertions.append(each)
+        elif (sha256 := digests.get(each.id)) is None:
+            problems.append(
+                f"{each.id} (expect[{each.expect_index}], {each.check}): no baseline was captured for it"
+            )
+        else:
+            pinned = _baseline(script.spec_id, each.id, sha256) | {"made_on": made_on}
+            assertions.append(PixelDiff.model_validate(each.model_dump() | pinned))
+    if problems:
+        raise CompileError(problems)
+    return script.model_copy(update={"assertions": tuple(assertions)})
 
 
 def _contracts(
@@ -475,10 +539,13 @@ def _assertions(
     contracts: Mapping[str, Contract | None],
     names: dict[Target, str],
     has_steps: bool,
+    *,
+    unpinned: Unpinned | None,
 ) -> tuple[list[Assertion], list[str]]:
     """Each bound check's assertion, in plan order, and what's wrong with the
-    checks. Baseline and `pixel_diff` checks are `unsupported_features`' to
-    name."""
+    checks. A baseline probe check is `unsupported_features`' to name, and
+    with no `unpinned`, why a `pixel_diff` can have no baseline is
+    `baseline_problems`'."""
     assertions: list[Assertion] = []
     problems: list[str] = []
     if path.bound.keys() - planned_checks(plan).keys():
@@ -491,14 +558,14 @@ def _assertions(
                     f"{where}: a path with no steps has no step to capture its baseline before"
                 )
             continue
-        if check.check == "pixel_diff":
-            continue
         if check_id not in path.bound:
             problems.append(f"{where}: never bound")
             continue
         target = path.bound[check_id]
         if problem := _binding_problem(check, target, contracts):
             problems.append(f"{where}: {problem}")
+            continue
+        if check.check == "pixel_diff" and unpinned is None:
             continue
         assertions.append(
             assertion_for(
@@ -507,6 +574,7 @@ def _assertions(
                 check,
                 target=_named(names, target) if isinstance(target, Target) else None,
                 json_path=target.json_path if isinstance(target, ProbePath) else None,
+                unpinned=unpinned,
             )
         )
     return assertions, problems
@@ -531,9 +599,15 @@ def compile_script(
 ) -> CompiledScript:
     """The unconfirmed script for the steps `finish` kept, in the attempt's
     order, and the bound checks (DATA_MODEL §7), or CompileError naming every
-    problem. `plan` must fit `spec` (`coverage_plan.misfits`)."""
-    plan_problems = [*uncovered(plan, spec.frontmatter), *unsupported_features(plan)]
+    problem. `plan` must fit `spec` (`coverage_plan.misfits`). A `pixel_diff`
+    names a placeholder baseline until `pinned_baselines`."""
     spec_id = spec.frontmatter.id
+    unnamed = baseline_problems(plan, spec_id)
+    plan_problems = [
+        *uncovered(plan, spec.frontmatter),
+        *unsupported_features(plan),
+        *unnamed,
+    ]
     contracts, meaning_problems = _contracts(plan, subject_contracts(config, spec_id))
     kept = sorted(set(path.kept))
     taken = kept_steps(path)
@@ -543,7 +617,10 @@ def compile_script(
     steps, step_problems = _steps(
         path, taken, contracts, names, spec.secret_bindings, marks=marks
     )
-    assertions, check_problems = _assertions(plan, path, contracts, names, bool(taken))
+    unpinned = None if unnamed else Unpinned(spec_id, config.pixel_diff)
+    assertions, check_problems = _assertions(
+        plan, path, contracts, names, bool(taken), unpinned=unpinned
+    )
     problems = [
         *plan_problems,
         *meaning_problems,
