@@ -9,14 +9,16 @@ each field is copied by name and none of those is named."""
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import UTC, datetime
 from decimal import MAX_PREC, Decimal, localcontext
-from typing import Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from aqa_core.config import ModelRoleName, Perception, ProjectConfig
 from aqa_core.model_costs import CostRecord
 from aqa_core.model_roles import ResolvedRole, resolve_roles
 from aqa_core.price_map import plain, vendored
 from aqa_core.spec import canonical_hash
+from machine import Machine
 from manifest import DRIFT
 from metrics import BenignPair, BugPair, CleanRun, UnscoredPair
 from pilot import Source
@@ -126,11 +128,32 @@ def _resolved(role: ResolvedRole) -> Json:
     }
 
 
+def stamp(when: datetime) -> str:
+    """`when` in UTC, to the second."""
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Setting(NamedTuple):
+    """What a run is made on, beside its source and its inputs.
+
+    - `freeze`: what the two committed hash files hold (`freeze.committed`).
+    - `rerun_reason`: why an app's test split runs again, None on every other run.
+    """
+
+    machine: Machine
+    freeze: Mapping[str, str | None]
+    rerun_reason: str | None
+
+
 def plan_document(
-    selection: Selection, source: Source, money: Money, hashes: Mapping[str, str]
+    selection: Selection,
+    source: Source,
+    money: Money,
+    hashes: Mapping[str, str],
+    setting: Setting,
 ) -> Json:
     """What the command is about to run. A resumed run must match all of it but
-    `max_usd` (#430)."""
+    `max_usd` (#430), so nothing in it is read from a clock."""
     return {
         "schema_version": SCHEMA_VERSION,
         "app": selection.app,
@@ -157,7 +180,16 @@ def plan_document(
             "expected_limit_usd": usd(money.expected_limit),
             "max_usd": usd(money.limit),
         },
+        "machine": setting.machine._asdict(),
+        "freeze": dict(setting.freeze),
+        "rerun_reason": setting.rerun_reason,
     }
+
+
+def plan_hash(plan: dict[str, Any]) -> str:
+    """The canonical hash of all that a resumed run must match."""
+    money = {k: v for k, v in plan["money"].items() if k != "max_usd"}
+    return canonical_hash(plan | {"money": money})
 
 
 class Start(NamedTuple):
@@ -252,6 +284,8 @@ class Progress:
     - `completed`: every planned run ended and was scored.
     - `switched_back`: how long the switch back to the clean app took, None when
       there was none or it failed.
+    - `commands`: each command line that ran part of it, quoted for a shell.
+    - `ended_at`: when the last of them ended (`stamp`), None until it does.
     """
 
     receipts: list[Json] = field(default_factory=list)
@@ -264,6 +298,8 @@ class Progress:
     interrupted: bool = False
     source_unchanged: bool = False
     switched_back: float | None = None
+    commands: list[str] = field(default_factory=list)
+    ended_at: str | None = None
 
     def stop(self, why: Why) -> None:
         """Note why the command ends here. Once completed nothing was stopped
@@ -285,7 +321,17 @@ def exit_code(progress: Progress) -> int:
 
 def report_document(plan: Json, progress: Progress) -> Json:
     """The plan, then all that happened."""
-    return plan | {
+    return plan | _ending(progress)
+
+
+def plan_of(report: Json) -> Json:
+    """The plan that `report` holds."""
+    ending = _ending(Progress())
+    return {name: value for name, value in report.items() if name not in ending}
+
+
+def _ending(progress: Progress) -> Json:
+    return {
         "runs": progress.receipts,
         "unfinished": progress.unfinished,
         "pairs": progress.pairs,
@@ -296,4 +342,6 @@ def report_document(plan: Json, progress: Progress) -> Json:
         "source_unchanged": progress.source_unchanged,
         "switched_back_seconds": progress.switched_back,
         "exit": exit_code(progress),
+        "commands": progress.commands,
+        "ended_at": progress.ended_at,
     }

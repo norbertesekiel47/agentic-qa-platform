@@ -14,16 +14,20 @@ import argparse
 import asyncio
 import json
 import os
+import shlex
+import shutil
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import flags
+import freeze
 import manifest
 import run_inputs
 import run_report
@@ -40,6 +44,7 @@ from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import Redactor
 from aqa_runner.run_record import STEPS
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
+from machine import ReadMachine, read_machine
 from manifest import Case
 from metrics import CleanRun
 from pilot import FAILURES, ReadSource, Source, git_source
@@ -48,7 +53,7 @@ from pilot_report import write_once
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from run_inputs import Selection
-from run_report import Json, Money, Progress, Record, Start, Why, usd
+from run_report import Json, Money, Progress, Record, Setting, Start, Why, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
 
 # What builds one run's healer, once the run has its record.
@@ -135,6 +140,7 @@ class Tools(NamedTuple):
     source: ReadSource
     client: ClientFactory
     single: Single
+    machine: ReadMachine
 
 
 @dataclass
@@ -320,6 +326,7 @@ class Run:
             calls = run_report.costs(spending.calls)
             progress.unfinished = marked | {"calls": calls}
         progress.spent = self._spent
+        progress.ended_at = run_report.stamp(datetime.now(UTC))
         path = self.out / "report.json"
         write_once(path, run_report.report_document(self.plan, progress))
         self.code = run_report.exit_code(progress)
@@ -389,11 +396,11 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
         )
     if not selection.partial:
         run_inputs.rehearse(selection)
+    setting = Setting(tools.machine(), freeze.committed(root), None)
     runs = run_inputs.strict_runs(selection, stack)
     hashes = run_inputs.hashes(root, runs)
-    plan = run_report.plan_document(selection, start, money, hashes)
-    (out / "runs").mkdir(parents=True)
-    _kept(out / "plan.json", plan)
+    plan = run_report.plan_document(selection, start, money, hashes, setting)
+    _open(out, plan)
     print(
         f"{app}, {args.split} split{', partial' if selection.partial else ''}: "
         f"{money.planned_runs} planned runs, worst case {usd(money.worst_case)} USD, "
@@ -401,7 +408,19 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
         f"stops at --max-usd {usd(money.limit)} USD",
         flush=True,
     )
-    return Run(root, out, selection, runs, start, money, plan, tools)
+    progress = Progress(commands=[args.command])
+    return Run(root, out, selection, runs, start, money, plan, tools, progress)
+
+
+def _open(out: Path, plan: Json) -> None:
+    """Make `out` with the plan in it, or leave no `out` behind."""
+    out.mkdir(parents=True)
+    try:
+        (out / "runs").mkdir()
+        _kept(out / "plan.json", plan)
+    except OSError:
+        shutil.rmtree(out)
+        raise
 
 
 def _dev(text: str) -> str:
@@ -439,8 +458,12 @@ def main(
     source: ReadSource = git_source,
     client: ClientFactory = AnthropicClient,
     single: Single = aqa_run,
+    *,
+    machine: ReadMachine = read_machine,
 ) -> int:
-    args = _parser().parse_args(argv)
+    typed = sys.argv[1:] if argv is None else argv
+    args = _parser().parse_args(typed)
+    args.command = shlex.join([sys.argv[0], *typed])
     key = os.environ.get(KEY_VARIABLE)
     if not key:
         print(
@@ -449,7 +472,9 @@ def main(
         return 2
     # Out of the environment that git, Docker and Playwright's driver inherit.
     del os.environ[KEY_VARIABLE]
-    tools = Tools(docker or flags.LocalDocker(), source, keyed(key, client), single)
+    tools = Tools(
+        docker or flags.LocalDocker(), source, keyed(key, client), single, machine
+    )
     try:
         return _main(args, tools)
     finally:
