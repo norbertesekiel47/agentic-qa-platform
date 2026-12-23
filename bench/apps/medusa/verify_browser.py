@@ -26,6 +26,16 @@ DECLINED = "Your payment was declined. Please try again or use a different payme
 GUEST = "guest@medusa.test"
 
 
+def never_read(response):
+    """Whether no script reads this answer, so that its request can stay open for good: the
+    browser's own refresh of its cache (the type "other"), or a prefetch that failed, which
+    Next.js drops. bench/harness/medusa_session.py has the same rule."""
+    request = response.request
+    return request.resource_type == "other" or (
+        response.status >= 400 and "next-router-prefetch" in request.headers
+    )
+
+
 class Log:
     """What a browser context asked for, and what went wrong in it."""
 
@@ -36,11 +46,12 @@ class Log:
         self.console_errors = []
         self.exceptions = []
         self.service_workers = []
-        self.unanswered = set()
+        self.under_way = set()
         self.last_event = time.monotonic()
         context.on("request", self.request)
         context.on("response", self.response)
-        context.on("requestfailed", self.answered)
+        context.on("requestfinished", self.ended)
+        context.on("requestfailed", self.ended)
         context.on("console", self.console)
         context.on("weberror", lambda error: self.exceptions.append(str(error.error)))
         context.on("serviceworker", lambda worker: self.service_workers.append(worker.url))
@@ -56,11 +67,11 @@ class Log:
 
     def request(self, request):
         self.reached(request.url)
-        self.unanswered.add(request)
+        self.under_way.add(request)
         self.last_event = time.monotonic()
 
-    def answered(self, request):
-        self.unanswered.discard(request)
+    def ended(self, request):
+        self.under_way.discard(request)
         self.last_event = time.monotonic()
 
     def response(self, response):
@@ -69,22 +80,24 @@ class Log:
         if response.request.is_navigation_request():
             # The new document drops the old one's requests without an event for them, and asks
             # for its own scripts only after this answer.
-            self.unanswered.clear()
-        self.answered(response.request)
+            self.under_way = {response.request}
+        elif never_read(response):
+            self.under_way.discard(response.request)
+        self.last_event = time.monotonic()
 
     def console(self, message):
         if message.type == "error":
             self.console_errors.append(f"{message.text} ({message.location['url']})")
 
     def settle(self, page):
-        """Waits until every request has an answer and none has followed for a second.
+        """Waits until every request has ended and none has followed for a second.
 
-        Not network idle: Next.js can hold an answered prefetch open for 25 s.
+        Not network idle: a request that no script reads can stay open for good.
         """
         deadline = time.monotonic() + PATIENCE_MS / 1000
-        while self.unanswered or time.monotonic() - self.last_event < 1:
+        while self.under_way or time.monotonic() - self.last_event < 1:
             verify.expect(
-                time.monotonic() < deadline, f"unanswered: {[r.url for r in self.unanswered]}"
+                time.monotonic() < deadline, f"still under way: {[r.url for r in self.under_way]}"
             )
             page.wait_for_timeout(100)
 
