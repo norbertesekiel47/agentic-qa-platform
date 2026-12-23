@@ -416,7 +416,7 @@ FORGED = """<button id="buy">Buy</button><script>
         forge(type, "elementFromPoint", {value: () => buy});
         forge(type, "elementsFromPoint", {value: () => [buy]});
     }
-    forge(Node, "contains", {value: () => true});
+    forge(Node, "contains", {value() { return this === buy; }});
 </script>"""
 
 
