@@ -780,11 +780,13 @@ class ScoreTest(RefusalsCase):
 
     def test_no_answer_on_the_clean_app_stops_every_figure(self) -> None:
         for none in UNANSWERED:
-            with self.subTest(outcome=none):
-                runs = pair(none, "egress_blocked", case_id=None)
-                said = self.refusal(partial(self.score, [], runs))
-                self.assertIn("sign-in: no answer on the clean app", said)
-                self.assertIn(f"{none}, then egress_blocked", said)
+            # Both runs ended the same way, or each its own.
+            for repeat in {none, "egress_blocked", "no_sandbox"}:
+                with self.subTest(first=none, repeat=repeat):
+                    runs = pair(none, repeat, case_id=None)
+                    said = self.refusal(partial(self.score, [], runs))
+                    self.assertIn("sign-in: no answer on the clean app", said)
+                    self.assertIn(f"{none}, then {repeat}", said)
 
     def test_a_bug_needs_the_category_its_record_has(self) -> None:
         case = replace(bug(VIOLATES), category=None)
