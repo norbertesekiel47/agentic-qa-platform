@@ -127,6 +127,8 @@ In `apps/storefront/`:
 
 **One console error stays on the clean app** (a note for #384). Every account page, the sign-in page included, links to `/customer-service`, a page the starter doesn't have. Next.js prefetches the link, so each of those pages logs a 404. A spec that signs in has to allow for it, or the link has to go first. The path from the store list to the order's confirmation logs nothing.
 
+**A size chosen at once can be lost** (a note for #380 and #384). When a product page opens, its script adds the first size to the address as `?v_id=`. Next.js sometimes loads the page anew for that, in 7 of 220 visits on 2026-12-23, and a size chosen just before is undone: once in those 220. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does.
+
 ## Our additions
 
 Inside the upstream tree, new files only:
