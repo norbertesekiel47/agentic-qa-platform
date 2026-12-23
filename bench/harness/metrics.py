@@ -8,17 +8,20 @@ that fill their gaps (its #373 amendment).
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, Context, Decimal
 from statistics import NormalDist
 
 # The two-sided 95% point of the standard normal.
 Z = NormalDist().inv_cdf(0.975)
 # What a one-sided 95% bound leaves out.
 TAIL = 0.05
+# Decimal's default context rounds a sum to 28 digits; this one never rounds.
+EXACT = Context(prec=MAX_PREC, Emax=MAX_EMAX, Emin=MIN_EMIN)
 
 
 def _refuse_repeats(keys: Iterable[object], what: str) -> None:
@@ -276,3 +279,78 @@ def percentile_bounds(medians: Sequence[Decimal]) -> tuple[Decimal, Decimal]:
         raise ValueError(f"{len(medians)} medians are too few for 95% bounds")
     ordered = sorted(medians)
     return ordered[k - 1], ordered[-k]
+
+
+@dataclass(frozen=True)
+class MedianCost:
+    """The median cost of a heal, in the costs' own unit, and its interval.
+
+    `degenerate` marks a sample with no variation: one heal, or every cost the
+    same. It has no bounds, since a zero-width interval would claim a certainty
+    the data doesn't have. A sample that does vary can still have two equal
+    bounds, when most of its costs tie, and they are reported as they are.
+    """
+
+    heals: int
+    median: Decimal
+    lower: Decimal | None
+    upper: Decimal | None
+    degenerate: bool
+    resamples: int
+    seed: int
+    method: str
+    sidedness: str
+    level: str
+
+
+def median_cost(
+    costs: Sequence[Decimal], seed: int, resamples: int = 10_000
+) -> MedianCost:
+    """The median and its percentile bootstrap bounds, the same for a seed
+    whatever the costs' order."""
+    if not costs:
+        raise ValueError("no heal costs")
+    for cost in costs:
+        if not cost.is_finite() or cost < 0:
+            raise ValueError(f"a heal cost of {cost}")
+    ordered = sorted(costs)
+    degenerate = ordered[0] == ordered[-1]
+    lower, upper = (
+        (None, None)
+        if degenerate
+        else percentile_bounds(
+            [_median(_resample(ordered, seed, number)) for number in range(resamples)]
+        )
+    )
+    return MedianCost(
+        heals=len(costs),
+        median=_median(ordered),
+        lower=lower,
+        upper=upper,
+        degenerate=degenerate,
+        resamples=resamples,
+        seed=seed,
+        method="percentile bootstrap of the median",
+        sidedness="two-sided",
+        level="95%",
+    )
+
+
+def _resample(ordered: Sequence[Decimal], seed: int, number: int) -> list[Decimal]:
+    """As many costs as there are, drawn with replacement by the SHA-256 of
+    `<seed>:<resample>:<draw>`, which no Python release changes."""
+    size = len(ordered)
+    digests = (
+        hashlib.sha256(f"{seed}:{number}:{draw}".encode()).hexdigest()
+        for draw in range(size)
+    )
+    return [ordered[int(digest, 16) % size] for digest in digests]
+
+
+def _median(costs: Sequence[Decimal]) -> Decimal:
+    ordered = sorted(costs)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    both = EXACT.add(ordered[middle - 1], ordered[middle])
+    return EXACT.multiply(both, Decimal("0.5"))
