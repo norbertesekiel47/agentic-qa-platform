@@ -943,10 +943,28 @@ class ScoreRefusalsTest(RefusalsCase):
                 self.assertIn(f"{case.id}: no runs of read-article", said)
 
     def test_a_case_left_with_no_scored_row_is_refused(self) -> None:
-        for case in (bug(VIOLATES), benign(DRIFTS)):
-            with self.subTest(case=case.id):
-                said = self.refused([case], model_checked=("sign-in",))
-                self.assertIn(f"{case.id}: no scored pair", said)
+        said = self.refused([benign(DRIFTS)], model_checked=("sign-in",))
+        self.assertIn("shop-benign-001: no scored pair", said)
+
+    def test_a_bug_that_no_scored_row_could_detect_is_refused(self) -> None:
+        drifts = on("read-article", DRIFTS)
+        healed = pair("drift_consistent", spec_id="read-article")
+        missed = pair("passed", spec_id="read-article")
+        for rows, runs in (
+            ((VIOLATES, drifts), (healed,)),
+            ((VIOLATES, drifts), (missed,)),
+            # Before any run is looked at: no pair, or one refused by itself.
+            ((VIOLATES, drifts), ()),
+            ((VIOLATES, drifts), (missed, missed)),
+            ((VIOLATES,), ()),
+        ):
+            with self.subTest(rows=rows, runs=runs):
+                said = self.refused([bug(*rows)], *runs, model_checked=("sign-in",))
+                self.assertIn(
+                    "shop-bug-001: a bug whose expectation_violated rows are all "
+                    "model-checked",
+                    said,
+                )
 
 
 if __name__ == "__main__":
