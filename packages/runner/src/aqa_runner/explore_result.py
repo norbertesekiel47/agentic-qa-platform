@@ -44,7 +44,7 @@ from aqa_core.spec import Spec
 
 from aqa_runner.egress import InfrastructureEvent
 from aqa_runner.egress_proxy import EgressBlocks, PhaseTraffic
-from aqa_runner.evaluation import AssertionResult
+from aqa_runner.evaluation import UNFAILED, AssertionResult
 from aqa_runner.executor import RunResult, StepResult
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.run_record import PendingIntent, RunRecord, phase_parts
@@ -357,7 +357,8 @@ def _reasons(end: ExploreEnd) -> Iterator[Redacted]:
     each stop's reason, scanned again; each planned check that never passed
     in the last attempt; and each step, assertion and invariant of each
     confirmation that didn't, under its part, but for a `model_verify` check
-    the confirmation confirmed by its binding, `bound` (#370), which is no
+    the confirmation confirmed by its binding, `bound` (#370), and a
+    `pixel_diff` check whose crop was taken, `captured` (#369), which are no
     pass and no failure either. Each assembly is scanned
     whole, so a value spanning a join is found, as `redaction.error_text`
     scans its own. `REPEATED` follows the stops when it holds, then the
@@ -371,7 +372,7 @@ def _reasons(end: ExploreEnd) -> Iterator[Redacted]:
     for check, result in end.checks.items():
         if result is None:
             yield scan(f"{check}: never bound")
-        elif result.outcome != "pass":
+        elif result.outcome not in UNFAILED:
             yield scan(f"{check}: {assertion_words(result)}")
     for part, replayed in _replays(end):
         yield from map(scan, _confirmation_words(replayed, part))
@@ -382,7 +383,7 @@ def _confirmation_words(replayed: RunResult, part: str) -> Iterator[str]:
         if step.outcome != "completed":
             yield f"{part} step {step.seq}: {_step_words(step)}"
     for assertion in replayed.assertions:
-        if assertion.outcome not in ("pass", "bound"):
+        if assertion.outcome not in UNFAILED:
             yield f"{part} {assertion.id}: {assertion_words(assertion)}"
     for invariant in replayed.invariants:
         if invariant.outcome == "violated":
@@ -435,7 +436,8 @@ def feedback(
     """What the attempts after a failed confirmation read of it, as their
     `<confirmation>` block (#56): each step replayed, by its number, with
     what it did and how it ended, then each assertion that didn't pass, but
-    for a `bound` one (#370), and each invariant violated, in the executor's
+    for a `bound` (#370) or `captured` one (#369), and each invariant
+    violated, in the executor's
     outcome words; then the page
     its evidence names (`RunResult.evidence`), its snapshot without its
     refs, scanned, then cut to `_EVIDENCE` characters, so no cut leaves part
@@ -449,7 +451,7 @@ def feedback(
     lines.extend(
         f"{assertion.id}: {assertion_words(assertion)}"
         for assertion in replayed.assertions
-        if assertion.outcome not in ("pass", "bound")
+        if assertion.outcome not in UNFAILED
     )
     lines.extend(
         f"invariant {invariant.name}: violated"

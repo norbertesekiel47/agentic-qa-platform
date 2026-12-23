@@ -658,6 +658,8 @@ UNJUDGED = AssertionResult(
             ["a2: not_evaluated: the verifier couldn't judge it from the screenshot"],
         ),
         (AssertionResult("a2", "pass"), []),
+        # A pixel_diff's picture was taken, all an attempt can do (#369).
+        (AssertionResult("a2", "captured", locator_index=0), []),
     ],
 )
 def test_each_planned_check_that_never_passed_is_a_reason_in_outcome_words(
@@ -691,6 +693,37 @@ def test_a_bound_check_in_the_confirmation_is_shown_bound_and_never_a_reason(
     confirmation: Any = document["confirmation"]
     assert [each["outcome"] for each in confirmation["assertions"]] == [
         "bound",
+        "failed",
+    ]
+    assert document["reasons"] == ["confirmation a2: failed"]
+    assert "a2: failed" in said
+    assert "a1" not in said
+
+
+def test_a_captured_check_in_the_confirmation_is_shown_captured_and_never_a_reason(
+    tmp_path: Path,
+) -> None:
+    # A `pixel_diff` check whose first baseline the confirmation took (#369):
+    # no pass, as the document shows, and no failure either.
+    made = parts(tmp_path)
+    script = compiled(
+        [], targets={"badge": BADGE}, assertions=[{"id": "a1", **MODEL_VERIFY}]
+    )
+    result = replayed(
+        made,
+        steps=(StepResult(0, "completed", settled="idle"),),
+        assertions=(
+            AssertionResult("a1", "captured", locator_index=0),
+            AssertionResult("a2", "failed"),
+        ),
+    )
+
+    document = present(confirmed(made, result))
+    said = feedback(script, result, NO_SECRETS)
+
+    confirmation: Any = document["confirmation"]
+    assert [each["outcome"] for each in confirmation["assertions"]] == [
+        "captured",
         "failed",
     ]
     assert document["reasons"] == ["confirmation a2: failed"]
