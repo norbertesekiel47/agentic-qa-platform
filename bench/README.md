@@ -2,13 +2,13 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
-The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa has no flags, specs or cases yet, so the commands below work on Conduit alone until #380.
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa takes flags but has no specs or cases yet: #384 plants the first. Until then `toggle.py medusa` stops with "no cases for app medusa", and `pilot.py` works on Conduit alone.
 
 | Path | What | Policed by our gates |
 |---|---|---|
 | `apps/<app>/` | Vendored third-party apps, with our flag plumbing, `/test-api/*` routes and planted changes (see each app's README) | No: gitleaks only (ADR-0021) |
 | `apps/<app>/qa/` | That app's specs, their dry compile review (`REVIEW.md`), and the scripts `aqa explore` compiled from them (`.compiled/`) | No (inside `apps/`), so review them by hand |
-| `harness/` | Our Python harness, a uv workspace member (ADR-0027). `toggle_checks.py` runs in the checks image (`checks.Dockerfile`, `checks-requirements.txt`, `chromium-seccomp.json`) | Yes |
+| `harness/` | Our Python harness, a uv workspace member (ADR-0027). `toggle_checks.py` and `medusa_session.py` run in the checks image (`checks.Dockerfile`, `checks-requirements.txt`, `chromium-seccomp.json`) | Yes |
 | `manifest.v1.json` | Ground truth, keyed by case ID (format: DATA_MODEL.md §8) | Yes |
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
 | `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
@@ -29,24 +29,56 @@ uv run python bench/harness/flags.py selftest <app>    # alternate the reserved 
 
 uv run python bench/harness/toggle.py <app> --cycles 5 # every check on the clean app and under each case's flag
 uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only that case's flag (repeatable); every check still runs
+uv run python bench/harness/toggle.py medusa --smoke   # no case: can a check work on the stack that is up? Resets the store
 
 uv run python bench/harness/pilot.py <app> --out .scratch/<new dir> [--spec <id> ...] [--repeat 3] [--compiled-dir DIR] [--patches DIR]
 uv run python bench/harness/pilot.py conduit --spec login --spec read-article --spec post-comment --spec favorite-article --spec publish-article --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the five pilot specs' committed scripts and the hand-written benign patches
 uv run python bench/harness/pilot_read_article.py <dir>/report.json --report .scratch/<new file> [--root DIR]
 ```
 
-The flag commands need the app's images built (`docker compose build` in `apps/<app>/`). The self-test proves flag delivery to both tiers. `toggle.py` proves each case's planted change, and that the case's flag switches nothing else (ADR-0023). It builds the app's images from the working tree and the checks image, then runs every case's check (`toggle_checks.py`, as a non-root user with Chromium's sandbox on) on the clean app and under each case's flag. It fails when a case has no check, or when a check sees anything other than its exact expected state: planted under its own flag, clean otherwise. A pull request that adds or changes cases includes its output.
+The flag commands need the app's images built (`docker compose build` in `apps/<app>/`). The self-test proves flag delivery to every tier. `toggle.py` proves each case's planted change, and that the case's flag switches nothing else (ADR-0023). It builds the app's images from the working tree and the checks image, then runs every case's check (`toggle_checks.py`, as a non-root user with Chromium's sandbox on) on the clean app and under each case's flag. It fails when a case has no check, or when a check sees anything other than its exact expected state: planted under its own flag, clean otherwise. A pull request that adds or changes cases includes its output.
+
+**What a switch checks.** Every container must be new, and every place that holds the flag list must hold the wanted one. `show` fails when two of them differ, and names them all.
+
+| App | Containers | The list must be the same in |
+|---|---|---|
+| Conduit | `backend`, `frontend` | The backend's environment, and the served page |
+| Medusa | `postgres`, `backend`, `storefront`, `gateway` | The backend's environment, the storefront's environment, and the page at `/`, fetched through the gateway |
+
+Medusa's storefront image is also built for one origin. `flags.py` refuses a stack on another port, and prints the build command that fixes it.
+
+**The smoke** needs no case and switches no flag, so it runs on whatever stack is up. It resets the store, then opens it in the checks' browser as a Medusa check does: the store lists its four products, the T-shirt in XL costs €12.00, and every request goes to the stack's own origin. When it fails, no Medusa check can work on that stack. Conduit has none.
+
+### Writing a toggle check
+
+A check is a function in `toggle_checks.py` under `@check("<case-id>")`, and it gets its own app's session. For Medusa that is a `MedusaSession` (`medusa_session.py`): `reset`, `api` for store calls with the publishable key, `page()` for a page at the stack's origin, `settle(page)` and `open_product(page, handle)`.
+
+```python
+@check("<case-id>")
+def price_on_the_page(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "t-shirt")      # waits for ?v_id= and settles
+        price = text(page, "form [data-testid=product-price]")
+        return classify(price, "€10.00", "<the planted price>")
+```
+
+- **Read a Medusa page only after it has settled.** Next.js sometimes loads a product's page a second time, just after it opens, and a click before that is lost.
+- **Never let a caught timeout decide.** On a busy machine the browser can stall for longer than any wait, and "the page never changed" then looks like the planted bug. Let the error out: the result is an error, and you run the check again. `conduit-bug-007` and `conduit-bug-017` do catch a timeout. Don't copy them.
+- **A wait that runs out is an error, never a state.** Medusa's waits last 60 s, `expect`'s included.
+- **An error line is the first line of the error only.** Playwright lists a failed request's headers below it, a login token among them, and this output is pasted into pull requests. So put what a reader needs in the first line of an error of your own.
 
 ### Two stacks side by side
 
-Two variables choose Conduit's Compose project and the frontend's host port, so two stacks can run at once (ADR-0022's 2026-12-11 amendment):
+Two variables for each app choose its Compose project and host port, so two stacks can run at once (ADR-0022's 2026-12-11 amendment, and its 2026-12-23 one for Medusa):
 
 | Variable | Unset or empty | Rule |
 |---|---|---|
 | `CONDUIT_BENCH_PROJECT` | `conduit-bench` | A Compose project name: lowercase ASCII letters, digits, `-` and `_`, starting with a letter or digit |
 | `CONDUIT_BENCH_PORT` | `4100` | A port from 1 to 65535 in ASCII digits, with no sign, space or leading zero |
+| `MEDUSA_BENCH_PROJECT` | `medusa-bench` | As for Conduit |
+| `MEDUSA_BENCH_PORT` | `4200` | As for Conduit |
 
-The stack's network is `<project>_default` and its origin `http://127.0.0.1:<port>`, still bound to loopback. `flags.py`, `toggle.py`, `pilot.py` and `pilot_read_article.py` read both variables each time they look the stack up, and refuse an invalid value before any Docker call with a message that names the variable and never quotes the value. Every Compose call they make carries `COMPOSE_PROJECT_NAME` and `CONDUIT_BENCH_PORT` set to the checked values. So the harness ignores a `COMPOSE_PROJECT_NAME` in your shell, and a `.env` file in the app's directory can't move the stack it acts on; a plain `docker compose` you run yourself still reads both. A project name builds and tags its own images (`<project>-backend` and `<project>-frontend`), so build once under each new name, and `docker compose down --rmi local` under the same variables removes them.
+The stack's network is `<project>_default` and its origin `http://127.0.0.1:<port>`, still bound to loopback. `flags.py`, `toggle.py`, `pilot.py` and `pilot_read_article.py` read the app's variables each time they look the stack up, and refuse an invalid value before any Docker call with a message that names the variable and never quotes the value. Every Compose call they make carries `COMPOSE_PROJECT_NAME` and the app's port variable set to the checked values. So the harness ignores a `COMPOSE_PROJECT_NAME` in your shell, and a `.env` file in the app's directory can't move the stack it acts on; a plain `docker compose` you run yourself still reads both. A project name builds and tags its own images (`<project>-<service>`), so build once under each new name, and `docker compose down --rmi local` under the same variables removes them.
 
 ```bash
 # Shell A
@@ -65,6 +97,16 @@ uv run aqa replay bench/apps/conduit/qa/read-article.spec.md --url http://127.0.
 ```
 
 `aqa replay`, `run` and `explore` don't read the variables. On a port other than 4100, pass the stack's origin as `--url`: the QA project's `base_url` stays `http://127.0.0.1:4100`.
+
+**Medusa's image belongs to a port as well as a project**, because Next.js writes the stack's origin into its pages when the image is built. So build again after changing `MEDUSA_BENCH_PORT`, even under the same project name.
+
+```bash
+export MEDUSA_BENCH_PROJECT=medusa-b MEDUSA_BENCH_PORT=4210
+(cd bench/apps/medusa && docker compose build)             # medusa-b's own images, for port 4210
+uv run python bench/harness/flags.py selftest medusa --cycles 1
+uv run python bench/harness/toggle.py medusa --smoke
+uv run python bench/apps/medusa/verify_browser.py medusa-b # the app's own checks take the project as an argument, and read the port variable
+```
 
 ## Roster
 
