@@ -81,5 +81,11 @@ This settles what each metric counts and how the median heal cost's interval is 
 - **The bootstrap's percentile rule and its draws.** For B resampled medians, k is (B + 1) / 40 rounded down, and the bounds are the k-th smallest and the k-th largest. For 10,000 that is the 250th from each end, so each tail drops 249. Each bound is a cost from the sample or the exact midpoint of two. Fewer than 39 medians are refused. Draw d of resample r, both counted from 0, takes the sorted cost whose index is the SHA-256 of `<seed>:<r>:<d>` modulo the number of costs. The bounds therefore depend on neither the costs' order nor the Python release.
   - Turned down for the ranks: 250 and 9,750, which drop 249 and 250; and interpolation, which can print a value no resample had.
   - Turned down for the draws: `random.Random(seed)`, which needs a waiver of the lint rule S311.
-- **Acceptance.** The factory orchestrator accepted all four, and the reporting of equal bounds, under the maintainer's 2026-12-22 delegation to finish M3. The maintainer hasn't reviewed them, and can overturn any of them.
+- **Acceptance.** The maintainer accepted five rules as written on 2026-12-23: the four above, and the reporting of equal bounds as they are. The question was "Counting rules (#373): do you accept the five rules as written, and may I accept similar rules myself for the rest of M3, listing each one for you?" The reply, to that and two other questions, was "Yes to all of these three please". They saw these summaries of the rules, not this amendment's text:
+  - A spec that never passes is left out of the flakiness figures and listed by name.
+  - If every repair costs the same, or there is only one, the median is printed without a range.
+  - A bug or harmless change with no result stops the calculation.
+  - A median's range comes from 10,000 repeatable random redraws, dropping the 249 lowest and 249 highest.
+  - If costs vary but the range still has zero width, it is printed as it is.
+- **Similar rules in the rest of M3.** The same reply lets the factory orchestrator accept similar counting rules for the rest of M3, each listed to the maintainer. That covers how a figure is counted where D1 to D11 (#366) leave it open, and nothing else.
 - **Consequences.** #259 fills the module's records, #374 passes it every case of the split and prints what it returns, and #375 hands it the replays. The module can't see a case it is never given, so a missing case is #374's to catch.
