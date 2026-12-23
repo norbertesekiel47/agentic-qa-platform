@@ -20,16 +20,19 @@ each stop with its exit code (API.md §7):
    every locator that spells a bound value (3 for a target left with
    none). A path with a side-effect step, or a start URL whose load may
    change the app, whose spec has no reset hook is published unconfirmed,
-   never replayed (AGENTS.md §6). Any other is
+   never replayed (AGENTS.md §6), or, with a `pixel_diff`, whose baseline
+   only a confirmation captures, not at all (3, #369). Any other is
    confirmed within the minutes budget: the reset hook, when the spec has
    one (14), then, in the record's `confirmation` part (15 when it can't be
    made), in a phase of its own, the path replayed with every locator in a
    fresh browser and no model, a `model_verify` check confirmed by its
-   target's binding alone (`bound`, #370), the reset and the replay through
-   `replays.replay_run` (#237), whose replay ends that phase when it
+   target's binding alone (`bound`, #370) and a `pixel_diff` check's crop
+   taken as its first baseline (`captured`, #369), the reset and the replay
+   through `replays.replay_run` (#237), whose replay ends that phase when it
    returns; otherwise the phase ends once the browser has closed (10, 15,
-   3, 14). Once it passed, its runs can raise a flag, and one
-   raised with no reset before them is the run's warning.
+   3, 14). Once it passed, its runs can raise a flag, and one raised with no
+   reset before them is the run's warning; and the script's `pixel_diff`
+   checks are pinned to its crops (`first_baselines.FirstBaselines`).
    A failed confirmation, or a `restart` the turns ran, starts the next
    attempt in its own part (#56, `_again`, 15 when it can't be made),
    after its reset, while attempts are left and the spec has a hook;
@@ -42,9 +45,11 @@ each stop with its exit code (API.md §7):
 3. Read the egress blocks and the infrastructure events once, after the
    last phase's end. With the proxy closed, publish the path when nothing
    stopped the run, confirmed when its confirmation passed, under the
-   spec's lock (`publication.publish`; 3, or 15 for a file that failed).
+   spec's lock (`publication.publish`; 3, or 15 for a file that failed),
+   its first baselines before it.
    The `model_verify` checks of a script it published are a warning of the
-   run's too (`explore_result.model_judged`).
+   run's too (`explore_result.model_judged`), and so are its baselines
+   (`explore_result.first_baselines`).
 4. Write `explore.json`, and `egress.json` when blocked, from
    `explore_result.present`; its outcome decides. A record that doesn't
    scan with the run's redactor is refused there, whether or not a browser
@@ -59,8 +64,13 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Final, Literal
 
-from aqa_core.compiled import CompiledScript, ModelVerify
-from aqa_core.compiler import CompileError, contracts_by_meaning, unsupported_features
+from aqa_core.compiled import CompiledScript, ModelVerify, PixelDiff
+from aqa_core.compiler import (
+    CompileError,
+    baseline_problems,
+    contracts_by_meaning,
+    unsupported_features,
+)
 from aqa_core.config import ProjectConfig
 from aqa_core.coverage_plan import CoveragePlan, plan_hash, planned_checks
 from aqa_core.project import (
@@ -99,10 +109,12 @@ from aqa_runner.explore_result import (
     Stop,
     Stoppage,
     final_outcome,
+    first_baselines,
     model_judged,
     present,
 )
 from aqa_runner.explore_turns import UNWRITTEN, Turning, take_turns
+from aqa_runner.first_baselines import FirstBaselines
 from aqa_runner.locator_generation import register_identity_engine
 from aqa_runner.model_router import ModelCallError, ModelRouter
 from aqa_runner.model_turns import (
@@ -115,9 +127,11 @@ from aqa_runner.model_turns import (
 from aqa_runner.navigator import navigator_prefix
 from aqa_runner.navigator_tools import Attempt
 from aqa_runner.publication import (
+    Baselines,
     Publication,
     PublishError,
     PublishWriteError,
+    baselines_linked,
     publication,
     publish,
 )
@@ -142,6 +156,14 @@ _UNMADE: Final = "the run record could not be created; nothing was planned"
 _UNREAD: Final = "the compiled script could not be read; nothing was planned"
 _MINUTES: Final = "the minutes budget ran out"
 _UNSHOWN: Final = "the document still spelled a bound value, so it isn't shown"
+# Why a path with a `pixel_diff` that no confirmation may repeat isn't
+# published, as another is unconfirmed (ADR-0024's #369 amendment).
+_UNCAPTURED: Final = (
+    "the path may change the app, and with no reset hook and no --confirm-repeat "
+    "left, no confirmation may repeat it, so no baseline was captured for {named} "
+    "and nothing was published: declare a reset hook, or explore again with "
+    "--confirm-repeat"
+)
 # What a phase's uncertain traffic means, plain, then tunnelled.
 _UNCERTAIN: Final = (
     "a request was still being answered when the browser closed",
@@ -165,7 +187,8 @@ class Explored:
     `plan.json` or `explore.json`, as written or as the record couldn't take it, whose
     `outcome` and `reasons` say why; its record, None when none could be
     made; what its model calls cost; the script its attempt compiled, its
-    flags inferred (unconfirmed, every locator kept), when it compiled
+    flags inferred (unconfirmed, every locator kept, and each `pixel_diff`
+    with the placeholder it compiled with for its baseline), when it compiled
     one, which `explore` returns only when it spells no bound value; and
     whether the run's `egress.json` was written."""
 
@@ -414,11 +437,12 @@ async def _planning(run: Run) -> Planned | _Unplanned:
 
 def _explorable(run: Run, planned: Planned) -> Explorable | _Unplanned:
     """The plan, or why exploring can't keep it (D35): `judge`'s refusal, a
-    check it can't compile yet, a subject contract, or the spend gone."""
+    check it can't compile yet, a `pixel_diff` whose baseline has no place
+    (`_unplaced`), a subject contract, or the spend gone."""
     judged = judge(planned, run.spec)
     if not isinstance(judged, CoveragePlan):
         return _Unplanned(*judged)
-    if lines := unsupported_features(judged):
+    if lines := (*unsupported_features(judged), *_unplaced(run, judged)):
         why = "the plan has checks exploring can't keep"
         return _Unplanned("spec_error", why, lines)
     try:
@@ -430,6 +454,17 @@ def _explorable(run: Run, planned: Planned) -> Explorable | _Unplanned:
     if run.spending.left <= 0:
         return _Unplanned("gave_up", "the spend budget ran out with the plan")
     return Explorable(judged, contracts)
+
+
+def _unplaced(run: Run, plan: CoveragePlan) -> tuple[str, ...]:
+    """Why no baseline of a `pixel_diff` in `plan` could be saved: the spec's
+    ID names no folder, or its folder or the one that holds it is a link;
+    none for a plan with no such check (ADR-0024's #369 amendment)."""
+    if all(check.check != "pixel_diff" for _, check in planned_checks(plan).values()):
+        return ()
+    link = baselines_linked(run.publication)
+    problems = baseline_problems(plan, run.spec.frontmatter.id)
+    return problems if link is None else (*problems, link)
 
 
 def _plan_document(
@@ -472,8 +507,9 @@ async def run_attempt(run: Run, explorable: Explorable) -> Explored:
 @dataclass(frozen=True)
 class _Tried:
     """How one attempt ended: each planned check's last evaluation, its
-    phase and its confirmation's, the path it may publish and how, and
-    whether it warns that its confirmation may have changed the app."""
+    phase and its confirmation's, the path it may publish and how, whether
+    it warns that its confirmation may have changed the app, and the first
+    baselines the path is pinned to."""
 
     checks: Mapping[str, AssertionResult | None]
     phase: Phase
@@ -481,6 +517,7 @@ class _Tried:
     script: CompiledScript | None = None
     intended: Published | None = None
     repeated: bool = False
+    baselines: FirstBaselines = field(default_factory=FirstBaselines)
 
     @property
     def phases(self) -> tuple[Phase, ...]:
@@ -492,8 +529,9 @@ async def _attempted(run: Run, explorable: Explorable) -> ExploreEnd:
     """Each attempt's phase and, for a path it may publish, the
     confirmation's, from the egress proxy's opening to its end, until one
     publishes or no new attempt may start (`_again`); then the path
-    published, if it may be, with the warning of what only the model judges
-    in it (`model_judged`)."""
+    published, if it may be, with the warnings of what only the model judges
+    in it (`model_judged`) and of its first baselines
+    (`explore_result.first_baselines`)."""
     expected = run.config.egress.expected_blocked
     earlier: list[Phase] = []
     async with EgressProxy(run.gate) as proxy:
@@ -519,11 +557,12 @@ async def _attempted(run: Run, explorable: Explorable) -> ExploreEnd:
             await proxy.begin_phase()
             tried = await _tried(run, explorable, proxy, interrupted)
         blocks = proxy.egress_blocks(expected)
-    published = judged = None
+    published = judged = pictured = None
     if tried.script is not None and tried.intended is not None:
-        published = await _published(run, tried.script, tried.intended)
+        published = await _published(run, tried.script, tried.intended, tried.baselines)
         if published is not None:
             judged = model_judged(tried.script, run.spec)
+            pictured = first_baselines(tried.script, run.spec)
     return ExploreEnd(
         run.record,
         tried.phase,
@@ -536,6 +575,7 @@ async def _attempted(run: Run, explorable: Explorable) -> ExploreEnd:
         earlier=tuple(earlier),
         repeated=tried.repeated,
         judged=judged,
+        pictured=pictured,
     )
 
 
@@ -548,8 +588,10 @@ async def _tried(
     """One attempt in the run's attempt part, and its confirmation when its
     path may be confirmed: unconfirmed, a path that would repeat a side
     effect with no reset before it and no `--confirm-repeat` left (AGENTS.md
-    §6); confirmed, one whose confirmation passed, unless an earlier one of
-    the same script failed (flaky)."""
+    §6), or neither when it has a `pixel_diff`, whose baseline only a
+    confirmation captures (#369); confirmed, one whose confirmation passed,
+    unless an earlier one of the same script failed (flaky), pinned to the
+    baselines that confirmation captured."""
     run.attempted = None
     checks, events = await _phase(run, explorable, proxy, interrupted)
     # The browser has closed. Ending the phase joins every connection, and
@@ -565,8 +607,9 @@ async def _tried(
         return _Tried(checks, phase)
     repeats = _unconfirmable(run.spec, script, start)
     if repeats and not run.attempts.authorizes_repeat():
-        return _Tried(checks, phase, script=script, intended="unconfirmed")
-    confirmation = await _confirming(run, proxy, script, interrupted)
+        return _unconfirmed(run, script, _Tried(checks, phase))
+    baselines = FirstBaselines()
+    confirmation = await _confirming(run, proxy, script, interrupted, baselines)
     if (replayed := _passing(run, confirmation)) is None:
         if confirmation is not None and confirmation.result is not None:
             run.attempts.failed_with(script, confirmation.result, run.redactor)
@@ -581,7 +624,24 @@ async def _tried(
     script = _publishable(run, interrupted)
     unconfirmable = script is not None and _unconfirmable(run.spec, script, start)
     repeated = unconfirmable and not repeats
-    return _Tried(checks, phase, confirmation, script, "confirmed", repeated)
+    pinned = None if script is None else baselines.pinned(script)
+    return _Tried(checks, phase, confirmation, pinned, "confirmed", repeated, baselines)
+
+
+def _unconfirmed(run: Run, script: CompiledScript, tried: _Tried) -> _Tried:
+    """`tried`, whose path `script` no confirmation may repeat: published
+    unconfirmed, or, with a `pixel_diff`, which would name a baseline nothing
+    captured, not at all, with a stop naming each (ADR-0024's #369
+    amendment)."""
+    named = ", ".join(
+        f"{each.id} (expect[{each.expect_index}], {each.check})"
+        for each in script.assertions
+        if isinstance(each, PixelDiff)
+    )
+    if not named:
+        return replace(tried, script=script, intended="unconfirmed")
+    run.stopped("gave_up", _UNCAPTURED.format(named=named))
+    return tried
 
 
 def _again(run: Run, tried: _Tried, interrupted: Callable[[], bool]) -> bool:
@@ -664,13 +724,14 @@ class _Opening:
     """What the confirmation replays in, opened once its reset has passed
     (`replays.replay_run`): unless the run was interrupted meanwhile, the
     record's `confirmation` part, a phase of its own and a fresh browser on
-    `browser`, the confirmation's outer stack. `began` is that part once
-    its phase has begun."""
+    `browser`, the confirmation's outer stack, which `baselines` notes.
+    `began` is that part once its phase has begun."""
 
     run: Run
     proxy: EgressProxy
     browser: AsyncExitStack
     interrupted: Callable[[], bool]
+    baselines: FirstBaselines
     began: RunRecord | None = None
 
     @asynccontextmanager
@@ -688,6 +749,7 @@ class _Opening:
         launched = await self.browser.enter_async_context(
             launched_browser(run.playwright.chromium)
         )
+        self.baselines.launched(launched)
         yield Opened(launched, self.proxy, part)
 
 
@@ -696,10 +758,13 @@ async def _confirming(
     proxy: EgressProxy,
     script: CompiledScript,
     interrupted: Callable[[], bool],
+    baselines: FirstBaselines,
 ) -> Confirmation | None:
     """Within the minutes budget, replay `script` with every locator and no
     model through `replays.replay_run`, each `model_verify` check confirmed by
-    its target's binding alone, never a pass (`Replaying.binding_only`, #370):
+    its target's binding alone (`Replaying.binding_only`, #370) and each
+    `pixel_diff` check's crop taken into `baselines`
+    (`Replaying.first_crop`, #369), neither ever a pass:
     the reset, when the spec has a hook, then what `_Opening` opens. The
     confirmation's phase, None when it never began. The browser closes after
     the budget's span has ended, as the attempt's does. Replay ends the phase
@@ -707,8 +772,15 @@ async def _confirming(
     outside the span, so its traffic is the proxy's to give."""
     result: executor.RunResult | None = None
     limit = timeout_at(run.deadline)
-    opening = _Opening(run, proxy, AsyncExitStack(), interrupted)
-    replaying = Replaying(run.spec, run.config, run.start, run.gate, binding_only=True)
+    opening = _Opening(run, proxy, AsyncExitStack(), interrupted, baselines)
+    replaying = Replaying(
+        run.spec,
+        run.config,
+        run.start,
+        run.gate,
+        binding_only=True,
+        first_crop=baselines.take,
+    )
     try:
         async with opening.browser, limit:
             result = await replay_run(script, replaying, opening, every_locator=True)
@@ -751,11 +823,12 @@ def _passing(run: Run, confirmation: Confirmation | None) -> executor.RunResult 
 
 
 async def _published(
-    run: Run, script: CompiledScript, kind: Published
+    run: Run, script: CompiledScript, kind: Published, baselines: FirstBaselines
 ) -> Published | None:
-    """Publish `script` as `kind` before the run's deadline, its text
-    checked as written: `kind` once it is installed, with a stop when a
-    failure came after; None, with a stop, when it isn't."""
+    """Publish `script` as `kind`, after the `baselines` it is pinned to,
+    before the run's deadline, its text checked as written: `kind` once it is
+    installed, with a stop when a failure came after; None, with a stop,
+    which names each new baseline left in place, when it isn't."""
     at = run.publication
     place = str(at.target.relative_to(at.root))
     try:
@@ -764,16 +837,29 @@ async def _published(
             script.model_copy(update={"confirmed": kind == "confirmed"}),
             check=require_clean(run.redactor, place),
             deadline=run.deadline,
+            baselines=Baselines(baselines.crops, run.redactor),
         )
     except PublishError as error:
-        run.stopped("gave_up", str(error))
-    except (RefusedWriteError, PublishWriteError) as error:
+        run.stopped("gave_up", _unpublished(error))
+    except RefusedWriteError as error:
         run.stopped("record_error", str(error))
-        if isinstance(error, PublishWriteError) and error.installed:
+    except PublishWriteError as error:
+        run.stopped("record_error", _unpublished(error))
+        if error.installed:
             return kind
     else:
         return kind
     return None
+
+
+def _unpublished(error: PublishError | PublishWriteError) -> str:
+    """Why publication failed, and each new baseline it left in place."""
+    if not error.left:
+        return str(error)
+    return (
+        f"{error}; these new baseline files stay, and no script names them: "
+        f"{', '.join(error.left)}"
+    )
 
 
 async def _phase(

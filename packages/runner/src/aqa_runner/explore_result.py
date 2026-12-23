@@ -36,6 +36,7 @@ from aqa_core.compiled import (
     CompiledScript,
     ModelVerify,
     Navigate,
+    PixelDiff,
     Press,
     Reload,
     Step,
@@ -106,6 +107,16 @@ _MODEL_JUDGED: Final = (
     "yourself: {named}. A confirmation replay calls no model and checks only that "
     "each one's target can be found, and text on the page can sway the model (#401)"
 )
+# The warning each time explore publishes a script with a `pixel_diff` check
+# (`first_baselines`): nothing has judged the picture the check now asks for,
+# and it goes into the repository's history (ADR-0024's #369 amendment).
+_FIRST_BASELINES: Final = (
+    "warning: look at each of these first baselines yourself before you commit "
+    "it: {named}. Check that it shows what the expectation says, since the "
+    "confirmation compared it with nothing, and that it shows nothing sensitive, "
+    "such as personal data or a token, since explore looks only for this run's "
+    "test secrets. Earlier baselines stay in the folder until you delete them"
+)
 
 
 @dataclass(frozen=True)
@@ -149,9 +160,10 @@ class ExploreEnd:
     whether it published a compiled script, confirmed or not; whether it
     warns that its confirmation may have changed the app (`REPEATED`); the
     warning of the checks only the model judges in the script it published
-    (`model_judged`), None without one; and each phase before the last
+    (`model_judged`), None without one; each phase before the last
     attempt's, in run order (#56), so `attempt` and `confirmation` are the
-    last attempt's.
+    last attempt's; and the warning of the first baselines it published
+    (`first_baselines`), None without one.
 
     A phase whose record isn't this record's part of its name, made from
     this record, so holding the intents this record's run left unresolved
@@ -171,6 +183,7 @@ class ExploreEnd:
     earlier: tuple[Phase, ...] = ()
     repeated: bool = False
     judged: str | None = None
+    pictured: str | None = None
 
     def __post_init__(self) -> None:
         for part, phase in _phases(self):
@@ -362,13 +375,15 @@ def _reasons(end: ExploreEnd) -> Iterator[Redacted]:
     pass and no failure either. Each assembly is scanned
     whole, so a value spanning a join is found, as `redaction.error_text`
     scans its own. `REPEATED` follows the stops when it holds, then the
-    warning of what only the model judges."""
+    warnings of what only the model judges and of the first baselines."""
     scan = end.record.redactor.redact
     yield from (scan(stop.reason) for stop in end.stops)
     if end.repeated:
         yield scan(REPEATED)
     if end.judged is not None:
         yield scan(end.judged)
+    if end.pictured is not None:
+        yield scan(end.pictured)
     for check, result in end.checks.items():
         if result is None:
             yield scan(f"{check}: never bound")
@@ -404,6 +419,21 @@ def model_judged(script: CompiledScript, spec: Spec) -> str | None:
         if isinstance(check, ModelVerify)
     ]
     return _MODEL_JUDGED.format(named="; ".join(named)) if named else None
+
+
+def first_baselines(script: CompiledScript, spec: Spec) -> str | None:
+    """The warning of the first baselines `script` was published with, each by
+    its path below the spec root, its check and the expectation of `spec` the
+    check covers, unscanned; None when it has no `pixel_diff` (ADR-0024's
+    #369 amendment). A script explore keeps, up to date, doesn't repeat it."""
+    expect = spec.frontmatter.expect
+    named = [
+        f".compiled/baselines/{check.baseline}, {check.id}'s for "
+        f'expect[{check.expect_index}], "{expect[check.expect_index].text}"'
+        for check in script.assertions
+        if isinstance(check, PixelDiff)
+    ]
+    return _FIRST_BASELINES.format(named="; ".join(named)) if named else None
 
 
 def assertion_words(result: AssertionResult) -> str:
