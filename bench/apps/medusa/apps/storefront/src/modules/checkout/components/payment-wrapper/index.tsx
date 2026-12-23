@@ -1,7 +1,8 @@
 "use client"
 
 // "/pure" loads nothing from Stripe until loadStripe() runs.
-import { loadStripe, Stripe } from "@stripe/stripe-js/pure"
+import { loadStripe } from "@stripe/stripe-js/pure"
+import type { Stripe } from "@stripe/stripe-js"
 import React from "react"
 import StripeWrapper from "./stripe-wrapper"
 import { HttpTypes } from "@medusajs/types"
