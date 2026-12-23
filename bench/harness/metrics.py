@@ -415,3 +415,9 @@ def heal_accuracy(cases: Sequence[BenignCase]) -> Rate:
 def false_positives(runs: Sequence[CleanRun]) -> Rate:
     """Clean-app runs with a finding. A spec may run more than once."""
     return wilson(sum(run.finding for run in runs), len(runs))
+
+
+def off_target(pairs: Sequence[UnscoredPair]) -> Count:
+    """Findings on pairs a case's manifest entry omits."""
+    _refuse_repeats(((pair.case_id, pair.spec_id) for pair in pairs), "pair")
+    return Count(sum(pair.finding for pair in pairs), len(pairs))
