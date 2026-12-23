@@ -40,6 +40,17 @@ Option 3:
 ADR-0020's second app is now under `bench/apps/`, so this decision covers it as written, with no change to a gate or to `.gitleaksignore`. What the gates say about it:
 
 - **`policy_guard.py --scan`** on a copy of the import outside `bench/apps/` (the 37 files from `medusajs/dtc-starter` @ `91f831e`) reports no finding, and none with our additions. With a planted `@ts-ignore` in the same copy it reports that line and exits 1. So the carve-out hides no policy_guard finding here today. It is for the bugs that #384 to #388 plant.
-- **fallow 3.30.0** does have findings, which `.fallowrc.json`'s `bench/apps/**` pattern hides. On a standalone copy of `bench/apps/medusa` at 1e3dd006, with no packages installed, `fallow dead-code` reports 50 issues: 19 unused files, 16 unused dependencies, 8 unused exports, 4 unlisted dependencies and 3 unused overrides. `fallow health` reports 4 functions above its complexity thresholds, all in upstream's files, and `fallow dupes` reports no clone. Not every issue is real: Medusa loads some files by path, so fallow counts `medusa-config.ts` as unused.
+- **fallow 3.30.0** does have findings, which `.fallowrc.json`'s `bench/apps/**` pattern hides. On a standalone copy of `bench/apps/medusa` at eda50875, with no packages installed, `fallow dead-code` reports 50 issues: 19 unused files, 16 unused dependencies, 8 unused exports, 4 unlisted dependencies and 3 unused overrides. `fallow health` reports 4 functions above its complexity thresholds, all in upstream's files, and `fallow dupes` reports no clone. Not every issue is real: Medusa loads some files by path, so fallow counts `medusa-config.ts` as unused.
 - **gitleaks 8.30.1** reports no finding in the import, the committed dump or the rest of the branch's commits, so Medusa adds no `.gitleaksignore` entry.
 - **gitleaks skips `pnpm-lock.yaml`:** its default configuration ignores that file name, and it scans 0 bytes of it. Scanned under another name, the same 689 KB also give no finding. Someone who updates the lockfile has to look for a leaked token, such as one in a registry URL, by hand.
+
+## Amendment (2026-12-23): Medusa's storefront brings findings the carve-out hides (#417)
+
+`bench/apps/medusa/apps/storefront/` is under this decision as written, with no change to a gate or to `.gitleaksignore`. The 2026-12-22 amendment says that the carve-out hides no policy_guard finding. With the storefront it hides six, all in upstream's own lines:
+
+- **`policy_guard.py --scan`** on a copy of the import outside `bench/apps/` (the 281 files of `apps/storefront/` from `medusajs/dtc-starter` @ `91f831e`) exits 1 and reports four `eslint-disable` comments and two `@ts-ignore`:
+  - `eslint-disable`: `add-address.tsx:38` and `edit-address-modal.tsx:47` in `account/components/address-card/`, `checkout/components/payment-button/adyen-payment-button.tsx:141`, and `layout/components/cart-dropdown/index.tsx:101`, all under `src/modules/`.
+  - `@ts-ignore`: `src/modules/layout/components/language-select/index.tsx`, lines 135 and 169.
+- **With our changes** the same scan reports the same six. One moves down a line, because `language-select/index.tsx` gains a `cdnUrl`. We add none.
+- **They stay.** They are how upstream ships the app, and removing them would change six more lines of third-party code for no gain. That is what this carve-out is for.
+- **gitleaks 8.30.1** reports no finding in the import, in the flags, or in the publishable key as a build argument, so `.gitleaksignore` doesn't change.
