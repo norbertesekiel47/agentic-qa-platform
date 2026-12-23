@@ -403,3 +403,10 @@ def detection_by_category(
         category: detection([case for case in cases if case.category == category])
         for category in categories
     }
+
+
+def heal_accuracy(cases: Sequence[BenignCase]) -> Rate:
+    """Benign changes healed in every pair."""
+    _refuse_repeats((case.case_id for case in cases), "case")
+    healed = sum(all(pair.healed for pair in case.pairs) for case in cases)
+    return wilson(healed, len(cases))
