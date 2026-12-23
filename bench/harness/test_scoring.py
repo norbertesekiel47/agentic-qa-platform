@@ -567,6 +567,9 @@ class ViolatedRowTest(unittest.TestCase):
             (Went(violated=("js_exceptions",)), (1,), ("http_5xx",), MISS),
             # A check on expectation 2 whose ID is the invariant the row names.
             (Went(checks={"http_5xx": "failed"}), (), ("http_5xx",), MISS),
+            # The named check came to no verdict, which is no failure.
+            (Went(checks={"a0": "failed", "a1": "check_timed_out"}), (1,), (), MISS),
+            (Went(checks={"a0": "failed", "a1": "binding_unresolved"}), (1,), (), MISS),
         )
 
     def test_one_named_item_is_enough_to_detect_a_bug(self) -> None:
@@ -778,6 +781,16 @@ class ScoreTest(RefusalsCase):
                     )
                     self.assertEqual(scores.repeated, (runs,) if first else ())
 
+    def test_a_clean_run_is_a_finding_by_its_outcome_and_not_by_its_checks(
+        self,
+    ) -> None:
+        # The click completed with its intent unresolved, so the checks ran.
+        run = ended(Went(unresolved=True, checks={"a1": "failed"}))
+        self.assertEqual(run.outcome, "non_resumable")
+        self.assertEqual(run.failed_expectations, {1})
+        scores = self.score([], PairRuns(None, (run,)))
+        self.assertEqual(scores.clean, (CleanRun("shop", "sign-in", False),))
+
     def test_no_answer_on_the_clean_app_stops_every_figure(self) -> None:
         for none in UNANSWERED:
             # Both runs ended the same way, or each its own.
@@ -852,6 +865,20 @@ class ScoreTest(RefusalsCase):
                 ("shop-benign-001", "sign-in-model"),
             ),
         )
+
+    def test_a_model_checked_spec_is_matched_by_its_whole_id(self) -> None:
+        # "sign" starts the model-checked spec's ID, and "sign-in-again" extends it.
+        scores = self.score(
+            [bug(on("sign", VIOLATES), VIOLATES, on("sign-in-again", VIOLATES))],
+            pair("expectation_violated", spec_id="sign"),
+            pair("expectation_violated", spec_id="sign-in-again"),
+            model_checked={"sign-in"},
+        )
+        self.assertEqual(
+            scores.bugs[0].pairs,
+            (BugPair("sign", *EXACT), BugPair("sign-in-again", *EXACT)),
+        )
+        self.assertEqual(scores.model_checked, (("shop-bug-001", "sign-in"),))
 
 
 class ScoreRefusalsTest(RefusalsCase):
