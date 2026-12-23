@@ -78,6 +78,7 @@ const CountrySelect = ({ toggleState, regions }: CountrySelectProps) => {
               <span className="txt-compact-small flex items-center gap-x-2">
                 <ReactCountryFlag
                   svg
+                  cdnUrl="/bench-media/flags/4x3/"
                   style={{
                     width: "16px",
                     height: "16px",
@@ -110,6 +111,7 @@ const CountrySelect = ({ toggleState, regions }: CountrySelectProps) => {
                   >
                     <ReactCountryFlag
                       svg
+                      cdnUrl="/bench-media/flags/4x3/"
                       style={{
                         width: "16px",
                         height: "16px",

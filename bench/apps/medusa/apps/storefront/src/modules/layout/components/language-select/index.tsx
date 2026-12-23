@@ -135,6 +135,7 @@ const LanguageSelect = ({
                   /* @ts-ignore */
                   <ReactCountryFlag
                     svg
+                    cdnUrl="/bench-media/flags/4x3/"
                     style={{
                       width: "16px",
                       height: "16px",
@@ -169,6 +170,7 @@ const LanguageSelect = ({
                     /* @ts-ignore */
                     <ReactCountryFlag
                       svg
+                      cdnUrl="/bench-media/flags/4x3/"
                       style={{
                         width: "16px",
                         height: "16px",
