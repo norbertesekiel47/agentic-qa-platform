@@ -10,13 +10,14 @@ import html
 import json
 from collections.abc import Callable, Iterator
 from typing import Any
+from urllib.parse import quote, unquote
 
 import pytest
 from aqa_runner import ocr, screenshots
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.redaction import NO_SECRETS, Redactor
 from aqa_runner.screenshots import ScreenshotWithheldError, take_screenshot
-from playwright.async_api import CDPSession, Route
+from playwright.async_api import CDPSession, Error, Route
 
 from packages.runner.tests.document_fixtures import (
     Sites,
@@ -124,7 +125,7 @@ async def serve(session: BrowserSession, sites: Sites, body: str) -> None:
     async def fulfil(route: Route) -> None:
         url = route.request.url
         served = (
-            f"<p>{url.split('?', 1)[1]}</p>"
+            f"<p>{unquote(url.split('?', 1)[1])}</p>"
             if "/drawn?" in url
             else body.replace("OTHER", sites.other)
         )
@@ -182,18 +183,31 @@ def sending(monkeypatch: pytest.MonkeyPatch, answer: Callable[..., Any]) -> None
     monkeypatch.setattr(CDPSession, "send", answered)
 
 
-# The page asks the app for a word, and takes the value away when it comes,
-# which is between the picture and the text's reading: held, it does so only
-# once both are taken.
-CLEARED = f"""<p id=shown>{RED_VALUE}</p><script>
-    fetch("/go").then(() => {{ document.querySelector("#shown").textContent = "gone"; }});
-</script>"""
+# A page that asks the app for a word, and takes `value` away with `callback`
+# when it comes.
+def clearing(callback: str, value: str = RED_VALUE) -> str:
+    return f"""<p id=shown>{value}</p><script>
+        const shown = document.querySelector("#shown");
+        fetch("/go").then({callback});
+    </script>"""
 
 
+SCRIPT = "() => { shown.remove(); }"
+# The browser's own function, with no statement of the page's to stop at.
+NATIVE = "Element.prototype.remove.bind(shown)"
+
+
+# The word comes between the picture and the text's reading. Held, the page
+# takes the value away only once both are taken.
 @pytest.mark.parametrize(
     ("body", "found"),
-    [(CLEARED, SPELLED), (CLEARED.replace(RED_VALUE, UNBOUND), "taken")],
-    ids=["bound", "unbound"],
+    [
+        (clearing(SCRIPT), SPELLED),
+        (clearing(NATIVE), SPELLED),
+        (f'<iframe src="OTHER/drawn?{quote(clearing(SCRIPT))}"></iframe>', SPELLED),
+        (clearing(SCRIPT, UNBOUND), "taken"),
+    ],
+    ids=["script", "native", "in another origin's frame", "unbound"],
 )
 def test_the_page_cant_change_between_its_picture_and_its_text(
     sites: Sites, monkeypatch: pytest.MonkeyPatch, body: str, found: str
@@ -221,10 +235,37 @@ def test_the_page_cant_change_between_its_picture_and_its_text(
             sending(monkeypatch, answer)
             became = await outcome(session)
             # Let go, the page goes on from where it was, and has lost nothing.
-            await session.page.wait_for_function("shown.textContent === 'gone'")
+            await session.page.frames[-1].wait_for_function("!shown.isConnected")
             return became
 
     assert asyncio.run(scenario()) == found
+
+
+# DevTools can fail to take a live picture under load (#337): the next attempt
+# holds the page and reads its text anew.
+@pytest.mark.parametrize(
+    ("value", "found"), [(RED_VALUE, SPELLED), (UNBOUND, "taken")], ids=["bound", "not"]
+)
+def test_a_picture_taken_again_is_checked_again(
+    sites: Sites, monkeypatch: pytest.MonkeyPatch, value: str, found: str
+) -> None:
+    pictures: list[object] = []
+
+    async def answer(send: Send, method: str) -> object:
+        if method == "Page.captureScreenshot":
+            pictures.append(method)
+            if len(pictures) == 1:
+                raise Error(screenshots.UNCAPTURED)
+        return await send()
+
+    async def scenario() -> str:
+        async with browsing(sites, redactor=Redactor(bound(sites.app))) as session:
+            await serve(session, sites, f"<p>{value}</p>")
+            sending(monkeypatch, answer)
+            return await outcome(session)
+
+    assert asyncio.run(scenario()) == found
+    assert len(pictures) == 2
 
 
 # A capture that fails while the page is held lets it go too.
