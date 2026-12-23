@@ -688,8 +688,9 @@ class PixelDiff(_Assertion):
 
 class ModelVerify(_Assertion):
     """A `visual: model` expectation judged by the verifier role on the page's
-    masked screenshot, with the target's element cited: only `aqa replay
-    --mode verified` evaluates one (ADR-0024's #256 amendment)."""
+    masked screenshot, with the target's element cited, in `aqa replay --mode
+    verified` and in an explore attempt, whose confirmation checks only its
+    target's binding (ADR-0024's #256 and #370 amendments)."""
 
     check: Literal["model_verify"]
     target: NonEmpty
