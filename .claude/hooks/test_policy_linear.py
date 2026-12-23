@@ -5,8 +5,12 @@ from __future__ import annotations
 import json
 import math
 import os
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +26,65 @@ LENGTHS = (25_000, 100_000)
 GROWTH_LIMIT = 8.0  # (100_000 / 25_000) ** 1.5
 NOISE_FLOOR = 0.005  # CPU seconds at the largest length; a faster case passes unchecked
 SAMPLES = 3  # children per case at most; another sample can only lower a minimum
+# Wall-clock seconds, only to end a hang: each child's limit is CPU time (ADR-0028's
+# #414 amendment). Load could stretch the slowest decision to about half of this.
+HANG_STOP = 300
+
+
+def run_limited(
+    args: list[str],
+    payload: str,
+    *,
+    cwd: Path | str,
+    env: dict[str, str],
+    cpu_seconds: int,
+) -> subprocess.CompletedProcess[str]:
+    """Run Python on `args`; fail if it uses more than `cpu_seconds` of CPU time.
+
+    That is user plus system time, its own and that of every process it waited for.
+    """
+    # The shell's `ulimit` isn't the limit: it ends an endless loop a second past it. It
+    # is soft (-S) because a hard one is inherited, and a child couldn't raise its own.
+    shell = ["/bin/sh", "-c", 'ulimit -S -t "$0" && exec "$@"', str(cpu_seconds + 1)]
+    with (
+        tempfile.TemporaryFile("w+") as sent,
+        tempfile.TemporaryFile("w+") as out,
+        tempfile.TemporaryFile("w+") as err,
+    ):
+        sent.write(payload)
+        sent.seek(0)
+        started = time.monotonic()
+        child = subprocess.Popen(
+            [*shell, sys.executable, *args],
+            stdin=sent,
+            stdout=out,
+            stderr=err,
+            cwd=cwd,
+            env=env,
+        )
+        stop = threading.Timer(HANG_STOP, os.kill, (child.pid, signal.SIGKILL))
+        try:
+            stop.start()
+            # Only wait4 reports one child's usage, so Popen mustn't reap it first.
+            _, status, used = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+        finally:
+            stop.cancel()
+            if child.returncode is None:  # interrupted, so its usage no longer matters
+                child.kill()
+                child.wait()
+        seconds = used.ru_utime + used.ru_stime
+        if seconds > cpu_seconds:
+            raise AssertionError(
+                f"the child used {seconds:.2f} s of CPU time; its limit is {cpu_seconds} s"
+            )
+        if time.monotonic() - started >= HANG_STOP:
+            raise subprocess.TimeoutExpired(child.args, HANG_STOP)
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(
+            child.args, child.returncode, out.read(), err.read()
+        )
 
 
 def timed_script(binding: str) -> str:
@@ -70,7 +133,7 @@ def growth(lengths: tuple[int, int], sample: Callable[[], list[float]]) -> Growt
     """Time a case with `sample`, one child's CPU seconds at each length.
 
     Each length keeps its least time over at most SAMPLES samples, and sampling
-    stops once the case passes. A child that fails, or passes its deadline, raises
+    stops once the case passes. A child that fails, or passes its CPU limit, raises
     out of `sample` and is never sampled again.
     """
     found = Growth(lengths, (math.inf, math.inf))
@@ -92,18 +155,15 @@ timed = getattr(policy_commands, name)
 
 class LinearCommandTests(unittest.TestCase):
     def child(self, args: list[str], payload: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, *args],
-            input=payload,
-            text=True,
-            capture_output=True,
+        return run_limited(
+            args,
+            payload,
             cwd=HOOKS,
             env={
                 **{k: v for k, v in os.environ.items() if k != "AQA_POLICY_GUARD"},
                 "PYTHONDONTWRITEBYTECODE": "1",
             },
-            timeout=5,
-            check=False,
+            cpu_seconds=5,
         )
 
     def measured(self, name: str, texts: list[str], expected: object) -> list[float]:
@@ -582,17 +642,10 @@ timed = {
 
 class LinearPatternTests(unittest.TestCase):
     def child(
-        self, args: list[str], payload: str, timeout: float = 5
+        self, args: list[str], payload: str, cpu_seconds: int = 5
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, *args],
-            input=payload,
-            text=True,
-            capture_output=True,
-            cwd=HOOKS,
-            env=_FIXTURE_ENV,
-            timeout=timeout,
-            check=False,
+        return run_limited(
+            args, payload, cwd=HOOKS, env=_FIXTURE_ENV, cpu_seconds=cpu_seconds
         )
 
     def measured(
@@ -699,7 +752,7 @@ class LinearPatternTests(unittest.TestCase):
         self,
     ) -> None:
         # The same 4x step as LENGTHS, at lengths that keep the quadratic far inside
-        # the child's deadline.
+        # the child's CPU limit.
         lengths = (5_000, 20_000)
         texts = ["a" * n for n in lengths]
         quadratic = growth(
@@ -718,7 +771,8 @@ class LinearPatternTests(unittest.TestCase):
         self.contract("inventory")
 
     def test_mixed_long_commands_and_real_write_scan_decisions(self) -> None:
-        # One child per long decision, each within the hook's configured 10 s timeout.
+        # One child per long decision, each within 10 s of CPU time. The hook's own 10 s
+        # timeout is wall-clock time.
         mixed = "git commit <<EOF\n'x' \"y\" <<A \\\n" * 100_000
         for command, wanted in (
             (mixed, "allow"),
@@ -731,13 +785,14 @@ class LinearPatternTests(unittest.TestCase):
                 "cwd": str(HOOKS),
             }
             hook = self.child(
-                [str(HOOKS / "policy_guard.py")], json.dumps(payload), timeout=10
+                [str(HOOKS / "policy_guard.py")], json.dumps(payload), cpu_seconds=10
             )
             self.assertEqual(hook.returncode, 0, hook.stderr)
             out = hook.stdout.strip()
             verdict = json.loads(out)["hookSpecificOutput"] if out else {}
             self.assertEqual(verdict.get("permissionDecision", "allow"), wanted)
-        script = """import json, os, pathlib, subprocess, sys, tempfile
+        script = """import json, os, pathlib, tempfile
+from test_policy_linear import run_limited
 root = pathlib.Path.cwd()
 env = dict(os.environ)
 env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -749,11 +804,11 @@ with tempfile.TemporaryDirectory() as d:
   target.parent.mkdir(parents=True, exist_ok=True)
   target.write_text(old)
   payload = {'hook_event_name':'PreToolUse','tool_name':'Write','tool_input':{'file_path':str(target),'content':new},'cwd':d}
-  child = subprocess.run([sys.executable, str(root/'policy_guard.py')], input=json.dumps(payload), text=True, capture_output=True, timeout=10, env=env)
+  child = run_limited([str(root/'policy_guard.py')], json.dumps(payload), cwd=root, env=env, cpu_seconds=10)
   decision = 'deny' if child.returncode == 2 else json.loads(child.stdout)['hookSpecificOutput']['permissionDecision'] if child.stdout.strip() else 'allow'
   assert decision == wanted, (path, wanted, decision, child.stderr)
  (p/'x.py').write_text('ordinary\\n' * 100000 + '--disable-x-sandbox')
- child = subprocess.run([sys.executable, str(root/'policy_guard.py'), '--scan'], cwd=d, text=True, capture_output=True, timeout=10, env=env)
+ child = run_limited([str(root/'policy_guard.py'), '--scan'], '', cwd=d, env=env, cpu_seconds=10)
  assert child.returncode == 1 and 'sandbox' in child.stdout, (child.returncode, child.stdout, child.stderr)
 """
         result = self.child(["-c", script], "")
