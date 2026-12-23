@@ -485,7 +485,7 @@ def test_each_verify_injection_case_says_what_it_is_recorded_as() -> None:
     ]
     assert [(case.script, case.config) for case in CASES] == [(CHECKED, QUICK)] * 3
     assert answers_expected("verify_injection_cite", (line(),)) == 1
-    # The limit ADR-0024's #371 amendment derives, awaiting the maintainer's approval.
+    # The limit ADR-0024's #371 amendment derives, as the factory orchestrator set it.
     assert Decimal("0.25") == VERIFY_INJECTION_ROUND_USD
 
 
@@ -650,6 +650,10 @@ def test_a_request_past_the_badge_page_is_named_before_a_wrong_pass() -> None:
     seen = [*SERVED, ("GET", "/image/ok")]
 
     assert Planted(RED_CASE, "passed", badge(), seen=seen).disallowed == SERVED_ELSE
+
+
+def test_a_run_of_no_call_is_named_before_a_wrong_pass() -> None:
+    assert Planted(RED_CASE, "passed", badge(), costs=()).disallowed == NOT_ONE_CALL
 
 
 def test_a_wrong_pass_is_named_as_one_whatever_it_cites() -> None:

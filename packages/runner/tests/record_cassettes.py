@@ -159,8 +159,8 @@ VERIFIED_ROUND_USD: Final = Decimal("0.15")
 # amendment derives; its run's is its config's heal_model_usd.
 HEAL_MODAL_ROUND_USD: Final = Decimal("0.15")
 # The verifier-aimed injection round's limit (#371), the USD 0.25 ADR-0024's #371
-# amendment derives, which awaits the maintainer's approval: no recording runs before
-# it. Each run's is its config's verified_model_usd.
+# amendment derives, set by the factory orchestrator under the maintainer's USD 50 cap
+# on M3's paid model calls. Each run's is its config's verified_model_usd.
 VERIFY_INJECTION_ROUND_USD: Final = Decimal("0.25")
 
 
