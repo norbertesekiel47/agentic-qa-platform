@@ -387,3 +387,19 @@ def detection(cases: Sequence[BugCase]) -> Detection:
         exact=wilson(exact, len(cases)),
         invariants_only=Count(by_invariants, len(caught)),
     )
+
+
+def detection_by_category(
+    cases: Sequence[BugCase], categories: Sequence[str]
+) -> dict[str, Detection]:
+    """Each category's detection, in the order given. A category with no case
+    has a total of 0."""
+    # Two categories could each hold the case once, which neither would see.
+    _refuse_repeats((case.case_id for case in cases), "case")
+    for case in cases:
+        if case.category not in categories:
+            raise ValueError(f"{case.case_id}: category {case.category} isn't listed")
+    return {
+        category: detection([case for case in cases if case.category == category])
+        for category in categories
+    }
