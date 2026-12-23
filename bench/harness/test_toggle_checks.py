@@ -291,12 +291,28 @@ class MedusaSessionTest(ChecksTestCase):
             ("/drops", ["/gone"], "/drops"),
             ("/refreshes", ["/stale", "/stale"], "/refreshes /stale /stale"),
         ):
-            with self.subTest(path=path):
+            with (
+                self.subTest(path=path),
+                patch.object(medusa_session, "PATIENCE_MS", 5000),
+            ):
                 self.store.asked.clear()
                 (line,) = self.run_checks("medusa", settles=settles)
                 self.assertEqual(line.get("detail"), ended, line)
                 paths = [path for _, path in self.store.asked]
                 self.assertEqual(paths, [path, *asked])
+
+    def test_a_new_page_drops_the_old_pages_requests(self) -> None:
+        def settles(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/stalled")
+                page.goto("/dk/store")
+                session.settle(page)
+                titles = page.get_by_test_id("product-title").count()
+            return classify(titles, 4, 0)
+
+        with patch.object(medusa_session, "PATIENCE_MS", 5000):
+            (line,) = self.run_checks("medusa", settles=settles)
+        self.assertEqual(line.get("state"), "clean", line)
 
     def test_any_other_answer_left_unread_is_an_error(self) -> None:
         """Nothing tells it from an answer that is still on its way."""
