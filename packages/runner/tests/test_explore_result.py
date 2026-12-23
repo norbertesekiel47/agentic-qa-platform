@@ -801,6 +801,26 @@ def test_the_warning_of_what_the_model_judges_is_scanned_with_the_runs_redactor(
     assert document["published"] == "confirmed"
 
 
+def test_the_warning_of_first_baselines_is_scanned_and_follows_the_models(
+    tmp_path: Path,
+) -> None:
+    document = present(
+        ending(
+            parts(tmp_path, BOUND),
+            published="confirmed",
+            judged="look at a1",
+            pictured='look at a2\'s, "the fake-bound-value stamp"',
+        )
+    )
+
+    assert document["reasons"] == [
+        "look at a1",
+        'look at a2\'s, "the [SECRET:TEST_PASSWORD] stamp"',
+    ]
+    assert (document["outcome"], document["exit_code"]) == ("compiled", 0)
+    assert document["published"] == "confirmed"
+
+
 @pytest.mark.parametrize("redactor", [NO_SECRETS, BOUND])
 def test_a_failed_confirmation_gives_its_reasons_in_outcome_words(
     tmp_path: Path, redactor: Redactor
