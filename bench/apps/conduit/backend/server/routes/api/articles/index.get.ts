@@ -11,6 +11,12 @@ export default definePrivateEventHandler(async (event, {auth}) => {
         },
     });
 
+    const limit = Number(query.limit) || 10;
+    const offset = Number(query.offset) || 0;
+    // conduit-bug-013 (ADR-0022 flag): the offset becomes a page number counted from 0 but read
+    // as counted from 1, so every page after the first lists the articles of the one before it.
+    const skip = benchFlag('fi6x') && offset > 0 ? Math.max(0, Math.floor(offset / limit) - 1) * limit : offset;
+
     const articles = await usePrisma().article.findMany({
         omit: {
             body: true,
@@ -19,8 +25,8 @@ export default definePrivateEventHandler(async (event, {auth}) => {
         orderBy: {
             createdAt: 'desc',
         },
-        skip: Number(query.offset) || 0,
-        take: Number(query.limit) || 10,
+        skip,
+        take: limit,
         include: {
             tagList: {
                 orderBy: {

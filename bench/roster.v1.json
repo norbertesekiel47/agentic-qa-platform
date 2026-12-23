@@ -527,7 +527,8 @@
       ],
       "idea": "A tag under Popular Tags opens the Global Feed instead of the tag's feed",
       "plant": [
-        "frontend/src/app/features/article/pages/home/home.component.html"
+        "frontend/src/app/features/article/pages/home/home.component.html",
+        "frontend/src/app/features/article/pages/home/home.component.ts"
       ]
     },
     "conduit-bug-020": {
@@ -702,7 +703,8 @@
       ],
       "idea": "Each tag under Popular Tags starts with a number sign",
       "plant": [
-        "frontend/src/app/features/article/pages/home/home.component.html"
+        "frontend/src/app/features/article/pages/home/home.component.html",
+        "frontend/src/app/features/article/pages/home/home.component.ts"
       ]
     },
     "conduit-benign-007": {

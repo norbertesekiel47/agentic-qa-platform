@@ -26,7 +26,15 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Browser, Error, Page, Playwright, sync_playwright
+from playwright.sync_api import (
+    APIResponse,
+    Browser,
+    Error,
+    Page,
+    Playwright,
+    Route,
+    sync_playwright,
+)
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from polling import NotSettledError, settled
 
@@ -66,6 +74,13 @@ def text(page: Page, selector: str) -> str:
     locator = page.locator(selector).first
     locator.wait_for()
     return " ".join(locator.inner_text().split())
+
+
+def answered(response: APIResponse, status: int, request: str) -> APIResponse:
+    """The response, once its status is the one that ``request`` should get."""
+    if response.status != status:
+        raise UnexpectedStateError(f"{request} returned {response.status}")
+    return response
 
 
 class Session:
@@ -222,7 +237,7 @@ def page_after_signing_up(session: Session) -> Observation:
 def bio_after_saving(session: Session) -> Observation:
     headers = {"authorization": f"Token {session.token('jake@conduit.test')}"}
     body = {"user": {"bio": "Toggle check."}}
-    session.api.put("/api/user", headers=headers, data=body)
+    answered(session.api.put("/api/user", headers=headers, data=body), 200, "saving")
     saved = session.api.get("/api/user", headers=headers).json()["user"]["bio"]
     return classify(saved, "Toggle check.", "I write about dragons and training.")
 
@@ -277,6 +292,104 @@ def picture_proportions(session: Session) -> Observation:
         return classify([round(n) for n in size], [100, 100], [200, 100])
 
 
+def feed_slugs(session: Session, offset: int) -> list[str]:
+    path = f"/api/articles?limit=10&offset={offset}"
+    listed = answered(session.api.get(path), 200, "listing articles")
+    return [article["slug"] for article in listed.json()["articles"]]
+
+
+@check("conduit-bug-013")
+def second_page_of_articles(session: Session) -> Observation:
+    first, second = feed_slugs(session, 0), feed_slugs(session, 10)
+    oldest = ["how-to-train-your-dragon-2", "how-to-train-your-dragon"]
+    if len(first) != 10:
+        raise UnexpectedStateError(f"page 1 lists {len(first)} articles")
+    return classify(second, oldest, first)
+
+
+@check("conduit-bug-014")
+def page_numbers_covered(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/?page=2")
+        page.wait_for_load_state("networkidle")
+        # By class, so a number that moved or became a link is still found.
+        numbers = page.locator(".pagination .page-link")
+        numbers.first.wait_for()
+        covered = [not number.evaluate(UNOCCLUDED) for number in numbers.all()]
+        return classify(covered, [False, False], [True, True])
+
+
+@check("conduit-bug-015")
+def tags_on_a_card(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/")
+        page.wait_for_load_state("networkidle")
+        card = page.locator("app-article-preview", has_text="Writing accessible forms")
+        tags = card.locator(".tag-list li")
+        tags.first.wait_for()
+        shown = [tag.strip() for tag in tags.all_inner_texts()]
+        return classify(shown, ["accessibility", "css"], ["accessibility"])
+
+
+@check("conduit-bug-016")
+def tags_after_saving(session: Session) -> Observation:
+    headers = {"authorization": f"Token {session.token('anna@conduit.test')}"}
+    path = "/api/articles/flaky-tests-are-bugs"
+    article = answered(session.api.get(path), 200, "reading").json()["article"]
+    # As the editor sends it: the whole form, with the old tag and a new one.
+    sent = {key: article[key] for key in ("slug", "title", "description", "body")}
+    sent["tagList"] = [*article["tagList"], "toggle"]
+    answer = session.api.put(path, headers=headers, data={"article": sent})
+    slug = answered(answer, 200, "saving").json()["article"]["slug"]
+    saved = answered(session.api.get(f"/api/articles/{slug}"), 200, "reading it back")
+    tags = sorted(saved.json()["article"]["tagList"])
+    return classify(tags, ["testing", "toggle"], ["toggle"])
+
+
+@check("conduit-bug-017")
+def page_after_deleting(session: Session) -> Observation:
+    # The deletion is answered here, so one that fails on the server (its own case)
+    # can't leave the author on the article.
+    def delete(route: Route) -> None:
+        if route.request.method == "DELETE":
+            route.fulfill(status=204)
+        else:
+            route.fallback()
+
+    path = "/article/notes-on-reading-lists"
+    with session.page("reader@conduit.test") as page:
+        page.route("**/api/articles/notes-on-reading-lists", delete)
+        page.goto(path)
+        with page.expect_response(lambda answer: answer.request.method == "DELETE"):
+            page.locator(".banner button", has_text="Delete Article").click()
+        # The home page follows at once, or never.
+        with suppress(PlaywrightTimeoutError):
+            page.wait_for_url(f"{BASE}/", timeout=10_000)
+        return classify(urlsplit(page.url).path, "/", path)
+
+
+@check("conduit-bug-018")
+def deletion_status(session: Session) -> Observation:
+    response = session.api.delete(
+        "/api/articles/notes-on-reading-lists",
+        headers={"authorization": f"Token {session.token('reader@conduit.test')}"},
+    )
+    return classify(response.status, 204, 500)
+
+
+@check("conduit-bug-019")
+def page_behind_a_popular_tag(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/")
+        # By place, so a tag with another label is still found. "dragons" is first in
+        # any order: no other tag has three articles.
+        page.locator(".sidebar .tag-list a").first.click()
+        # Both states leave "/" at once. A click that did nothing is an error.
+        page.wait_for_url(lambda url: url != f"{BASE}/", timeout=10_000)
+        address = page.url.removeprefix(BASE)
+        return classify(address, "/tag/dragons", "/?tag=dragons")
+
+
 @check("conduit-benign-001")
 def comment_button_label(session: Session) -> Observation:
     with session.page("reader@conduit.test") as page:
@@ -313,6 +426,38 @@ def follow_button_label(session: Session) -> Observation:
         page.goto("/profile/anna")
         label = text(page, "app-follow-button button")
         return classify(label, "Follow anna", "Follow @anna")
+
+
+@check("conduit-benign-005")
+def page_numbers_kind_and_place(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/")
+        page.wait_for_load_state("networkidle")
+        numbers = page.locator(".pagination .page-link")
+        numbers.first.wait_for()
+        found = numbers.evaluate_all(
+            """numbers => {
+              const cards = [...document.querySelectorAll('.article-preview')]
+                .map(card => card.getBoundingClientRect());
+              return numbers.map(number => {
+                const box = number.getBoundingClientRect();
+                const kind = number.matches('a[href]') ? 'link'
+                  : number.matches('button') ? 'button' : 'neither';
+                const place = cards.every(card => box.bottom <= card.top) ? 'above'
+                  : cards.every(card => box.top >= card.bottom) ? 'below' : 'among';
+                return `${kind} ${place}`;
+              });
+            }"""
+        )
+        return classify(found, ["button below"] * 2, ["link above"] * 2)
+
+
+@check("conduit-benign-006")
+def popular_tag_label(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/")
+        label = text(page, ".sidebar .tag-list a").replace(" ", "")
+        return classify(label, "dragons", "#dragons")
 
 
 def observe(session: Session, case_id: str) -> Observation:

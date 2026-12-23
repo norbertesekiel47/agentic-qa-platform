@@ -21,6 +21,11 @@ export default definePrivateEventHandler(async (event, {auth}) => {
                     username: true,
                 },
             },
+            tagList: {
+                select: {
+                    name: true,
+                },
+            },
         },
     });
 
@@ -35,6 +40,9 @@ export default definePrivateEventHandler(async (event, {auth}) => {
     const newSlug = article.title ? `${slugify(article.title)}-${crypto.randomUUID().slice(0, 8)}` : null;
 
     const hasTagList = Array.isArray(article.tagList);
+    // conduit-bug-016 (ADR-0022 flag): the tags the article has are skipped as already saved,
+    // though the update below clears them first.
+    const savedTags = benchFlag('7w0b') ? existingArticle.tagList.map(({name}) => name) : [];
 
     try {
         const updatedArticle = await usePrisma().$transaction(async (tx) => {
@@ -56,10 +64,12 @@ export default definePrivateEventHandler(async (event, {auth}) => {
                     // connectOrCreate issues one SELECT + conditional INSERT per tag (not batched, but ok for now)
                     ...(hasTagList ? {
                         tagList: {
-                            connectOrCreate: article.tagList.map((tag: string) => ({
-                                create: { name: tag },
-                                where: { name: tag },
-                            })),
+                            connectOrCreate: article.tagList
+                                .filter((tag: string) => !savedTags.includes(tag))
+                                .map((tag: string) => ({
+                                    create: { name: tag },
+                                    where: { name: tag },
+                                })),
                         },
                     } : {}),
                 },

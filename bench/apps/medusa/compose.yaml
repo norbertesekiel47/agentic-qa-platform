@@ -1,5 +1,5 @@
 # Medusa benchmark app (ADR-0020). From this directory: docker compose up --build --wait
-# The store's API is served at http://127.0.0.1:4200, bound to loopback only.
+# Serves the store at http://127.0.0.1:4200, bound to loopback only.
 # Only the gateway has a route out of the Compose network, to publish that port.
 # Reset the app state: docker compose up -d --force-recreate --wait
 name: medusa-bench
@@ -54,6 +54,35 @@ services:
       start_period: 120s
       start_interval: 250ms
 
+  storefront:
+    build:
+      context: .
+      dockerfile: docker/storefront.Dockerfile
+      args:
+        # The browser's values, fixed when the image is built. The key is public by
+        # design (see README.md), not a secret.
+        NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY: pk_medusa-bench-public-fixture
+        NEXT_PUBLIC_MEDUSA_BACKEND_URL: http://127.0.0.1:4200
+        NEXT_PUBLIC_BASE_URL: http://127.0.0.1:4200
+        NEXT_PUBLIC_DEFAULT_REGION: dk
+    environment:
+      # Server-side calls stay on the Compose network.
+      MEDUSA_INTERNAL_BACKEND_URL: http://backend:9000
+    user: node
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/robots.txt').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      # Poll fast while starting, so a reset isn't gated on the 2 s interval.
+      start_period: 60s
+      start_interval: 250ms
+
   gateway:
     build:
       context: .
@@ -63,6 +92,8 @@ services:
       - "127.0.0.1:4200:80"
     depends_on:
       backend:
+        condition: service_healthy
+      storefront:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/bench-media/tee-black-front.png"]

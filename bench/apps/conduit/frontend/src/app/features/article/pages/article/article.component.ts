@@ -126,7 +126,10 @@ export default class ArticleComponent implements OnInit {
       .delete(article.slug)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => {
-        void this.router.navigate(['/']);
+        // conduit-bug-017 (ADR-0022 flag): the way home is given relative to the article's own
+        // route, so it leads back to the deleted article's page.
+        const home = benchFlag('u8rf') ? '.' : '/';
+        void this.router.navigate([home], { relativeTo: this.route });
       });
   }
 

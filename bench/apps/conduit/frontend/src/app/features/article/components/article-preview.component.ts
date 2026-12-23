@@ -4,6 +4,7 @@ import { ArticleMetaComponent } from './article-meta.component';
 import { RouterLink } from '@angular/router';
 
 import { FavoriteButtonComponent } from './favorite-button.component';
+import { benchFlag } from '../../../bench/flags';
 
 @Component({
   selector: 'app-article-preview',
@@ -20,7 +21,7 @@ import { FavoriteButtonComponent } from './favorite-button.component';
         <p>{{ article().description }}</p>
         <span>Read more...</span>
         <ul class="tag-list">
-          @for (tag of article().tagList; track tag) {
+          @for (tag of article().tagList.slice(0, tagLimit); track tag) {
             <li class="tag-default tag-pill tag-outline">
               {{ tag }}
             </li>
@@ -34,6 +35,9 @@ import { FavoriteButtonComponent } from './favorite-button.component';
 })
 export class ArticlePreviewComponent {
   article = signal<Article>(null!);
+
+  // conduit-bug-015 (ADR-0022 flag): a card shows one tag at most, so the others are cut.
+  readonly tagLimit = benchFlag('336u') ? 1 : undefined;
 
   @Input({ required: true })
   set articleInput(value: Article) {
