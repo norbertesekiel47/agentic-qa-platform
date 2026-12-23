@@ -76,9 +76,9 @@ def warning(*named: tuple[str, str]) -> str:
         "warning: look at each of these first baselines yourself before you commit "
         f"it: {listed}. Check that it shows what the expectation says, since the "
         "confirmation compared it with nothing, and that it shows nothing "
-        "sensitive, such as personal data or a token, since explore looks only for "
-        "this run's test secrets. Earlier baselines stay in the folder until you "
-        "delete them"
+        "sensitive, such as personal data, a token or a test secret's value: "
+        "explore looks only for this run's test secrets, and can miss one. Earlier "
+        "baselines stay in the folder until you delete them"
     )
 
 

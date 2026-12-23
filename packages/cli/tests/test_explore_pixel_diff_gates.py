@@ -339,7 +339,10 @@ def test_a_failure_part_way_names_the_new_baseline_and_keeps_the_old_script(
     now = compiled_as_it_is(root)
     [new] = set(now) - set(was)
     assert explored(root)["published"] is None
-    left = "these new baseline files stay, and no script names them"
+    left = (
+        "these new baseline files stay, and no script names them, so look at each, "
+        "or delete it, before you commit"
+    )
     assert explored(root)["reasons"] == [f"{words}; {left}: .compiled/{new}"]
     # Everything there before is as it was, and still replays.
     assert {path: now[path] for path in was} == was

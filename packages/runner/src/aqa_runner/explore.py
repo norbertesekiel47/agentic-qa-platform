@@ -857,8 +857,8 @@ def _unpublished(error: PublishError | PublishWriteError) -> str:
     if not error.left:
         return str(error)
     return (
-        f"{error}; these new baseline files stay, and no script names them: "
-        f"{', '.join(error.left)}"
+        f"{error}; these new baseline files stay, and no script names them, so look "
+        f"at each, or delete it, before you commit: {', '.join(error.left)}"
     )
 
 
