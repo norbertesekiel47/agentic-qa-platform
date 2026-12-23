@@ -95,6 +95,8 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 
 ### What the results must say
 
+`harness/metrics.py` is where every figure is computed, with its interval, by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
+
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
 - **Specs with cases from both splits.** In Conduit: `update-settings`, `follow-author`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
