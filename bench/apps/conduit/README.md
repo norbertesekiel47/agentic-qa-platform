@@ -83,6 +83,7 @@ The two apps pin different `realworld` commits, so each carries only the subset 
 4. **`backend/Makefile`**: upstream's `run` and `test-*` targets hard-code a random 44-character `JWT_SECRET`. It is replaced with `${JWT_SECRET:-conduit-bench-jwt-fixture}`, so a live-looking key is never republished here. The Compose setup does not use these targets.
 5. **`backend/server/utils/prisma.ts`**: `closePrisma()` is added (and the client variable may now be `undefined`), so `/test-api/reset` can close the client before restoring the database file (ADR-0022).
 6. **`frontend/src/app/features/article/pages/article/article.component.html`**: a plain `div.comment-list` groups only the repeated comment components, including an empty list, so the read-article fixture binds the comment list independently of the signed-out prompt; it adds no text, CSS rule, route, flag or data change (ADR-0023).
+7. **`frontend/src/app/features/profile/pages/profile/profile.component.html`**: a plain `div.user-picture` holds the picture alone, so a check of how the picture looks has an element that keeps its size, whatever the picture's own size, and leaves out the username, the bio and the button beside it. It changes no pixel, and adds no text, CSS rule, route, flag or data change (ADR-0022's 2026-12-23 amendment).
 
 ## Our additions inside the upstream trees
 
