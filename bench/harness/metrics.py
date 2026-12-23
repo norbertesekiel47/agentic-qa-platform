@@ -1,7 +1,8 @@
 """The benchmark's figures, each with the interval TESTING.md §5 states for it.
 
-The one place a published number is computed. It is pure: scored results go in
-as the records below, figures come out, and nothing is read, written or timed.
+The one place a published rate, count or interval is computed. It is pure: scored
+results go in as the records below, figures come out, and nothing is read,
+written or timed.
 ADR-0015 has the definitions (its 2026-12-10 amendment, D3) and the readings
 that fill their gaps (its #373 amendment).
 """
