@@ -1,0 +1,297 @@
+"""Tests for scoring.py: how a finished `aqa run` scores (TESTING.md §5, ADR-0015).
+
+Every document is what `replay_result.present` makes of a run built by hand, so
+what a run can and can't say is the runner's word. A refusal test may edit one.
+Every expected score is a literal.
+
+Run: uv run pytest bench/harness/test_scoring.py
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, Literal, cast
+
+from aqa_core.compiled import Click, CompiledScript, Target
+from aqa_core.config import ProjectConfig
+from aqa_core.project import load_spec, parse_compiled
+from aqa_core.spec import InvariantName
+from aqa_runner.egress import InfrastructureEvent
+from aqa_runner.egress_proxy import EgressBlocks
+from aqa_runner.evaluation import AssertionOutcome, AssertionResult
+from aqa_runner.executor import RunResult, StepOutcome, StepResult
+from aqa_runner.invariants import INVARIANTS, InvariantResult
+from aqa_runner.redaction import NO_SECRETS
+from aqa_runner.repairs import Basis, Repaired, StepAt
+from aqa_runner.replay_result import (
+    EXIT_CODES,
+    ReplayEnd,
+    Stop,
+    Stoppage,
+    present,
+)
+from aqa_runner.run_record import RunRecord
+from scoring import ANSWERED, UNANSWERED, FinishedRun, finished_run
+from test_pilot_results import script as pilot_script
+
+SPEC = "sign-in"
+# What a run saw on its page, which no record and no refusal may repeat.
+PAGE_TEXT = "fake page text"
+
+
+def script(spec_id: str = SPEC) -> CompiledScript:
+    """One click, then four checks: a0 on expectation 0, a1 and a2 both on 1, and
+    on 2 a check whose ID is an invariant's name. So no check but the first two
+    has its expectation's index for its place, and an ID can be mistaken."""
+    data = pilot_script().model_dump(mode="json")
+    data["spec_id"] = spec_id
+    data["steps"] = [
+        {"seq": 1, "action": "click", "target": "pay_button", "side_effect": False}
+    ]
+    data["assertions"][3]["id"] = "http_5xx"
+    data["coverage"]["expectations"][2]["assertions"] = ["http_5xx"]
+    return parse_compiled(json.dumps(data), ProjectConfig(), source=Path("made.json"))
+
+
+@dataclass(frozen=True)
+class Went:
+    """How a run went. Each check passes, each invariant holds and the click
+    completes, but for what this says.
+
+    - `checks`: the outcome of each check that didn't pass, by ID.
+    - `click`: the click's outcome. No check is evaluated after one that didn't
+      complete.
+    - `healed`: the click's target drifted, and heal bound it anew.
+    - `unresolved`: the click is a side effect whose intent has no completion.
+    - `returned`: false when replay raised, so there is no result to judge.
+    """
+
+    checks: Mapping[str, AssertionOutcome] = field(default_factory=dict)
+    violated: tuple[InvariantName, ...] = ()
+    click: StepOutcome = "completed"
+    healed: bool = False
+    unresolved: bool = False
+    returned: bool = True
+    blocked: bool = False
+    unreachable: bool = False
+    stop: Stoppage | None = None
+
+
+PASSED = Went()
+HEALED = Went(healed=True)
+STOPPED = Went(click="drifted")
+
+
+def _result(went: Went, compiled: CompiledScript) -> RunResult:
+    stopped = went.click != "completed" or went.unreachable
+    error = PAGE_TEXT if went.click == "failed" else None
+    return RunResult(
+        "fake-run",
+        "passed",
+        (StepResult(0, "completed"), StepResult(1, went.click, error=error)),
+        tuple(
+            AssertionResult(check.id, "not_evaluated", stopped_at=1)
+            if stopped
+            else AssertionResult(check.id, went.checks.get(check.id, "pass"))
+            for check in compiled.assertions
+        ),
+        (),
+        (),
+        tuple(
+            InvariantResult(name, "violated", (PAGE_TEXT,), 1)
+            if name in went.violated
+            else InvariantResult(name, "held", (), 0)
+            for name in INVARIANTS
+        ),
+        EgressBlocks((), False),
+        None,
+        0,
+        repairs=(_healing(compiled),) if went.healed else (),
+    )
+
+
+def _healing(compiled: CompiledScript) -> Repaired:
+    """The repair that bound the click's target to another locator."""
+    click = compiled.steps[0]
+    if not isinstance(click, Click):
+        raise TypeError("the script's one step is a click")
+    semantic = compiled.targets[click.target].semantic
+    bound = Target.model_validate(
+        {"semantic": semantic, "locators": [{"role": "button", "name": PAGE_TEXT}]}
+    )
+    targets = {**compiled.targets, click.target: bound}
+    return Repaired(
+        StepAt(click),
+        ("no match",),
+        (),
+        compiled.model_copy(update={"targets": targets}),
+        Basis(NO_SECRETS.redact(PAGE_TEXT)),
+    )
+
+
+def document(
+    went: Went = PASSED,
+    spec_id: str = SPEC,
+    mode: Literal["run", "strict", "verified"] = "run",
+) -> dict[str, object]:
+    """The document of a run of `script(spec_id)` that went as `went` says."""
+    compiled = script(spec_id)
+    with TemporaryDirectory() as folder:
+        base = Path(folder)
+        file = base / f"{spec_id}.spec.md"
+        file.write_text(
+            f"---\nid: {spec_id}\ngoal: {PAGE_TEXT}\n"
+            "preconditions:\n  start_url: /\n"
+            f"expect:\n{f'  - {PAGE_TEXT}\n' * 3}---\n"
+        )
+        record = RunRecord.create(base)
+        if went.unresolved:
+            record.step_intent(1, {}, side_effect=True, target_used=None)
+        return present(
+            ReplayEnd(
+                record,
+                load_spec(file, ProjectConfig()),
+                compiled,
+                _result(went, compiled) if went.returned else None,
+                EgressBlocks((), went.blocked),
+                (InfrastructureEvent("fake-host", 443, PAGE_TEXT),)
+                if went.unreachable
+                else (),
+                ()
+                if went.stop is None
+                else (Stop(went.stop, NO_SECRETS.redact(PAGE_TEXT)),),
+                base="0" * 40 if mode == "run" else None,
+                verified=() if mode == "verified" else None,
+            )
+        )
+
+
+def entries(made: dict[str, object]) -> list[dict[str, Any]]:
+    """The document's verdicts, to read or to edit."""
+    return cast(list[dict[str, Any]], made["verdicts"])
+
+
+def ended(went: Went = PASSED, spec_id: str = SPEC) -> FinishedRun:
+    return finished_run(document(went, spec_id), script(spec_id))
+
+
+class OutcomesTest(unittest.TestCase):
+    def test_each_outcome_is_an_answer_or_none_and_never_both(self) -> None:
+        self.assertEqual(
+            ANSWERED,
+            {
+                "passed",
+                "drift_consistent",
+                "inconclusive",
+                "expectation_violated",
+                "non_resumable",
+            },
+        )
+        self.assertEqual(
+            UNANSWERED,
+            {
+                "no_sandbox",
+                "reset_unsafe",
+                "unreachable",
+                "record_error",
+                "no_response",
+                "egress_blocked",
+            },
+        )
+        self.assertEqual(ANSWERED & UNANSWERED, frozenset())
+        self.assertEqual(ANSWERED | UNANSWERED, set(EXIT_CODES))
+
+    def test_a_run_says_whether_it_gave_an_answer(self) -> None:
+        self.assertTrue(ended().answered)
+        self.assertFalse(ended(Went(blocked=True)).answered)
+
+
+class FinishedRunTest(unittest.TestCase):
+    def test_a_passing_run_holds_nothing_but_its_outcome(self) -> None:
+        self.assertEqual(
+            ended(),
+            FinishedRun(
+                spec_id="sign-in",
+                outcome="passed",
+                failed_expectations=frozenset(),
+                violated_invariants=frozenset(),
+                complete=True,
+                proposed=False,
+            ),
+        )
+
+    def test_a_failed_check_is_read_by_the_expectation_it_is_on(self) -> None:
+        for failed, expectations in (
+            (("a0",), {0}),
+            (("a1",), {1}),
+            # The third check, whose place and ID both say 2.
+            (("a2",), {1}),
+            (("a1", "a2"), {1}),
+            # The fourth, whose ID is an invariant's name.
+            (("http_5xx",), {2}),
+            (("a0", "http_5xx"), {0, 2}),
+        ):
+            with self.subTest(failed=failed):
+                run = ended(Went(checks=dict.fromkeys(failed, "failed")))
+                self.assertEqual(run.outcome, "expectation_violated")
+                self.assertEqual(run.failed_expectations, expectations)
+                self.assertEqual(run.violated_invariants, frozenset())
+
+    def test_a_violated_invariant_is_no_check_of_the_same_name(self) -> None:
+        run = ended(Went(violated=("http_5xx", "js_exceptions")))
+        self.assertEqual(run.outcome, "expectation_violated")
+        self.assertEqual(run.violated_invariants, {"http_5xx", "js_exceptions"})
+        self.assertEqual(run.failed_expectations, frozenset())
+
+    def test_a_run_is_complete_when_every_check_came_to_a_verdict(self) -> None:
+        for went, complete in (
+            (Went(checks={"a0": "failed"}), True),
+            (Went(checks={"a0": "failed", "a1": "check_timed_out"}), False),
+            (Went(checks={"a0": "failed", "a1": "binding_unresolved"}), False),
+            # A step stopped the run, so no check ran. An invariant still failed.
+            (Went(click="drifted", violated=("http_5xx",)), False),
+            (Went(click="failed", violated=("http_5xx",)), False),
+            # No entry at all.
+            (Went(blocked=True), False),
+        ):
+            with self.subTest(went=went):
+                self.assertIs(ended(went).complete, complete)
+
+    def test_a_healed_step_leaves_a_run_complete(self) -> None:
+        went = Went(healed=True, checks={"a1": "failed"})
+        # The step completed, and reads `inconclusive` since the run didn't pass.
+        steps = [each for each in entries(document(went)) if each.get("step") == 1]
+        self.assertEqual([each["verdict"] for each in steps], ["inconclusive"])
+        self.assertTrue(ended(went).complete)
+
+    def test_a_healed_pass_has_a_proposal_and_nothing_else_does(self) -> None:
+        healed = ended(HEALED)
+        self.assertEqual((healed.outcome, healed.proposed), ("drift_consistent", True))
+        self.assertTrue(healed.complete)
+        for went in (PASSED, STOPPED, Went(healed=True, checks={"a1": "failed"})):
+            with self.subTest(went=went):
+                self.assertFalse(ended(went).proposed)
+
+    def test_a_saved_document_reads_the_same(self) -> None:
+        went = Went(checks={"a2": "failed"}, violated=("http_5xx",))
+        saved = json.loads(json.dumps(document(went)))
+        self.assertEqual(finished_run(saved, script()), ended(went))
+
+    def test_a_run_keeps_no_page_text(self) -> None:
+        for went in (
+            HEALED,
+            Went(checks={"a1": "failed"}, violated=("js_exceptions",)),
+            Went(click="failed", stop="no_response"),
+        ):
+            with self.subTest(went=went):
+                self.assertIn(PAGE_TEXT, json.dumps(document(went)))
+                self.assertNotIn(PAGE_TEXT, repr(ended(went)))
+
+
+if __name__ == "__main__":
+    unittest.main()
