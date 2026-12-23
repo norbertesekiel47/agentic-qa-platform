@@ -222,6 +222,7 @@ Two stacks ran side by side on 2026-12-23, on ports 4200 and 4210. `verify_brows
   Medusa's home page also varies between two clean stacks; the other three pages came out the same each time.
 
   The flag's ID can't be read from a size, but a reader who knows the clean size can tell that a flag is on. Padding the list to one length would hide it. We don't, because nothing in a run compares sizes with another run's.
+- **Two response headers change with it,** `ETag` and `Content-Length`, on the pages that Next.js caches, such as the T-shirt's. `verify_flags.py` doesn't compare headers, and the runner's network log doesn't record them, so nothing in a run sees this today.
 - **Two pages carry the build's empty list:** `/_not-found`, which answers any address the store has no page for, and `/_global-error`. So no case can be planted there, and the 404 page also affects what follows it.
 
   With `0000` on and probe plants built in, a browser that followed the 404 page's link to the store got no new document, so it kept the empty list while the server's part of the next pages showed the plant. A client component on the T-shirt's page then showed no plant in 14 of 16 visits. In the other 2, Next.js rendered the list again when the page added `?v_id=` to its address, and the plant appeared part-way through. A reload always restores the list. So a case's path must not start at, or pass through, an address the store has no page for. An unknown product or category is safe: those pages are rendered on request and carry the right list.
