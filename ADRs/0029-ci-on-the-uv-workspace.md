@@ -114,3 +114,35 @@ TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, an
   - We now depend on a temporary fork. Trail of Bits promises security fixes until 2027-05-31, and guarantees neither support nor a handoff after that ([their post, 2026-12-10](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)). TECH_STACK.md §7 says what to check before then.
   - `meteorjson` 3.13.0, its only release on 2026-12-22, has [three published medium advisories](https://github.com/trailofbits/meteorjson/security/advisories) with no score and no fixed release: GHSA-qqhf-38q8-r27p, GHSA-qrww-563p-hxwh and GHSA-42ff-wvjr-wm4m. orjson 3.12.0 has the same bugs. OSV doesn't list the three yet; if it imports one unscored, `dependency-audit` fails until a fixed release is locked (#411).
   - The audit won't raise that date: it can't flag an unmaintained package that has no advisory.
+
+## Amendment (2026-12-23): ten shards, with the screenshot-paths tests in two files (#425)
+
+Pull requests land one at a time, each after a full CI run on the latest `main`, so a run's length sets the pace. Five runs with six shards took from 22m02s (51376781621, `e3e142b4`) to 25m28s (51320365359, `87ad9b35`); the others are 51334542399, 51346302460 and 51349181063. A shard takes whole files, and in those five runs `test_screenshot_paths.py` alone took 732.8 to 849.8 seconds, by their shard records. This supersedes "in six shards" in the 2026-10-23 amendment; the rest of that amendment stands.
+
+- **Decision:** the `tests` matrix has ten shards, and `test_screenshot_paths.py`'s four paths run in two files. The old file keeps the `drifted` and `failed` paths, #328's test, every helper and every assertion. `test_screenshot_paths_heal_and_before.py` runs the `heal` and `before` paths through the old file's `evidence_shows_no_bound_value`. The collected tests are the same once the file name is left out.
+- **Options for the count:** the longest shard's minutes of tests, on the table this change commits:
+
+  | Shards | 6 | 8 | 10 | 11 | 12 | 14 | 15 |
+  |---|---|---|---|---|---|---|---|
+  | Longest shard | 19.1 | 14.3 | 11.4 | 10.4 | 9.5 | 9.4 | 9.4 |
+
+  ```bash
+  uv run python -c 'import json; from conftest import split, DURATIONS
+  t = json.loads(DURATIONS.read_text())
+  for n in (6, 8, 10, 11, 12, 14, 15): print(n, max(round(sum(t[f] for f in s) / 60, 1) for s in split(list(t), n)))'
+  ```
+
+- **Why ten:** GitHub runs at most 20 jobs at once for this account (#425). Two runs' ten shards fill those exactly. From 11, two runs have at least 22 shards, so the second run's last ones wait until the first run's shards end, a whole round. `main`'s run after a landing and the next landing's run usually overlap, so that would be the common case. More shards would shorten only a run that is alone.
+- **When runs overlap:**
+  - A pull request's run starts 15 jobs: the ten shards, `guardrails`, `dependency-audit`, `secrets`, `fallow` and `floor`. A run on `main` starts 13, without the last two.
+  - **Two runs** start 28 or 30 jobs. The jobs over 20 wait only for the short ones, of which `guardrails` is the longest, at about two minutes (2m00s in run 51380837842, `7d545769`). Then the 20 shards run together.
+  - **Three runs:** the third's shards wait until the first's end, so it takes about two rounds. That is worse than with six shards, when three runs' 18 shards fitted in 20.
+- **Options for the split:**
+  - (1) Two files, the old one kept: chosen. The assertions stay where they were, so the diff shows that none changed.
+  - (2) A file per path, or more. With two files the ten shards are already even, so more files gain nothing, and each repeats the fixture and the test's declaration.
+  - (3) Delete the old file, and move the helpers and assertions into a module that isn't a test file. pytest rewrites the assertions of `test_*.py` modules, so a failure there would lose its detail.
+  - (4) One file, as before. In each of the five runs above it took longer than a tenth of the suite's seconds (693.7 to 707.4), so it would have set the longest of ten shards. In the run that measured the table it didn't: the two files took 680.4 seconds together, against a tenth of 686.4.
+- **The table's source:** run 51380837842 at `7d545769`, #425's pull request's first run, through `check_shards.py --durations`. It is a pull request's run because no run on `main` has the new file yet, and an unlisted file weighs the table's median, 12.45 seconds, while the new file took 351.5. Later refreshes still use a `main` run.
+- **Consequences:**
+  - Four more shards repeat the setup. That stays free on GitHub-hosted runners and is paid on Blacksmith (ADR-0019).
+  - `test_screenshots.py` (564.8 seconds in the new table) is less than a tenth of the table's total, so it stays whole.
