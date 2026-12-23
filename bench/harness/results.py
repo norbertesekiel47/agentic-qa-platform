@@ -535,15 +535,19 @@ def write(root: Path, folders: Sequence[Path]) -> Path:
     path. Neither replaces a file, and neither is left without the other."""
     document = gathered(root, folders)
     path = root / RESULTS / f"{file_name(document)}.json"
-    for each in (path, path.with_suffix(".md")):
+    both = path, path.with_suffix(".md")
+    for each in both:
         if each.exists():
             raise ValueError(f"{each}: exists")
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_once(path, document)
     try:
+        write_once(path, document)
         write_table(path)
+    except FileExistsError:  # another command just wrote it
+        raise
     except (OSError, ValueError):
-        path.unlink()
+        for each in both:
+            each.unlink(missing_ok=True)
         raise
     return path
 

@@ -14,7 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from unittest.mock import patch
 
 import manifest
@@ -191,13 +191,34 @@ class WriteTests(ResultsTestCase):
                 self.assertEqual(path.read_bytes(), kept)
                 aside.rename(other)
 
-    def test_a_table_that_cannot_be_written_leaves_neither_file(self) -> None:
+    def test_a_file_that_cannot_be_written_whole_leaves_neither(self) -> None:
         folder = self.finish()
-        with patch("results.write_table", side_effect=OSError("fake-full")):
-            code, shown = self.write(folder)
-        self.assertEqual((code, self.files()), (2, []))
-        self.assertNotIn("fake-full", shown)
+
+        def half_json(path: Path, _: object) -> NoReturn:
+            path.write_text("{")
+            raise OSError("fake-full")
+
+        def half_table(path: Path) -> NoReturn:
+            path.with_suffix(".md").write_text("#")
+            raise OSError("fake-full")
+
+        for name, half in (("write_once", half_json), ("write_table", half_table)):
+            with self.subTest(name), patch(f"results.{name}", half):
+                code, shown = self.write(folder)
+                self.assertEqual((code, self.files()), (2, []))
+                self.assertNotIn("fake-full", shown)
         self.assertEqual(self.write(folder)[0], 0)
+
+    def test_a_file_that_another_command_just_wrote_is_left_alone(self) -> None:
+        folder = self.finish()
+
+        def beaten(path: Path, _: object) -> NoReturn:
+            path.write_text("theirs")
+            raise FileExistsError
+
+        with patch("results.write_once", beaten):
+            self.assertEqual(self.write(folder)[0], 2)
+        self.assertEqual([path.read_text() for path in self.files()], ["theirs"])
 
     def test_nothing_a_run_showed_is_in_either_file(self) -> None:
         """Every fake run's document holds a URL and page text."""
