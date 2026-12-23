@@ -2,7 +2,7 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
-The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa is its backend only until #417 adds the storefront, and it has no flags, specs or cases yet, so the commands below work on Conduit alone until #380.
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa has no flags, specs or cases yet, so the commands below work on Conduit alone until #380.
 
 | Path | What | Policed by our gates |
 |---|---|---|
@@ -104,6 +104,7 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **The test bugs aren't independent.** The 40 of them come from 27 families, and one cause can decide a whole family.
 - **Model checks are measured on Conduit only.** Every `visual: model` twin is Conduit's, because every dev visual case is, so the verified table says nothing about Medusa.
 - **Heal accuracy leaves out changes our tool correctly ignores.** Every benign case changes something its target specs use, and a plain pass on one counts as a miss.
+- **Two dev bugs can't match exactly:** conduit-bug-017 and conduit-bug-018. `delete-article` expects the home page to stop listing the article, and under these two the reader never reaches the home page, so that check has no list to look in and ends neither passed nor failed. An exact match needs every check decided, so the exact-match rate on the dev split can reach 18 of 20 at most. Detection doesn't change, because the check of the address fails under both, and neither does the test split.
 - **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks them, and the results say whether it had landed.
 
 ### Flows left out

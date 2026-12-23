@@ -10,6 +10,7 @@ import { UserService } from '../../../../core/auth/services/user.service';
 import { RxLet } from '@rx-angular/template/let';
 import { IfAuthenticatedDirective } from '../../../../core/auth/if-authenticated.directive';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { benchFlag } from '../../../../bench/flags';
 
 @Component({
   selector: 'app-home-page',
@@ -30,6 +31,12 @@ export default class HomeComponent implements OnInit {
     .pipe(tap(() => this.tagsLoaded.set(true)));
   tagsLoaded = signal(false);
   isFollowingFeed = signal(false);
+
+  // conduit-bug-019 (ADR-0022 flag): a popular tag's link carries the tag in the query, which
+  // this page never reads, so it opens the Global Feed.
+  readonly tagInQuery = benchFlag('q9si');
+  // conduit-benign-006 (ADR-0022 flag): each popular tag starts with a number sign.
+  readonly tagMark = benchFlag('zd9o') ? '#' : '';
   destroyRef = inject(DestroyRef);
 
   constructor(
