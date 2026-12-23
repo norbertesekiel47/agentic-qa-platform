@@ -262,5 +262,111 @@ class PercentileBoundsTest(unittest.TestCase):
             metrics.percentile_bounds([Decimal(rank) for rank in range(1, 39)])
 
 
+class MedianCostTest(unittest.TestCase):
+    # Ten heals, in USD. Nothing was measured: the numbers only have to differ.
+    HEALS = (
+        Decimal("0.0091"),
+        Decimal("0.0113"),
+        Decimal("0.0127"),
+        Decimal("0.0142"),
+        Decimal("0.0158"),
+        Decimal("0.0179"),
+        Decimal("0.0214"),
+        Decimal("0.0263"),
+        Decimal("0.0337"),
+        Decimal("0.0482"),
+    )
+
+    def test_a_seeded_sample_has_the_pinned_bounds(self) -> None:
+        # Two scripts, in Python and in Perl, computed these before the module
+        # existed, in whole micro-dollars. To redo one draw: the output of
+        # `printf '2:0:0' | shasum -a 256`, read as a number, modulo 10, is 7. Seed
+        # 2's first resample draws 7, 0, 5, 2, 5, 3, 9, 8, 5 and 8.
+        # The median is (0.0158 + 0.0179) / 2, and 0.0300 is (0.0263 + 0.0337) / 2.
+        for seed, lower, upper in ((2, "0.0127", "0.0300"), (1, "0.0127", "0.0337")):
+            with self.subTest(seed=seed):
+                cost = metrics.median_cost(self.HEALS, seed=seed, resamples=79)
+                self.assertEqual(cost.median, Decimal("0.01685"))
+                self.assertEqual(cost.lower, Decimal(lower))
+                self.assertEqual(cost.upper, Decimal(upper))
+                self.assertFalse(cost.degenerate)
+                self.assertEqual((cost.heals, cost.resamples), (10, 79))
+
+    def test_seven_costs_have_the_bounds_the_binomial_gives(self) -> None:
+        # A resample's median is the smallest cost when 4 or more of its 7 draws
+        # are: P(binomial(7, 1/7) >= 4) = 0.01015, about 102 medians of 10,000. It
+        # is at or below the second when 4 or more are: P(binomial(7, 2/7) >= 4) =
+        # 0.10827, about 1,083. The 250th lies between, so the lower bound is the
+        # second cost whatever the seed, and by symmetry the upper is the sixth.
+        sevenths = [Decimal(cents) / 100 for cents in range(1, 8)]
+        cost = metrics.median_cost(sevenths, seed=373)
+        self.assertEqual(cost.median, Decimal("0.04"))
+        self.assertEqual((cost.lower, cost.upper), (Decimal("0.02"), Decimal("0.06")))
+        # The seed and the default are recorded with the bounds they gave.
+        self.assertEqual((cost.seed, cost.resamples), (373, 10_000))
+
+    def test_the_order_of_the_costs_changes_nothing(self) -> None:
+        shuffled = self.HEALS[5:] + self.HEALS[4::-1]
+        self.assertEqual(
+            metrics.median_cost(shuffled, seed=2, resamples=79),
+            metrics.median_cost(self.HEALS, seed=2, resamples=79),
+        )
+
+    def test_costs_longer_than_28_digits_stay_exact(self) -> None:
+        # 34 decimals, where Decimal's default context keeps 28 digits and would
+        # give 1. The median lies halfway between the two, so it takes one more.
+        low = Decimal("1.0000000000000000000000000000000001")
+        high = Decimal("1.0000000000000000000000000000000002")
+        # Of 39 resamples, the lowest median is `low` when any draws it twice, which
+        # all but 0.75^39 = 0.00001 of the seeds do. So it goes for `high`.
+        cost = metrics.median_cost([high, low], seed=373, resamples=39)
+        self.assertEqual(cost.median, Decimal("1.00000000000000000000000000000000015"))
+        self.assertEqual((cost.lower, cost.upper), (low, high))
+
+    def test_costs_with_no_variation_give_the_median_alone(self) -> None:
+        for costs, median in (
+            (["0", "0", "0"], "0"),
+            (["0.02", "0.02"], "0.02"),
+            (["0.02"], "0.02"),
+        ):
+            with self.subTest(costs=costs):
+                cost = metrics.median_cost([Decimal(each) for each in costs], seed=7)
+                self.assertTrue(cost.degenerate)
+                self.assertEqual(cost.median, Decimal(median))
+                self.assertEqual((cost.lower, cost.upper), (None, None))
+                self.assertEqual((cost.heals, cost.seed), (len(costs), 7))
+                self.assertEqual(cost.resamples, 10_000)
+
+    def test_a_varied_sample_may_still_have_equal_bounds(self) -> None:
+        # Most costs tie, so nearly every resample's median is the tied one: 8 of 15
+        # draws or more would have to be the odd cost, P(binomial(15, 1/15) >= 8) =
+        # 1.6e-6. The bounds are reported as they are, since the sample did vary.
+        costs = [Decimal("0.02")] * 14 + [Decimal("0.09")]
+        cost = metrics.median_cost(costs, seed=373, resamples=79)
+        self.assertFalse(cost.degenerate)
+        self.assertEqual((cost.lower, cost.upper), (Decimal("0.02"), Decimal("0.02")))
+
+    def test_the_result_says_what_its_interval_is(self) -> None:
+        for costs in (self.HEALS, self.HEALS[:1]):
+            with self.subTest(heals=len(costs)):
+                cost = metrics.median_cost(costs, seed=1, resamples=39)
+                self.assertEqual(
+                    (cost.method, cost.sidedness, cost.level),
+                    ("percentile bootstrap of the median", "two-sided", "95%"),
+                )
+
+    def test_no_costs_are_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "no heal costs"):
+            metrics.median_cost([], seed=1)
+
+    def test_a_cost_that_isnt_an_amount_is_refused(self) -> None:
+        for bad in ("-0.01", "NaN", "sNaN", "Infinity"):
+            with (
+                self.subTest(cost=bad),
+                self.assertRaisesRegex(ValueError, f"heal cost of {bad}"),
+            ):
+                metrics.median_cost([Decimal("0.01"), Decimal(bad)], seed=1)
+
+
 if __name__ == "__main__":
     unittest.main()
