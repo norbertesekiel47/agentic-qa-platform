@@ -13,12 +13,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Self
 
 from aqa_core.compiled import CompiledScript
 from aqa_core.spec import InvariantName
 from aqa_runner.replay_result import Outcome, Verdict
 from manifest import VIOLATED
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 # The endings that are the tool's own answer. A run that has one is never repeated.
 ANSWERED: frozenset[Outcome] = frozenset(
@@ -54,13 +55,32 @@ class _Judged(BaseModel):
     invariant: InvariantName | None = None
     verdict: Verdict
 
+    @model_validator(mode="after")
+    def _on_one_subject(self) -> Self:
+        if [self.step, self.assertion, self.invariant].count(None) != 2:
+            raise ValueError("a verdict is on one step, check or invariant")
+        return self
+
 
 class _Document(BaseModel):
     model_config = ConfigDict(strict=True)
 
-    outcome: Outcome
+    mode: str
+    spec_id: str
+    outcome: str
     verdicts: list[_Judged]
     heal_proposal: object
+
+
+def _read(document: Mapping[str, object], spec_id: str) -> _Document:
+    try:
+        return _Document.model_validate(dict(document))
+    except ValidationError as error:
+        # Its message quotes what it was given, so only the places leave here.
+        places = [".".join(map(str, each["loc"])) for each in error.errors()]
+    raise ValueError(
+        f"{spec_id}: the document's {', '.join(places)} can't be read as a run's"
+    )
 
 
 @dataclass(frozen=True)
@@ -92,8 +112,25 @@ class FinishedRun:
 
 def finished_run(document: Mapping[str, object], script: CompiledScript) -> FinishedRun:
     """What the run whose document this is, a run of `script`, showed."""
-    read = _Document.model_validate(dict(document))
+    read = _read(document, script.spec_id)
+    # A strict replay can't end `drift_consistent`, so every benign change
+    # would be a miss.
+    if read.mode != "run":
+        raise ValueError(f"{script.spec_id}: the document's mode isn't run")
+    if read.spec_id != script.spec_id:
+        raise ValueError(f"{script.spec_id}: the document's spec_id is another spec's")
+    outcome = next(
+        (known for known in ANSWERED | UNANSWERED if known == read.outcome), None
+    )
+    if outcome is None:
+        raise ValueError(f"{script.spec_id}: the document's outcome isn't a run's")
     expectations = {check.id: check.expect_index for check in script.assertions}
+    for place, judged in enumerate(read.verdicts):
+        if judged.assertion is not None and judged.assertion not in expectations:
+            raise ValueError(
+                f"{script.spec_id}: verdicts.{place} is on a check the script "
+                "doesn't have"
+            )
     checks = [
         (judged.assertion, judged.verdict)
         for judged in read.verdicts
@@ -101,7 +138,7 @@ def finished_run(document: Mapping[str, object], script: CompiledScript) -> Fini
     ]
     return FinishedRun(
         spec_id=script.spec_id,
-        outcome=read.outcome,
+        outcome=outcome,
         failed_expectations=frozenset(
             expectations[check] for check, verdict in checks if verdict == VIOLATED
         ),

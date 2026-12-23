@@ -14,6 +14,7 @@ import traceback
 import unittest
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
@@ -315,7 +316,7 @@ class DocumentRefusalsTest(RefusalsCase):
                 self.assertEqual((made["mode"], made["outcome"]), (mode, "passed"))
                 # So only its mode is wrong.
                 made.setdefault("heal_proposal", None)
-                said = self.refusal(lambda made=made: finished_run(made, script()))
+                said = self.refusal(partial(finished_run, made, script()))
                 self.assertIn("sign-in: the document's mode", said)
 
     def test_a_document_of_another_spec_is_refused(self) -> None:
@@ -327,7 +328,7 @@ class DocumentRefusalsTest(RefusalsCase):
             with self.subTest(verdict=verdict):
                 made = document()
                 entries(made)[3] |= {"assertion": PAGE_TEXT, "verdict": verdict}
-                said = self.refusal(lambda made=made: finished_run(made, script()))
+                said = self.refusal(partial(finished_run, made, script()))
                 self.assertIn("sign-in: verdicts.3", said)
 
     def test_a_document_that_lacks_what_is_read_is_refused(self) -> None:
@@ -335,27 +336,27 @@ class DocumentRefusalsTest(RefusalsCase):
             with self.subTest(name=name):
                 made = document()
                 del made[name]
-                said = self.refusal(lambda made=made: finished_run(made, script()))
+                said = self.refusal(partial(finished_run, made, script()))
                 self.assertIn(f"sign-in: the document's {name}", said)
         for name in ("verdict", "assertion"):
             with self.subTest(entry=name):
                 made = document()
                 del entries(made)[2][name]
-                said = self.refusal(lambda made=made: finished_run(made, script()))
+                said = self.refusal(partial(finished_run, made, script()))
                 self.assertIn("sign-in: the document's verdicts.2", said)
 
     def test_a_value_the_runner_never_writes_is_refused_and_not_quoted(self) -> None:
         for name in ("mode", "spec_id", "outcome", "verdicts"):
             with self.subTest(name=name):
                 made = document() | {name: PAGE_TEXT}
-                said = self.refusal(lambda made=made: finished_run(made, script()))
+                said = self.refusal(partial(finished_run, made, script()))
                 self.assertIn(f"sign-in: the document's {name}", said)
         for place, name in ((2, "verdict"), (2, "assertion"), (6, "invariant")):
             with self.subTest(entry=name):
                 made = document()
                 self.assertIn(name, entries(made)[place])
                 entries(made)[place][name] = PAGE_TEXT
-                said = self.refusal(lambda made=made: finished_run(made, script()))
+                said = self.refusal(partial(finished_run, made, script()))
                 self.assertIn(f"verdicts.{place}", said)
 
     def test_a_verdict_on_two_things_at_once_is_refused(self) -> None:
