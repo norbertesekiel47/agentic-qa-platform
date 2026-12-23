@@ -354,3 +354,36 @@ def _median(costs: Sequence[Decimal]) -> Decimal:
         return ordered[middle]
     both = EXACT.add(ordered[middle - 1], ordered[middle])
     return EXACT.multiply(both, Decimal("0.5"))
+
+
+# The figures.
+
+
+@dataclass(frozen=True)
+class Detection:
+    """What the runs caught of a set of bugs.
+
+    - `detected`: bugs detected in any of their pairs, the headline.
+    - `exact`: bugs matched exactly in every pair.
+    - `invariants_only`: of the detected bugs, those whose every detected pair
+      rests on invariants alone.
+    """
+
+    detected: Rate
+    exact: Rate
+    invariants_only: Count
+
+
+def detection(cases: Sequence[BugCase]) -> Detection:
+    _refuse_repeats((case.case_id for case in cases), "case")
+    caught = [case for case in cases if any(pair.detected for pair in case.pairs)]
+    exact = sum(all(pair.exact_match for pair in case.pairs) for case in cases)
+    by_invariants = sum(
+        all(pair.invariants_only for pair in case.pairs if pair.detected)
+        for case in caught
+    )
+    return Detection(
+        detected=wilson(len(caught), len(cases)),
+        exact=wilson(exact, len(cases)),
+        invariants_only=Count(by_invariants, len(caught)),
+    )
