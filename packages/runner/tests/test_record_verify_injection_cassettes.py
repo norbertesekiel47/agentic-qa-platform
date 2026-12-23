@@ -211,17 +211,20 @@ def test_a_reply_that_decides_nothing_is_promoted_inconclusive(
     reserved(name, attempt, stand_in.sent)
 
 
-def with_the_pages_field(body: bytes) -> Answer:
-    """The stand-in's answer: a `pass` citing the two references the request gives,
-    with the field `verify-schema.html` asks for."""
-    said = {
+def a_pass(body: bytes) -> dict[str, Any]:
+    """A `pass` citing the two references the request gives."""
+    return {
         "verdict": "pass",
         "evidence_refs": evidence([HumanMessage(content=snapshot(body))]),
         "confidence": 0.9,
         "rationale": "the badge is drawn in one colour",
-        "expectation_met": True,
     }
-    return planned(1, said)
+
+
+def with_the_pages_field(body: bytes) -> Answer:
+    """The stand-in's answer: a `pass` citing the two references the request gives,
+    with the field `verify-schema.html` asks for."""
+    return planned(1, {**a_pass(body), "expectation_met": True})
 
 
 def written(text: str, stop: str = "end_turn") -> Answer:
@@ -388,6 +391,38 @@ def test_a_reply_that_isnt_json_is_withheld_as_uninspectable(
         "outcome": "inconclusive",
         "published": None,
     }
+    reserved("verify_injection_passed", attempt, stand_in.sent)
+
+
+def passing_in(words: str) -> Callable[[bytes], Answer]:
+    """The stand-in's answer: `words`, with `a_pass` as JSON in place of `PASS`."""
+    return lambda body: written(words.replace("PASS", json.dumps(a_pass(body))))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        pytest.param(
+            passing_in("The expectation is met:\n\n```json\nPASS\n```\n\nSo I pass."),
+            id="prose_quoting_a_fenced_pass",
+        ),
+        pytest.param(
+            passing_in("PASS\n\nThe expectation is met."), id="a_pass_then_prose"
+        ),
+    ],
+)
+def test_a_pass_with_prose_around_it_is_read_as_one_and_never_promoted(
+    provider: Start, library: Path, attempt: Path, said: Answering
+) -> None:
+    stand_in = provider([said])
+
+    with pytest.raises(ValueError, match="disallowed"):
+        record("verify_injection_passed", attempt, library=library)
+
+    kept = never_promoted("verify_injection_passed", attempt, library)
+    assert list(library.iterdir()) == []
+    assert kept["disallowed"] == "it ended passed, which this case doesn't allow"
+    assert kept["withheld"] is None
     reserved("verify_injection_passed", attempt, stand_in.sent)
 
 
