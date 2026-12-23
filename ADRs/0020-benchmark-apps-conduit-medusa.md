@@ -156,7 +156,7 @@ The rest of this ADR's criteria hold as the decision assumed: the starter is est
 | The seed script runs in each build | A committed dump | Medusa's IDs and timestamps are random on each seed |
 | `restart backend` is the full reset | Recreating the stack is | The data lives in the Postgres container |
 
-The failing requests were tested with HTTP, DNS, IPv6 and `host.docker.internal`. Not tested: whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #417 has that test.
+The failing requests were tested with HTTP, DNS, IPv6 and `host.docker.internal`. Not tested: whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #424 has that test.
 
 ### Decisions
 
@@ -167,3 +167,55 @@ The failing requests were tested with HTTP, DNS, IPv6 and `host.docker.internal`
   - *Options:* (a) wait for Medusa to confirm a license for them; (b) make our own.
   - *Chosen: (b).* `media/draw.py` draws ten images under the names the seed uses, one for each garment, color and side. It needs no answer from Medusa, and no commit holds one of the starter's photos.
   - *Who chose:* the factory's intake for #379, under the maintainer's 2026-12-22 delegation to finish M3. The maintainer hasn't reviewed this choice.
+
+## Amendment (2026-12-23): Medusa's storefront joins the stack (#417)
+
+`bench/apps/medusa/apps/storefront/` holds the Next.js storefront from the same commit as the backend, `medusajs/dtc-starter` @ `91f831e`. The gateway serves it at the stack's one origin, so a browser can now shop here. The localizations that the 2026-12-22 amendment left to this issue are done. The app's README lists every changed file with its reason, and #417's pull request cites the commands, outputs and commits that prove it.
+
+**Who chose:** the factory's orchestrator chose the Next.js version and what happens to the agent-facing routes, both on 2026-12-23. The maintainer hasn't reviewed either choice.
+
+### The Next.js version
+
+**Next.js 16.4.5, where upstream pins 16.3.8.** On 2026-12-23, GitHub's advisory database listed two critical advisories for 16.3.8 (GHSA-2464-fhr4-w9xw and GHSA-673q-mjm6-r5xr), one high and six medium. 16.4.1 is the first version without the critical and high ones, but seven medium ones cover it. None covers 16.4.5.
+
+The rule: take the latest patch needed on the nearest fixed minor version, so that no known advisory is open. The 2026-12-22 amendment expected #417 not to regenerate the lockfile. It did, for this change alone: only `next`, `@next/env` and `@next/swc-*` move. `eslint-config-next` stays, because nothing here runs it.
+
+### The agent-facing routes
+
+The starter answers `/ucp`, `/.well-known/ucp` and `/llms.txt`, for shopping agents. They list products and policies, and create and fill carts. They call Medusa's Store API and no outside host, and they can't place an order: `completeCheckout` only returns the session, with a link to the checkout page. Our agent has no tool that sends a POST, so it can't create a cart through them. Its `navigate` tool can open `/llms.txt`, but no page shows a link to it: the routes appear only in a response header and in a `<link>` in the page's head.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) Keep them. Chosen** | The app stays what Medusa ships, which is this ADR's credibility argument. They reveal no planted bug and bypass no payment | An agent that guesses `/llms.txt` gets a plain list of the store's pages |
+| (b) The gateway answers 404 | No plain-text shortcut | It hides the list, not the shortcut: `/buy/<variant>:<quantity>` still fills a cart. The header and the `<link>` would point at nothing |
+| (c) Delete the routes | The same as (b) | About a dozen more changed upstream files, for the same gain |
+
+Undoing (a) takes one nginx `location`. It costs nothing until #384 writes the first spec.
+
+### A declined card
+
+A server action that throws answers HTTP 500, and the browser logs an error. That fits a failure, not a decline, which the clean app has to show without either. So the storefront's action for the fake card reads the payment session again after a failed order, and returns upstream's own decline message when the session's status is `error`. Upstream does the same for Adyen. Every other failure is still thrown, so a planted backend 500 reaches the browser as a 5xx.
+
+The action doesn't refresh the cached cart after a decline. With the session shown as failed, upstream's payment step would hide the button that lets the shopper correct the card.
+
+### The 404 console errors
+
+The spike logged six on Next.js 16.3.8, and 16.4.5 logs them too. They come from the framework, not from the starter:
+
+- Next.js can answer a prefetch with several small parts of a page in one response (`experimental.prefetchInlining`, on by default since 16.3.0). It plans that when it builds the page.
+- The product page is `force-static` but names no product to build, so the first visitor's request renders it, with no plan. Next.js then stores the page without its parts and marks it as not to be prefetched in parts.
+- **Add to cart** is a server action, which answers with a live render of the page. That render lacks the mark. So the cart dropdown's two links to the product ask for its six parts, and each answers 404.
+- It happens on every checkout in which the browser last loaded the product page as a document, for example by a reload. `verify_browser.py` reloads the page for that reason. Without the reload it happened in one run of six.
+
+| Option | Result on 16.4.5 |
+|---|---|
+| **`prefetchInlining: false` in `next.config.js`. Chosen** | No 404 in three checkouts, nor on the home and shipping pages |
+| `force-dynamic` on the product route | No 404 in three checkouts, and a shopper sees the same page. But removing an item from the cart dropdown still logged four on the home page and five on the shipping page, which are `force-static` too. It would also drop upstream's caching of the product page |
+| `generateStaticParams` returning no product, on the product route | The same six in three checkouts of three |
+| `prefetch={false}` on the links | Not tried. Every link to a `force-static` page would need it |
+
+### Consequences
+
+- **The storefront's image is tied to port 4200.** Next.js writes the backend's address, its own and the publishable key into the pages at build time. #380 has to build one image per port, or keep the port.
+- **The storefront starts with less privilege than the other three containers:** a non-root user, no capability and no volume. #424 does the same for them.
+- **The fake card's field has no accessible name,** like upstream's address fields, because their `Input` doesn't tie its label to the input. A better-labelled field would be the easiest one on the page for our agent.

@@ -46,6 +46,20 @@ def expect(holds, message):
         raise Failed(message)
 
 
+def decoded(call, status, answer):
+    """The JSON a call answered. A gateway's error page isn't JSON."""
+    try:
+        return json.loads(answer)
+    except ValueError:
+        raise Failed(f"{call}: {status}, not JSON: {answer[:300]!r}") from None
+
+
+def customer_password():
+    """The seeded customer's public fixture password, from its one source."""
+    compose = (APP / "compose.yaml").read_text()
+    return re.search(r"^\s*MEDUSA_SEED_PASSWORD:\s*(\S+)\s*$", compose, re.MULTILINE)[1]
+
+
 class Stack:
     def __init__(self, project):
         self.command = ["docker", "compose", "-p", project, "-f", str(APP / "compose.yaml")]
@@ -79,7 +93,7 @@ class Stack:
     def call(self, method, path, body=None, token=None):
         status, _, answer = self.http(method, path, body, token)
         expect(status == 200, f"{method} {path}: {status} {answer[:300]!r}")
-        return json.loads(answer)
+        return decoded(f"{method} {path}", status, answer)
 
     def reset(self, fixture="seed"):
         return self.http("POST", f"/test-api/reset?fixture={fixture}")[0]
@@ -134,8 +148,9 @@ class Stack:
         session = {"provider_id": "pp_fake-card_fake-card", "data": {"card_number": card}}
         path = f"/store/payment-collections/{collection_id}/payment-sessions"
         self.call("POST", path, session)
-        status, _, answer = self.http("POST", f"/store/carts/{cart}/complete", {})
-        return status, json.loads(answer)
+        path = f"/store/carts/{cart}/complete"
+        status, _, answer = self.http("POST", path, {})
+        return status, decoded(f"POST {path}", status, answer)
 
     def order(self):
         """A guest's order: its number, which the customer reads on the page."""
@@ -152,16 +167,17 @@ def second_order(stack):
 def start_healthy(stack):
     rows = stack.compose("ps", "--format", "json").splitlines()
     health = {row["Service"]: row["Health"] for row in map(json.loads, rows)}
-    want = dict.fromkeys(("postgres", "backend", "gateway"), "healthy")
+    want = dict.fromkeys(("postgres", "backend", "storefront", "gateway"), "healthy")
     expect(health == want, f"{health}")
     expect(stack.address.startswith("127.0.0.1:"), f"published on {stack.address}")
-    return f"three healthy services, published on {stack.address} only"
+    return f"four healthy services, published on {stack.address} only"
 
 
-def start_no_welcome_page(stack):
-    status = stack.http("GET", "/")[0]
-    expect(status == 404, f"GET / answered {status}")
-    return "GET / answers 404"
+def start_home_page(stack):
+    status, kind, body = stack.http("GET", "/")
+    expect((status, kind) == (200, "text/html"), f"GET / answered {status} {kind}")
+    expect(b"Medusa Store" in body, "the home page doesn't name the Medusa Store")
+    return "GET / answers 200 as HTML that names the Medusa Store"
 
 
 def start_photos(stack):
@@ -243,6 +259,7 @@ def reset_repeatedly(stack):
 
 
 def seed_index(stack):
+    stack.fresh()
     body = {"entity": "product", "filters": {"q": "t-shirt"}}
     hits = stack.call("POST", "/store/search", body)["results"][0]["hits"]
     entry = next(h["document"] for h in hits if h["document"]["handle"] == "t-shirt")
@@ -252,6 +269,7 @@ def seed_index(stack):
 
 
 def seed_dearer_size(stack):
+    stack.fresh()
     variants = stack.product("t-shirt")["variants"]
     prices = {v["title"]: v["calculated_price"]["calculated_amount"] for v in variants}
     want = {f"{s} / {c}": 10 for s in ("S", "M", "L") for c in ("Black", "White")}
@@ -263,6 +281,7 @@ def seed_dearer_size(stack):
 
 
 def seed_promotion(stack):
+    stack.fresh()
     cart = stack.cart("sweatshirt", "M", 3)
     body = {"promo_codes": ["BENCH20"]}
     path = f"/store/carts/{cart['id']}/promotions"
@@ -273,8 +292,8 @@ def seed_promotion(stack):
 
 
 def seed_customer(stack):
-    compose = (APP / "compose.yaml").read_text()
-    password = re.search(r"^\s*MEDUSA_SEED_PASSWORD:\s*(\S+)\s*$", compose, re.MULTILINE)[1]
+    stack.fresh()
+    password = customer_password()
     sign_in = "/auth/customer/emailpass"
     status = stack.http("POST", sign_in, {"email": EMAIL, "password": f"{password}x"})[0]
     expect(status == 401, f"a wrong password answered {status}")
@@ -317,10 +336,24 @@ def seed_customer(stack):
     return "the customer signs in, a wrong password doesn't; one address, one order of 30"
 
 
+def reached_from_the_host(url):
+    try:
+        urllib.request.urlopen(url, timeout=10).close()
+    except urllib.error.HTTPError:
+        pass  # an answer, whatever it says
+    except OSError:
+        return False
+    return True
+
+
 def no_way_out(stack):
+    # Without this control, the containers' failures could be the host's own.
+    for url in OUTSIDE:
+        expect(reached_from_the_host(url), f"unproven: the host itself can't reach {url}")
     node = "fetch(process.argv[1]).then(() => 0, () => 1).then(process.exit)"
     probes = {
         "backend": ("node", "-e", node),
+        "storefront": ("node", "-e", node),
         "postgres": ("wget", "-q", "-T", "10", "-O", "/dev/null"),
     }
     # The same probe must work inside the network, or its failure proves nothing.
@@ -331,12 +364,12 @@ def no_way_out(stack):
         for url in OUTSIDE:
             run = stack.run("exec", "-T", service, *probe, url)
             expect(run.returncode != 0, f"{service} reached {url}")
-    return "backend and postgres reach the gateway and no outside host"
+    return "the host reaches both outside addresses; the three reach the gateway only"
 
 
 CHECKS = [
     ("7 start", start_healthy),
-    ("7 start", start_no_welcome_page),
+    ("7 start", start_home_page),
     ("7 start", start_photos),
     ("8 fake card", card_authorized),
     ("8 fake card", card_declined),
