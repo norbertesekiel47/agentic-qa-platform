@@ -50,35 +50,53 @@ def browser_args(origin: str, address: str) -> list[str]:
     return [f"--host-resolver-rules=MAP {urlsplit(origin).netloc} {target}"]
 
 
+def never_read(response: Response) -> bool:
+    """Whether no script reads this answer, so that its request can stay open for good.
+
+    - The type "other" is the browser's own: it gave the page a stale copy from its
+      cache (`stale-while-revalidate`), and now refreshes the copy for the next time.
+    - Next.js drops the answer of a prefetch that failed. It reads any other prefetch,
+      and may show a page from it.
+    """
+    request = response.request
+    return request.resource_type == "other" or (
+        response.status >= 400 and "next-router-prefetch" in request.headers
+    )
+
+
 class Traffic:
-    """What a browser context asked for, and which requests have no answer yet."""
+    """What a browser context asked for, and which requests are still under way."""
 
     def __init__(self, context: BrowserContext) -> None:
         self.requests: list[tuple[str, str]] = []
-        self.unanswered: set[Request] = set()
+        self.under_way: set[Request] = set()
         self.last_event = time.monotonic()
         context.on("request", self._request)
         context.on("response", self._response)
-        context.on("requestfailed", self._answered)
+        context.on("requestfinished", self._ended)
+        context.on("requestfailed", self._ended)
 
     def _request(self, request: Request) -> None:
         self.requests.append((request.method, request.url))
-        self.unanswered.add(request)
+        self.under_way.add(request)
         self.last_event = time.monotonic()
 
     def _response(self, response: Response) -> None:
+        """An answer's headers. Its body, which can change the page, is still to come."""
         if response.request.is_navigation_request():
             # The new document drops the old one's requests without an event for them,
             # and asks for its own scripts only after this answer.
-            self.unanswered.clear()
-        self._answered(response.request)
+            self.under_way = {response.request}
+        elif never_read(response):
+            self.under_way.discard(response.request)
+        self.last_event = time.monotonic()
 
-    def _answered(self, request: Request) -> None:
-        self.unanswered.discard(request)
+    def _ended(self, request: Request) -> None:
+        self.under_way.discard(request)
         self.last_event = time.monotonic()
 
     def settled(self) -> bool:
-        return not self.unanswered and time.monotonic() - self.last_event >= 1
+        return not self.under_way and time.monotonic() - self.last_event >= 1
 
 
 class MedusaSession:
@@ -118,16 +136,16 @@ class MedusaSession:
             context.close()
 
     def settle(self, page: Page) -> None:
-        """Wait until every request has an answer and none has followed for a second.
+        """Wait until every request has ended and none has followed for a second.
 
-        Read a state only after this. It isn't network idle: Next.js can hold an
-        answered prefetch open for 25 s.
+        Read a state only after this. It isn't network idle: a request that no script
+        reads can stay open for good (`never_read`).
         """
         traffic = self.traffic[page.context]
         deadline = time.monotonic() + PATIENCE_MS / 1000
         while not traffic.settled():
             if time.monotonic() >= deadline:
-                waiting = sorted(urlsplit(r.url).path for r in traffic.unanswered)
+                waiting = sorted(urlsplit(r.url).path for r in traffic.under_way)
                 raise NotSettledError(
                     f"the page is still loading after {PATIENCE_MS / 1000} s: {waiting}"
                 )

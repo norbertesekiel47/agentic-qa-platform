@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import manifest
 import medusa_session
@@ -46,16 +47,40 @@ document.querySelector("button").onclick = () => {
   document.querySelector("p").textContent = "€12.00"
 }</script>"""
 STALLED = "<!doctype html><title>Stalled</title><script>fetch('/never')</script>"
+# It shows what /late answers: the headers come at once, and the body 2.5 s later.
+LATE = """<!doctype html><p>0</p><script>
+fetch("/late", OPTIONS).then((r) => r.text()).then((count) => {
+  document.querySelector("p").textContent = count
+})</script>"""
+PREFETCH = """{headers: {"next-router-prefetch": "1"}}"""
+# Next.js drops the answer of a prefetch that failed without reading it.
+DROPPED = f"<!doctype html><script>fetch('/gone', {PREFETCH})</script>"
+# The browser gives the page a stale copy, and refreshes it with a request of its own.
+REFRESHED = """<!doctype html><script>
+const read = () => fetch("/stale").then((r) => r.text())
+read().then(() => new Promise((wait) => setTimeout(wait, 1100))).then(read)
+</script>"""
 
 
 class Handler(BaseHTTPRequestHandler):
     server: Store
 
-    def answer(self, status: int, body: str = "", kind: str = "text/html") -> None:
+    def answer(
+        self,
+        status: int,
+        body: str = "",
+        kind: str = "text/html",
+        cached: str = "no-store",
+        late: bool = False,
+    ) -> None:
         self.send_response(status)
         self.send_header("content-type", f"{kind}; charset=utf-8")
         self.send_header("content-length", str(len(body.encode())))
+        self.send_header("cache-control", cached)
         self.end_headers()
+        if late:
+            self.wfile.flush()
+            time.sleep(2.5)
         self.wfile.write(body.encode())
 
     def do_GET(self) -> None:
@@ -66,8 +91,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/slow":
             time.sleep(1.5)
-        pages = {"/dk/store": STORE, "/dk/products/t-shirt": PRODUCT}
-        self.answer(200, (pages | self.server.pages).get(path, ""))
+        if path == "/gone":
+            self.answer(404, "No such page")
+        elif path == "/stale":
+            self.answer(200, "fresh", cached="max-age=1, stale-while-revalidate=60")
+        elif path.startswith("/late"):
+            self.answer(200, "<p>1</p>" if path == "/late-page" else "1", late=True)
+        else:
+            pages = {"/dk/store": STORE, "/dk/products/t-shirt": PRODUCT}
+            self.answer(200, (pages | self.server.pages).get(path, ""))
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers["content-length"] or 0))
@@ -222,6 +254,64 @@ class MedusaSessionTest(ChecksTestCase):
 
         (line,) = self.run_checks("medusa", arrived=arrived)
         self.assertEqual(line, {"case": "arrived", "state": "clean", "detail": "'yes'"})
+
+    def test_a_check_waits_for_an_answers_body(self) -> None:
+        """Its headers alone change nothing on the page."""
+
+        def count(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto(path, wait_until="commit")
+                session.settle(page)
+                shown = page.locator("p").all_inner_texts()
+            return classify(shown, ["1"], ["0"])
+
+        self.store.pages["/fetches"] = LATE.replace("OPTIONS", "{}")
+        self.store.pages["/prefetches"] = LATE.replace("OPTIONS", PREFETCH)
+        # The last is a document whose own body is late.
+        for path in ("/fetches", "/prefetches", "/late-page"):
+            with self.subTest(path=path):
+                (line,) = self.run_checks("medusa", count=count)
+                self.assertEqual(line.get("state"), "clean", line)
+
+    def test_an_answer_the_page_never_reads_holds_up_no_check(self) -> None:
+        """Chromium holds both of these requests open, for good or for many seconds."""
+
+        def settles(session: MedusaSession) -> Observation:
+            ended: list[str] = []
+            with session.page() as page:
+                page.on("requestfinished", lambda r: ended.append(urlsplit(r.url).path))
+                page.goto(path)
+                page.wait_for_timeout(1500)
+                session.settle(page)
+            return Observation("clean", " ".join(ended))
+
+        self.store.pages |= {"/drops": DROPPED, "/refreshes": REFRESHED}
+        # The page read /stale twice. The browser's own request for it never ended.
+        for path, asked, ended in (
+            ("/drops", ["/gone"], "/drops"),
+            ("/refreshes", ["/stale", "/stale"], "/refreshes /stale /stale"),
+        ):
+            with self.subTest(path=path):
+                self.store.asked.clear()
+                (line,) = self.run_checks("medusa", settles=settles)
+                self.assertEqual(line.get("detail"), ended, line)
+                paths = [path for _, path in self.store.asked]
+                self.assertEqual(paths, [path, *asked])
+
+    def test_any_other_answer_left_unread_is_an_error(self) -> None:
+        """Nothing tells it from an answer that is still on its way."""
+
+        def settles(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/leaves")
+                session.settle(page)
+            return Observation("planted", "")
+
+        self.store.pages["/leaves"] = DROPPED.replace(PREFETCH, "{}")
+        with patch.object(medusa_session, "PATIENCE_MS", 3000):
+            (line,) = self.run_checks("medusa", settles=settles)
+        error = "NotSettledError: the page is still loading after 3.0 s: ['/gone']"
+        self.assertEqual(line, {"case": "settles", "error": error})
 
     def test_a_request_never_answered_is_an_error_not_a_state(self) -> None:
         def settles(session: MedusaSession) -> Observation:
