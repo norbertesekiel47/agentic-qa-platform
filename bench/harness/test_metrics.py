@@ -491,5 +491,26 @@ class FalsePositivesTest(unittest.TestCase):
         self.assertEqual(metrics.false_positives([]), metrics.wilson(0, 0))
 
 
+class OffTargetTest(unittest.TestCase):
+    PAIRS = (
+        metrics.UnscoredPair("conduit-bug-001", "conduit", "sign-in", finding=True),
+        metrics.UnscoredPair("conduit-bug-001", "conduit", "sign-up", finding=False),
+        metrics.UnscoredPair("conduit-bug-002", "conduit", "sign-in", finding=False),
+    )
+
+    def test_findings_are_counted_with_no_interval(self) -> None:
+        self.assertEqual(metrics.off_target(self.PAIRS), metrics.Count(1, 3))
+
+    def test_no_pairs_give_a_total_of_zero(self) -> None:
+        self.assertEqual(metrics.off_target([]), metrics.Count(0, 0))
+
+    def test_a_pair_given_twice_is_refused(self) -> None:
+        again = metrics.UnscoredPair("conduit-bug-001", "conduit", "sign-in", False)
+        with self.assertRaisesRegex(
+            ValueError, r"pair given twice.*conduit-bug-001.*sign-in"
+        ):
+            metrics.off_target([*self.PAIRS, again])
+
+
 if __name__ == "__main__":
     unittest.main()
