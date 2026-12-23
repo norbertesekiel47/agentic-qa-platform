@@ -410,3 +410,8 @@ def heal_accuracy(cases: Sequence[BenignCase]) -> Rate:
     _refuse_repeats((case.case_id for case in cases), "case")
     healed = sum(all(pair.healed for pair in case.pairs) for case in cases)
     return wilson(healed, len(cases))
+
+
+def false_positives(runs: Sequence[CleanRun]) -> Rate:
+    """Clean-app runs with a finding. A spec may run more than once."""
+    return wilson(sum(run.finding for run in runs), len(runs))
