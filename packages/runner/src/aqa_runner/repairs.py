@@ -30,7 +30,7 @@ from pydantic_core import PydanticSerializationError
 
 from aqa_runner import reasons
 from aqa_runner.admission import Targeted, admissible
-from aqa_runner.binding import is_among, same_element
+from aqa_runner.binding import is_among, same_control, same_element
 from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
@@ -497,23 +497,28 @@ async def _found_alone(
 
 async def found_by_the_script(
     page: Page, element: ElementHandle, script: CompiledScript
-) -> bool:
-    """Whether some locator of a target of `script`, alone, under that target's
-    own contract, finds `element` for an assertion, which needs it attached,
-    not actionable (ADR-0024's #335 amendment). A heal adds a target only for
-    an element none finds, so it never names a committed target's element
-    under a new name, and never the covered target itself."""
+) -> Literal["element", "control"] | None:
+    """What some locator of a target of `script`, alone, under that target's
+    own contract, finds for an assertion, which needs it attached, not
+    actionable (ADR-0024's #335 amendment): `element` itself, or an element a
+    click on which presses the same control as one on `element`, through that
+    control's label (`binding.same_control`, ADR-0025's #409 amendment). None
+    when no locator finds either. A heal adds a target only for an element none
+    finds, so it never names a committed target's element under a new name,
+    never presses its control before its own step does, and never picks the
+    covered target itself."""
     for target in script.targets.values():
         for locator in target.locators:
             alone = target.model_copy(update={"locators": (locator,)})
             found = await resolve(page, alone, "assertion")
             if isinstance(found, Resolved):
                 try:
-                    if await same_element(element, found.element):
-                        return True
+                    if await same_control(element, found.element):
+                        same = await same_element(element, found.element)
+                        return "element" if same else "control"
                 finally:
                     await found.element.dispose()
-    return False
+    return None
 
 
 def inserted_failure(

@@ -50,6 +50,10 @@ _CONTROLS = (
     "a[*|href], area[href], img[usemap], button, input, select, textarea, summary, "
     "label, iframe, embed, object, audio[controls], video[controls]"
 )
+# What, inside a label, takes a click for itself, so that Chromium never passes
+# it on to the label's control. Leaving one out only makes `same_control` say
+# yes too often.
+_OWN_CLICK = "a[*|href], button, input, select, textarea, summary"
 
 ENGINE = "aqa-binding"
 SCRIPT = (
@@ -161,6 +165,11 @@ SCRIPT = (
         scrollIntoView(e, { block: "center", inline: "center", behavior: "instant" });
         return met(e);
     };
+    // One step up from `e`, through slots and shadow hosts.
+    const above = (e) => {
+        const up = assignedSlot(e) ?? parentNode(e);
+        return !up || nodeType(up) === 1 ? up : nodeType(up) === 11 ? host(up) : null;
+    };
     const roles = new Set($ROLES);
     const isControl = (e) => fits(e, $CONTROLS) ||
         (getAttribute(e, "role") ?? "").toLowerCase().split(/\\s+/).some((r) => roles.has(r));
@@ -173,21 +182,15 @@ SCRIPT = (
             if (!inner || getRootNode(inner) !== tree) break;
             e = inner;
         }
-        while (e) {
-            if (!own.includes(e) && isControl(e)) return true;
-            const up = assignedSlot(e) ?? parentNode(e);
-            e = !up || nodeType(up) === 1 ? up : nodeType(up) === 11 ? host(up) : null;
-        }
+        for (; e; e = above(e)) if (!own.includes(e) && isControl(e)) return true;
         return false;
     };
-    // The label a click on `control` goes to, or none (ADR-0025's #409
-    // amendment): it is rendered, but doesn't take a click at its own point,
-    // because it isn't drawn there or its label is over it, and its one label
-    // takes one, on no other control.
+    // The label a click on `control`, a radio or checkbox, goes to, or none
+    // (ADR-0025's #409 amendment): it is rendered, but doesn't take a click at
+    // its own point, because it isn't drawn there or its label is over it, and
+    // its one label takes one, on no other control.
     const labelOf = (control) => {
-        if (!fits(control, $LABELLED) || !checkVisibility(control, { visibilityProperty: true })) {
-            return [];
-        }
+        if (!checkVisibility(control, { visibilityProperty: true })) return [];
         const labels = (localName(control) === "input" ? inputLabels : buttonLabels)(control);
         if (labels.length !== 1 || labelled(labels[0]) !== control) return [];
         const [label] = labels, there = metInView(control);
@@ -199,6 +202,16 @@ SCRIPT = (
         if (!hit || !contains(label, hit)) return [];
         return onAnotherControl(hit, pointOf(label), [label, control]) ? [] : [label];
     };
+    // What a click on `e` presses in the end: the control of the label it is or
+    // is in, unless something on the way up to that label takes the click for
+    // itself, and otherwise `e`.
+    const pressed = (e) => {
+        for (let at = e; at; at = above(at)) {
+            if (fits(at, "label")) return labelled(at) ?? e;
+            if (fits(at, $OWN_CLICK)) return e;
+        }
+        return e;
+    };
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
         const colon = body.indexOf(":");
@@ -207,6 +220,8 @@ SCRIPT = (
         if (verb === "hold") { held.set(token, root); return []; }
         if (verb === "drop") { held.delete(token); return []; }
         if (verb === "is") return held.get(token) === root ? [root] : [];
+        if (verb === "presses") { const first = held.get(token);
+            return first && pressed(first) === pressed(root) ? [root] : []; }
         if (verb === "within") { const a = held.get(token); return a && a !== root &&
             isConnected(a) && ownerDocument(a) === document && contains(a, root) ? [root] : []; }
         if (verb === "regions") return matches(document, token);
@@ -227,8 +242,8 @@ SCRIPT = (
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()""".replace("$LABELLED", json.dumps(_LABELLED))
-    .replace("$CONTROLS", json.dumps(_CONTROLS))
+})()""".replace("$CONTROLS", json.dumps(_CONTROLS))
+    .replace("$OWN_CLICK", json.dumps(_OWN_CLICK))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
 )
 
@@ -286,6 +301,22 @@ async def same_element(first: ElementHandle, other: ElementHandle) -> bool:
     try:
         await _query(first, f"hold:{token}")
         return await _passes(other, f"is:{token}")
+    finally:
+        await _forget(first, token, sys.exception())
+
+
+async def same_control(first: ElementHandle, other: ElementHandle) -> bool:
+    """Whether a click on `other` presses what one on `first` does: they are
+    one element, or a label takes one click or both to the same control
+    (ADR-0025's #409 amendment). An element in a label presses that label's
+    control, unless a link or a control of its own is in between. The engine
+    holds `first` under a fresh token and answers `presses:` for `other`, in
+    the utility world, so the page's scripts can't. The hold is dropped on
+    every exit; a cancellation stays raised."""
+    token = secrets.token_hex(16)
+    try:
+        await _query(first, f"hold:{token}")
+        return await _passes(other, f"presses:{token}")
     finally:
         await _forget(first, token, sys.exception())
 

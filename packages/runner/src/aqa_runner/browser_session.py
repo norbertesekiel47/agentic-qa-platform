@@ -381,7 +381,10 @@ class BrowserSession:
             await self._require_hit_check(element)
             label = await label_for_click(element)
             if label is not None:
-                return await self._click_through(label, element)
+                try:
+                    return await self._click_through(label, element)
+                finally:
+                    await label.dispose()
             window = self._next_window()
             # https://playwright.dev/python/docs/api/class-elementhandle#element-handle-click
             await element.click()
@@ -828,9 +831,8 @@ class BrowserSession:
         """Click `label`, `control`'s own, checked as every clicked element is,
         and prove that `control` received a click: the settle window, or
         Playwright's `Error` when it received none. A click that fails, or is
-        cut off, waits for nothing more of the page."""
-        await self._require_actionable(label)
-        await self._require_hit_check(label)
+        cut off, waits for nothing more of the page: the browser's driver, not
+        the page, answers when a handle is let go of."""
         listening = await control.evaluate_handle(CLICK_HEARD)
         # Asked before the click, so a page that leaves its document as the
         # control is clicked has answered. The one step it runs here sends it.
@@ -838,6 +840,10 @@ class BrowserSession:
         heard.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
         try:
             await asyncio.sleep(0)
+            # Last before the click, since adding the listener ran the page's
+            # own `addEventListener`.
+            await self._require_actionable(label)
+            await self._require_hit_check(label)
             window = self._next_window()
             await label.click()
             # Playwright's general error type: the document has gone, so what
@@ -849,6 +855,7 @@ class BrowserSession:
                     return window
         finally:
             heard.cancel()
+            await listening.dispose()
         raise Error("click: the click on the control's label didn't reach the control")
 
     async def _fill_where_bound(

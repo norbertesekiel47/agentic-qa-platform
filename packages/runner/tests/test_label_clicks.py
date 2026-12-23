@@ -634,17 +634,19 @@ def test_a_click_lets_go_of_the_label_and_the_listener(
             with suppress(Error, PolicyEventError):
                 await session.click(control)
             found[why] = [await gone(handle) for handle in held]
+            assert await control.evaluate("(control) => control.isConnected")
         return found
 
     assert in_session(scenario) == {why: [True, True] for why in pages}
 
 
 async def gone(handle: JSHandle) -> bool:
-    """Whether `handle` was let go of, while its document stays."""
+    """Whether `handle` was let go of: Playwright says then that its page has
+    closed, whether or not it has."""
     try:
         await handle.evaluate("() => 0")
     except Error as error:
-        return "disposed" in error.message
+        return "has been closed" in error.message
     return False
 
 

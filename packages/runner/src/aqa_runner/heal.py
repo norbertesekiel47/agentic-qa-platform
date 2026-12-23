@@ -15,7 +15,8 @@ A covered target, one every locator finds and none can act on, such as a
 button under a dialog (`repairs.covered`), gets turns of another kind
 (ADR-0024's #335 amendment): `healer.uncover_request`, with its own
 instructions and its one tool, takes back the ref of an element to click
-first. Our code refuses one any target of the script finds
+first. Our code refuses one any target of the script finds, or whose click
+presses such a target's control through a label
 (`repairs.found_by_the_script`), writes its locators, adds a target for it
 and inserts a replay-safe click on it right before the drifted step, which the
 seam and replay judge as any repair's. No vision turn follows such a turn, a
@@ -177,6 +178,10 @@ _NOT_RUN: Final = "uncover did not run: "
 _FOUND_ALREADY: Final = (
     f"{_NOT_RUN}a target of the script already finds this element, and a heal "
     "adds a target only for an element none finds"
+)
+_SAME_CONTROL: Final = (
+    f"{_NOT_RUN}through a label, a click on this element presses the same "
+    "control as a click on one a target of the script finds"
 )
 _UNCOVERS: Final = "the element a heal clicks to uncover "
 
@@ -779,10 +784,11 @@ async def _uncovering(
     before `at`'s step (`_inserting`); what ends the turns, a run interrupted
     by now or a page that won't answer or is off the allowed origins; or, for
     the next turn's request, why not it: no snapshot gave the ref, a target of
-    the script already finds the element (`repairs.found_by_the_script`), or
-    no locator of the grammar finds it alone. The added target's locators come
-    from the generator, for an action, with no contract, never spelling a
-    bound value. Every read is bounded. Only defects and cancellation raise."""
+    the script already finds the element, or one whose click presses the same
+    control through a label (`repairs.found_by_the_script`), or no locator of
+    the grammar finds it alone. The added target's locators come from the
+    generator, for an action, with no contract, never spelling a bound value.
+    Every read is bounded. Only defects and cancellation raise."""
     if context.drift.interrupted():
         return _Stop(_INTERRUPTED)
     session, seconds = context.session, context.healing.seconds
@@ -794,8 +800,8 @@ async def _uncovering(
             found = await cut_off(
                 found_by_the_script(page, seen.element, context.drift.script), seconds
             )
-        if found:
-            return _FOUND_ALREADY
+        if found is not None:
+            return _FOUND_ALREADY if found == "element" else _SAME_CONTROL
         locators = await _generating(
             context,
             seen,
