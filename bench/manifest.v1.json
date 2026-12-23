@@ -27,7 +27,8 @@
         { "spec": "publish-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
         { "spec": "follow-author", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
         { "spec": "retag-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
-        { "spec": "delete-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+        { "spec": "delete-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
+        { "spec": "delete-comment", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
       ]
     },
     "conduit-bug-003": {
@@ -236,6 +237,79 @@
         { "spec": "retag-article", "verdict": "expectation_violated", "expect": [0] }
       ]
     },
+    "conduit-bug-020": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "conduit-comment-delete",
+      "flag": "qok3",
+      "summary": "Deleting a comment removes it on the server but answers HTTP 500, so it stays on the page until a reload",
+      "expected": [
+        { "spec": "delete-comment", "verdict": "expectation_violated", "expect": [0], "invariants": ["console_errors", "http_5xx"] }
+      ]
+    },
+    "conduit-bug-021": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "conduit-comment-delete",
+      "flag": "8hdb",
+      "summary": "Deleting a comment throws a TypeError before the list is updated, so the comment stays on the page",
+      "expected": [
+        { "spec": "delete-comment", "verdict": "expectation_violated", "expect": [0], "invariants": ["js_exceptions"] }
+      ]
+    },
+    "conduit-bug-022": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "conduit-sign-in",
+      "flag": "po8i",
+      "summary": "After a refused sign-in the form throws a TypeError before it can show the error, so it says nothing",
+      "expected": [
+        { "spec": "failed-sign-in", "verdict": "expectation_violated", "expect": [1], "invariants": ["js_exceptions"] }
+      ]
+    },
+    "conduit-bug-023": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "conduit-sign-in",
+      "flag": "2e0l",
+      "summary": "A refused sign-in sends the visitor to the home page with no error",
+      "expected": [
+        { "spec": "failed-sign-in", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "conduit-bug-024": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "dev",
+      "family": "conduit-error-list",
+      "flag": "5og8",
+      "summary": "A form's error list names the field but leaves out what is wrong with it",
+      "expected": [
+        { "spec": "failed-sign-in", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "conduit-bug-025": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "split": "dev",
+      "family": "conduit-error-list",
+      "flag": "z8sc",
+      "summary": "A form's error list is drawn in a gray too light to read on the page's white",
+      "expected": [
+        { "spec": "failed-sign-in", "verdict": "expectation_violated", "expect": [3] },
+        { "spec": "failed-sign-in-model", "verdict": "expectation_violated", "expect": [3] }
+      ]
+    },
     "conduit-benign-001": {
       "app": "conduit",
       "kind": "benign",
@@ -300,6 +374,28 @@
       "summary": "Each tag under Popular Tags starts with a number sign",
       "expected": [
         { "spec": "retag-article", "verdict": "drift_consistent" }
+      ]
+    },
+    "conduit-benign-007": {
+      "app": "conduit",
+      "kind": "benign",
+      "split": "test",
+      "family": "conduit-comment-delete",
+      "flag": "p80g",
+      "summary": "A comment's trash icon becomes a button that reads Delete",
+      "expected": [
+        { "spec": "delete-comment", "verdict": "drift_consistent" }
+      ]
+    },
+    "conduit-benign-008": {
+      "app": "conduit",
+      "kind": "benign",
+      "split": "dev",
+      "family": "conduit-log-out",
+      "flag": "ns03",
+      "summary": "Log out moves from the bottom of the settings page to the header",
+      "expected": [
+        { "spec": "failed-sign-in", "verdict": "drift_consistent" }
       ]
     }
   }
