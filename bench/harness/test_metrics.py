@@ -56,6 +56,13 @@ def benign(case_id: str, *healed: bool, app: str = "conduit") -> metrics.BenignC
     )
 
 
+def number(value: float | None) -> float:
+    """A point or a bound that has to be there."""
+    if value is None:
+        raise AssertionError("no number")
+    return value
+
+
 class RecordsTest(unittest.TestCase):
     def test_a_caller_builds_each_record_by_its_field_names(self) -> None:
         case = bug("conduit-bug-001", CAUGHT, HEALED_ROW)
@@ -106,6 +113,71 @@ class RecordsTest(unittest.TestCase):
     def test_a_spec_with_no_replays_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "sign-in"):
             metrics.SpecReplays(app="conduit", spec_id="sign-in", passed=())
+
+
+class WilsonTest(unittest.TestCase):
+    def test_the_bounds_match_the_references(self) -> None:
+        # The bounds are the two q for which (p - q)^2 * n / (q * (1 - q)) is z^2.
+        # 3.841459 is the published 95% chi-square value for 1 degree of freedom.
+        # A bound rounded to 6 places gives it back to 3 or 4.
+        references = [
+            # NCSS manual, chapter 510, "One Proportion", Example 1: 0.452446 and
+            # 0.6438546.
+            (55, 100, 0.452446, 0.643855),
+            # (0.85 - 0.709277)^2 * 40 / (0.709277 * 0.290723) = 3.84146
+            # (0.929388 - 0.85)^2 * 40 / (0.929388 * 0.070612) = 3.8414
+            (34, 40, 0.709277, 0.929388),
+            # (13/14 - 0.685313)^2 * 14 / (0.685313 * 0.314687) = 3.84146
+            # (0.987278 - 13/14)^2 * 14 / (0.987278 * 0.012722) = 3.8416
+            (13, 14, 0.685313, 0.987278),
+            # q^2 * 20 / (q * (1 - q)) = z^2, so q = 3.841459 / 23.841459
+            (0, 20, 0.0, 0.161125),
+            # The mirror image: 20 / 23.841459
+            (20, 20, 0.838875, 1.0),
+        ]
+        for count, total, lower, upper in references:
+            with self.subTest(count=count, total=total):
+                rate = metrics.wilson(count, total)
+                self.assertAlmostEqual(number(rate.lower), lower, places=6)
+                self.assertAlmostEqual(number(rate.upper), upper, places=6)
+
+    def test_none_counted_has_a_lower_bound_of_exactly_zero(self) -> None:
+        # In floats, the textbook formula gives -3.6e-17, -2.2e-17 and 1.2e-17.
+        for total in (7, 14, 30):
+            with self.subTest(total=total):
+                self.assertEqual(metrics.wilson(0, total).lower, 0.0)
+
+    def test_all_counted_has_an_upper_bound_of_exactly_one(self) -> None:
+        # In floats, the textbook formula falls just short of 1.
+        for total in (4, 9, 40):
+            with self.subTest(total=total):
+                self.assertEqual(metrics.wilson(total, total).upper, 1.0)
+
+    def test_the_rate_says_what_it_is(self) -> None:
+        rate = metrics.wilson(34, 40)
+        self.assertEqual((rate.count, rate.total, rate.point), (34, 40, 0.85))
+        self.assertEqual(
+            (rate.method, rate.sidedness, rate.level),
+            ("Wilson score", "two-sided", "95%"),
+        )
+        self.assertIsNone(rate.assumption)
+
+    def test_a_total_of_zero_gives_no_numbers_and_keeps_the_words(self) -> None:
+        rate = metrics.wilson(0, 0)
+        self.assertEqual((rate.count, rate.total), (0, 0))
+        self.assertEqual((rate.point, rate.lower, rate.upper), (None, None, None))
+        self.assertEqual(
+            (rate.method, rate.sidedness, rate.level),
+            ("Wilson score", "two-sided", "95%"),
+        )
+
+    def test_a_count_outside_its_total_is_refused(self) -> None:
+        for count, total in ((-1, 20), (21, 20), (1, 0)):
+            with (
+                self.subTest(count=count, total=total),
+                self.assertRaisesRegex(ValueError, f"{count} of {total}"),
+            ):
+                metrics.wilson(count, total)
 
 
 if __name__ == "__main__":
