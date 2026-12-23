@@ -95,7 +95,7 @@ def captures(root: Path, run: int = -1) -> list[tuple[str, str, str | None]]:
 def drawn(text: str, *, inside: bool) -> str:
     canvas = f"""<canvas id="drawn" width="230" height="40"></canvas><script>
         const pen = document.querySelector("#drawn").getContext("2d");
-        pen.font = "bold 32px sans-serif";
+        pen.font = "bold 26px sans-serif";
         pen.fillText({json.dumps(text)}, 4, 30);
     </script>"""
     if inside:
