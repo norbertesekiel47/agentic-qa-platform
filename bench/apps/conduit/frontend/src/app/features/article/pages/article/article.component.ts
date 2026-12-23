@@ -165,7 +165,14 @@ export default class ArticleComponent implements OnInit {
       .delete(comment.id, article.slug)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: deleted => {
+          if (benchFlag('8hdb')) {
+            // conduit-bug-021 (ADR-0022 flag): the list is matched against the comment in the answer,
+            // but a deletion answers 204 with no body, so this throws before the list changes.
+            const { id } = deleted as unknown as Comment;
+            this.comments.update(comments => comments.filter(item => item.id !== id));
+            return;
+          }
           this.comments.update(comments => comments.filter(item => item !== comment));
         },
         error: errors => {

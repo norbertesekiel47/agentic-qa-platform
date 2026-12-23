@@ -42,6 +42,12 @@ export default definePrivateEventHandler(async (event, {auth}) => {
         },
     });
 
+    if (benchFlag('qok3')) {
+        // conduit-bug-020 (ADR-0022 flag): the answer is meant to say how many comments are left, but
+        // the query above never selected them, so this throws once the comment is gone.
+        return {commentsCount: (article as any).comments.length - 1};
+    }
+
     setResponseStatus(event, 204);
     return null;
 });

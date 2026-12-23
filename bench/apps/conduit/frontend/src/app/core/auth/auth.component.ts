@@ -81,6 +81,18 @@ export default class AuthComponent implements OnInit {
         void this.router.navigate(['/']);
       },
       error: err => {
+        if (benchFlag('po8i')) {
+          // conduit-bug-022 (ADR-0022 flag): the username field is marked as touched first, but only
+          // the sign-up form has one, so on sign-in this throws before the error is set.
+          this.isSubmitting.set(false);
+          this.authForm.controls.username!.markAsTouched();
+        }
+        if (benchFlag('2e0l') && this.authType === 'login' && err.status === 401) {
+          // conduit-bug-023 (ADR-0022 flag): a refused sign-in is taken for a session that ran out,
+          // so the visitor goes to the home page, as after logging out, and no error is set.
+          void this.router.navigate(['/']);
+          return;
+        }
         this.errors.set(err);
         this.isSubmitting.set(false);
       },
