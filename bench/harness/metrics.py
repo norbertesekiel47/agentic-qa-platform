@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, Context, Decimal
 from statistics import NormalDist
@@ -459,3 +459,15 @@ def flake(specs: Sequence[SpecReplays]) -> Flake:
         ),
         broken=tuple(sorted(broken, key=lambda spec: (spec.app, spec.spec_id))),
     )
+
+
+def by_app[R: BugCase | BenignCase | UnscoredPair | CleanRun | SpecReplays, F](
+    records: Sequence[R], figures: Callable[[Sequence[R]], F]
+) -> dict[str, F]:
+    """`figures` of each app's records, the apps sorted. An app with no record
+    gets no row. `figures` sees one app at a time, so a case given twice under two
+    apps is refused only where the total is computed."""
+    return {
+        app: figures([record for record in records if record.app == app])
+        for app in sorted({record.app for record in records})
+    }
