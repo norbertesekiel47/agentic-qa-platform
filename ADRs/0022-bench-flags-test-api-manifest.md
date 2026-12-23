@@ -171,3 +171,54 @@ A twin is a `visual: model` copy of a spec, written for the dev split's visual c
   - (c) A plain `div.user-picture` around the picture alone.
   - *Chosen: (c).* It follows `div.comment-list` (ADR-0023): no text, CSS rule, route, flag or data. At 1280 px it measures 920 by 116, and stays that size when the picture is drawn at twice its width.
 - **It changes the clean app's markup and nothing a visitor sees.** Screenshots of the profile page at 390 and 1440 px, with and without the block, are pixel for pixel the same (#381's pull request).
+
+## Amendment (2026-12-23): what the content hash covers, and how the test split runs once (#374)
+
+The 2026-12-10 amendment (D2) asks for a content hash over the test split's cases, and for a runner that refuses `--split test` except from a clean commit whose hashes match, once per manifest version. It leaves open which files are "their toggle checks", where the hash lives, and what counts as a run. `bench/harness/freeze.py` and `bench/harness/starts.py` settle them. bench/README.md's *The test split* has every refusal and the steps.
+
+### The content hash (reading 1)
+
+It covers each test-split case's whole manifest row, the spec files those rows name, `toggle_checks.py` with every harness file it imports, and `checks.Dockerfile` with every file it copies in. It belongs in `bench/manifest.v1.content.sha256`, which #389 commits.
+
+- **The files are found by reading the code, never from a list.** The walk follows every import, inside a function too. It refuses what it can't follow: an import of a folder in `bench/harness` or of anything there that isn't one plain `.py` file, code loaded by name (`importlib`, `runpy`, `__import__`, `exec`, `eval`), a file read (`open`, `read_text`, `read_bytes`), and a `COPY` or `ADD` that isn't of one plain file. A test copies only the found files to an empty folder and runs the checks' `--list` there. The same test fails when one of them is missing.
+  - Turned down: a list of files. A new helper that nobody adds to it would leave the hash without a sign.
+- **The checks image's Dockerfile and requirements are in it,** because they choose the browser that answers. The cost: an update of Playwright after the freeze needs new toggle evidence and a new hash before the test split can run.
+- **Left out on purpose:**
+  - `toggle.py`, `flags.py` and `chromium-seccomp.json`. They start the checks and can't turn "clean" into "planted".
+  - The compiled scripts. The hash of a run's plan covers them.
+  - The apps' own code, their planted changes and their `qa/config.yaml`. D2 doesn't list them. The commit that a results file names pins them, but the hash doesn't show a change made to them after the freeze.
+- **What it can't see.** The walk reads names, so code that hides one, or that changes `sys.path`, gets past it.
+
+### What counts as a run (reading 2)
+
+A run is counted per app and manifest version, from the moment its start record is in place, finished or not. The record is one file in `bench/results/starts/`, committed with the results.
+
+- **Per app,** where D2 says once per manifest version. The command runs one app, so a count for both would make the second app's first run a rerun with a reason.
+- **From the start.**
+  - Turned down: counting only committed results. A run that was stopped after its first bad answers would leave no sign.
+  - A run counts even if Docker then fails. A later moment would need a rule for how much of a run may be seen for free. The steps in bench/README.md say to check the stack first.
+- **A second run needs `--rerun-reason`,** and the results file shows every record. The same reason from the same source is refused, because two runs with one plan would leave a report that belongs to both. "Power cut" twice has to say what was different.
+- **Exactly one of two commands gets the record.** The whole record is written to a temporary file, forced to disk, and linked to its final name, which fails when the name exists. The loser never takes the next number.
+  - Turned down: writing the record in place, where another command can read half of it; and a rename, which replaces the other command's record.
+- **One bad file in the folder, or a missing number, stops both apps.** Nobody can tell which app a bad file belonged to, and a missing number means that a record was deleted.
+
+### Which tree is clean
+
+The clean-tree check on the test split leaves out an untracked file of `bench/results/starts/` when it is a regular file reached through no link, its name matches what is in it, its bytes are exactly what the command writes, and its commit is `HEAD`. Anything else there makes the tree dirty, and so does a record that is staged, or committed and then changed or deleted.
+
+- **Why.** Both apps have to run at one commit. Without this, the first app's record would stop the second app's run, and committing the record would move the commit.
+- **Each reading makes one `git status` call,** so a record that appears while the other app runs can't look like a change. The dev split and the pilot keep the check they had.
+- Turned down:
+  - leaving out the whole folder, which would hide an edited record or any other file in it;
+  - ignoring the records in Git, which would make it easy never to commit one;
+  - counting every uncommitted record as a change. The same app is refused without that, as a second run, and the other app would be stopped for nothing.
+
+### Limits
+
+- The guard stops an accident and a quiet rerun. It can't stop someone who edits this repository: the newest record of an app, deleted by hand before it is committed, leaves nothing behind.
+- A run in another checkout isn't seen until the two meet. Their first records have the same name, so Git then reports a conflict.
+- The split hash and the content hash say that the test cases are the frozen ones. Neither says that nobody has read them. The leakage note of the 2026-12-10 amendment still holds.
+
+**Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before any run of the test split. It accepted reading 2 under the maintainer's permission of that day (*Similar rules in the rest of M3*, in ADR-0015's #373 amendment), and reading 1 as the smallest answer that D2 leaves open. Every other choice here comes from #374's spec. The maintainer is told of the readings and has reviewed none of this.
+
+**Consequences.** #389 commits the content hash, and #397 runs the test split. #430 can find the record of a stopped run from its plan (`starts.record_of`), and #375 can use the same tree check (`starts.read_source`) to measure at the same commit. *Cost impact:* none.
