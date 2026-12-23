@@ -426,9 +426,9 @@ class DetectionByCategoryTest(unittest.TestCase):
 
     def test_each_category_has_its_own_figures_in_the_order_given(self) -> None:
         figures = metrics.detection_by_category(
-            self.CASES, ["js_error", "visual_layout", "functional"]
+            self.CASES, ["js_error", "visual", "functional"]
         )
-        self.assertEqual(list(figures), ["js_error", "visual_layout", "functional"])
+        self.assertEqual(list(figures), ["js_error", "visual", "functional"])
         self.assertEqual(figures["js_error"].detected, metrics.wilson(1, 1))
         self.assertEqual(figures["js_error"].invariants_only, metrics.Count(1, 1))
         self.assertEqual(figures["functional"].detected, metrics.wilson(1, 2))
@@ -436,10 +436,10 @@ class DetectionByCategoryTest(unittest.TestCase):
 
     def test_a_category_with_no_case_has_a_total_of_zero(self) -> None:
         figures = metrics.detection_by_category(
-            self.CASES, ["functional", "js_error", "visual_layout"]
+            self.CASES, ["functional", "js_error", "visual"]
         )
-        self.assertEqual(figures["visual_layout"].detected, metrics.wilson(0, 0))
-        self.assertEqual(figures["visual_layout"].exact, metrics.wilson(0, 0))
+        self.assertEqual(figures["visual"].detected, metrics.wilson(0, 0))
+        self.assertEqual(figures["visual"].exact, metrics.wilson(0, 0))
 
     def test_a_category_that_isnt_listed_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, r"conduit-bug-003.*js_error"):
@@ -449,6 +449,29 @@ class DetectionByCategoryTest(unittest.TestCase):
         twice = [*self.CASES, bug("conduit-bug-001", CAUGHT, category="js_error")]
         with self.assertRaisesRegex(ValueError, r"case given twice.*conduit-bug-001"):
             metrics.detection_by_category(twice, ["functional", "js_error"])
+
+
+class HealAccuracyTest(unittest.TestCase):
+    CASES = (
+        benign("conduit-benign-001", True),
+        benign("conduit-benign-002", True, True),
+        # One pair that didn't heal makes the whole change a miss.
+        benign("conduit-benign-003", True, False),
+    )
+
+    def test_a_change_counts_when_every_pair_healed(self) -> None:
+        rate = metrics.heal_accuracy(self.CASES)
+        self.assertEqual((rate.count, rate.total), (2, 3))
+        self.assertEqual(rate, metrics.wilson(2, 3))
+
+    def test_no_cases_give_a_total_of_zero(self) -> None:
+        self.assertEqual(metrics.heal_accuracy([]), metrics.wilson(0, 0))
+
+    def test_a_case_given_twice_is_refused(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError, r"case given twice.*conduit-benign-001"
+        ):
+            metrics.heal_accuracy([*self.CASES, benign("conduit-benign-001", False)])
 
 
 if __name__ == "__main__":
