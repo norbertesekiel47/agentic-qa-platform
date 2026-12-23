@@ -449,7 +449,12 @@ def review_rows(review: str) -> dict[str, list[tuple[int, str]]] | None:
 
 
 def source_problems(review: str, specs: Sequence[SpecFrontmatter]) -> tuple[str, ...]:
-    if review_rows(review) != {
+    # Only the pilots have fingerprints. Later batches add sections and specs of
+    # their own to the same files, which this doesn't judge.
+    rows = review_rows(review)
+    if rows is None or {
+        name: found for name, found in rows.items() if name in REVIEW_FINGERPRINTS
+    } != {
         name: list(enumerate(hashes)) for name, hashes in REVIEW_FINGERPRINTS.items()
     }:
         return ("REVIEW rows differ",)
@@ -460,6 +465,7 @@ def source_problems(review: str, specs: Sequence[SpecFrontmatter]) -> tuple[str,
             canonical_hash([e.model_dump(mode="json") for e in spec.expect]),
         )
         for spec in specs
+        if spec.id in SPEC_FINGERPRINTS
     )
     expected = Counter(
         (name, len(ROWS[name]), fingerprint)

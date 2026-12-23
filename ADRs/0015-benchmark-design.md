@@ -66,3 +66,26 @@ This settles what each metric counts and how the median heal cost's interval is 
 - **The median heal cost's interval.** TESTING §5 said only "bootstrap CI", where the 2026-09-27 amendment requires every interval to state its method and sidedness. Chosen, as #366 recommends: a percentile bootstrap, two-sided 95%, with 10,000 resamples and the seed recorded.
 - **Why.** The maintainer accepted every recommendation of D3. #366 gives reasons only for the interval (TESTING §5's unstated method) and for heal accuracy (#259; ADR-0025's #229 amendment, under which a benign change that moves a contracted subject ends `inconclusive`, a miss).
 - **Consequences.** #259 scores each pair by these rules, #373 computes the rates and their intervals, #374 writes them to the results files with the bootstrap's seed, and #375 measures flake, with broken scripts apart, and the 10-step time.
+
+## Amendment (2026-12-23): how the metrics read what D3 leaves open (#373)
+
+`bench/harness/metrics.py` computes every rate, count and interval of TESTING.md §5 by the 2026-12-10 amendment's definitions (D3). D3 leaves four points open, and each can change a published number. The example numbers below are arithmetic, not results.
+
+- **Heal costs with no variation get no bounds.** When there is one heal, or every cost is equal (all zero included), the median is reported alone and marked degenerate. Flake never gets a bootstrap, only its two exact bounds.
+  - Turned down: a zero-width interval, which claims a certainty the data doesn't have.
+  - Costs that do vary can still give two equal bounds, when most of them tie: fourteen heals at one cost and a fifteenth at another, for example. Those bounds are reported as they are, and not marked degenerate. They mean that at least 95% of the resampled medians were that one value. They don't mean that every heal costs the same, or that the true median is certain.
+- **A spec that never passes leaves both flake totals, and is listed by app and spec ID.** With one such spec of 30, the totals are 580 replays and 29 specs, so with no flakes the bounds are 0.52% and 9.8%, not 0.50% and 9.5%.
+  - Turned down: keeping it in the totals, which could print 0/600 while a spec never passed.
+- **A case with no scored pair is refused,** so no number is computed until the input is fixed.
+  - Turned down: dropping the case, which turns 34/40 = 85.0% into 34/39 = 87.2%. Also turned down: letting "every pair matches" be true of no pairs, which would count the case as a hit.
+- **The bootstrap's percentile rule and its draws.** For B resampled medians, k is (B + 1) / 40 rounded down, and the bounds are the k-th smallest and the k-th largest. For 10,000 that is the 250th from each end, so each tail drops 249. Each bound is a cost from the sample or the exact midpoint of two. Fewer than 39 medians are refused. Draw d of resample r, both counted from 0, takes the sorted cost whose index is the SHA-256 of `<seed>:<r>:<d>` modulo the number of costs. The bounds therefore depend on neither the costs' order nor the Python release.
+  - Turned down for the ranks: 250 and 9,750, which drop 249 and 250; and interpolation, which can print a value no resample had.
+  - Turned down for the draws: `random.Random(seed)`, which needs a waiver of the lint rule S311.
+- **Acceptance.** The maintainer accepted five rules as written on 2026-12-23: the four above, and the reporting of equal bounds as they are. The question was "Counting rules (#373): do you accept the five rules as written, and may I accept similar rules myself for the rest of M3, listing each one for you?" The reply, to that and two other questions, was "Yes to all of these three please". They saw these summaries of the rules, not this amendment's text:
+  - A spec that never passes is left out of the flakiness figures and listed by name.
+  - If every repair costs the same, or there is only one, the median is printed without a range.
+  - A bug or harmless change with no result stops the calculation.
+  - A median's range comes from 10,000 repeatable random redraws, dropping the 249 lowest and 249 highest.
+  - If costs vary but the range still has zero width, it is printed as it is.
+- **Similar rules in the rest of M3.** The same reply lets the factory orchestrator accept similar counting rules for the rest of M3, each listed to the maintainer. That covers how a figure is counted where D1 to D11 (#366) leave it open, and nothing else.
+- **Consequences.** #259 fills the module's records, #374 passes it every case of the split and prints what it returns, and #375 hands it the replays. The module can't see a case it is never given, so a missing case is #374's to catch.

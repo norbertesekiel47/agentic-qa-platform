@@ -22,6 +22,7 @@ from typing import Any, ClassVar
 
 import manifest
 import roster
+from aqa_core.project import load_config, load_spec
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -330,6 +331,34 @@ class DrawnRosterTest(unittest.TestCase):
             self.assertEqual(twin["batch"], "#381" if batch == "pilot" else batch)
             for case_id in twin["cases"]:
                 self.assertIn(twin["twin_of"], self.data["cases"][case_id]["specs"])
+
+    def test_a_written_twin_differs_from_its_spec_only_in_who_judges_the_look(
+        self,
+    ) -> None:
+        cases, checked = manifest.load(REPO).cases, []
+        for twin in self.data["twin_specs"]:
+            qa = REPO / manifest.APPS / twin["app"] / "qa"
+            config = load_config(qa / "config.yaml")
+            path = qa / f"{twin['id']}.spec.md"
+            if not path.is_file():
+                continue
+            with self.subTest(twin=twin["id"]):
+                original = load_spec(qa / f"{twin['twin_of']}.spec.md", config)
+                want = original.frontmatter.model_dump(mode="json") | {"id": twin["id"]}
+                looks = {
+                    index
+                    for case_id in twin["cases"]
+                    for entry in cases[case_id].expected
+                    if entry.spec == twin["id"]
+                    for index in entry.expect
+                }
+                self.assertTrue(looks, "no case expects anything of it")
+                for index in looks:
+                    want["expect"][index]["visual"] = "model"
+                got = load_spec(path, config).frontmatter.model_dump(mode="json")
+                self.assertEqual(got, want)
+            checked.append(twin["id"])
+        self.assertIn("login-model", checked)
 
     def test_the_readme_names_every_spec_with_cases_of_both_splits(self) -> None:
         readme = (REPO / "bench/README.md").read_text()

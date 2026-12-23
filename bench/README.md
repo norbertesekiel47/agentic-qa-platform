@@ -31,7 +31,7 @@ uv run python bench/harness/toggle.py <app> --cycles 5 # every check on the clea
 uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only that case's flag (repeatable); every check still runs
 
 uv run python bench/harness/pilot.py <app> --out .scratch/<new dir> [--spec <id> ...] [--repeat 3] [--compiled-dir DIR] [--patches DIR]
-uv run python bench/harness/pilot.py conduit --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the committed scripts and the hand-written benign patches
+uv run python bench/harness/pilot.py conduit --spec login --spec read-article --spec post-comment --spec favorite-article --spec publish-article --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the five pilot specs' committed scripts and the hand-written benign patches
 uv run python bench/harness/pilot_read_article.py <dir>/report.json --report .scratch/<new file> [--root DIR]
 ```
 
@@ -85,7 +85,7 @@ uv run aqa replay bench/apps/conduit/qa/read-article.spec.md --url http://127.0.
 
 ### Planting a case
 
-A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't. Now that the draw is public, a row's idea changes only for a reason that would hold whichever split the case is in.
+A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. A twin spec (`visual: model`) is listed only under the cases that the roster's `twin_specs` gives it, never under another case that shows in the spec it copies, and its entry counts only in the verified table: detection, the exact-match rate and heal accuracy leave it out (ADR-0022's 2026-12-23 amendment). An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't. Now that the draw is public, a row's idea changes only for a reason that would hold whichever split the case is in.
 
 An expectation that no check can prove stops its whole spec from compiling, so three kinds need care:
 
@@ -94,6 +94,8 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **An element's look** is proved by `pixel_diff`, which explore compiles once #369 lands. Four bugs need it: conduit-bug-012, medusa-bug-005, medusa-bug-032 and medusa-bug-033. The check targets an element whose size the bug leaves alone, such as the block around it, because a changed size ends the check without a verdict.
 
 ### What the results must say
+
+`harness/metrics.py` is where every figure is computed, with its interval, by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
@@ -118,7 +120,7 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 
 `pilot.py` replays compiled pilot scripts through the strict executor, with no model client, and scores them against the manifest (ADR-0023). It admits every input before its first Docker call: a clean source tree, a new `--out` directory, the stack's variables, the manifest, each selected spec's script (`<compiled-dir>/<id>.json`, by default the app's `qa/.compiled/`) and each patch. Replay starts at the stack's derived origin and is confined to it (`host_origin` from `flags.stack_for`, `http://127.0.0.1:<CONDUIT_BENCH_PORT>` for Conduit, so `http://127.0.0.1:4100` by default): it resets, navigates and acts there alone. The QA project's `base_url` must be the app's default origin (`default_origin`, `http://127.0.0.1:4100` for Conduit) on any port, so a `base_url` naming a moved stack's own port is refused too. Both are compared as `aqa_core` reads origins, so a trailing slash doesn't matter but `localhost` isn't `127.0.0.1`. Test secrets bind for the derived origin, so one bound to `start` follows the stack, and one bound to an explicit origin binds only when the stack is there. A spec's `allowed_origins` and the config's `egress.private_origins` and `egress.subresource_hosts` must be empty, even when a declaration names the stack's own origin or host. Admission refuses any other origin or any nonempty declaration with exit 2 before Docker.
 
-- **Selection.** `--spec ID`, repeatable, picks specs in the order given; without it every spec runs, by ID. The report's `selected` lists them, and `omitted` lists every other spec in the app's QA project, sorted. An omitted spec needs no compiled script and gets no pair. A selected spec with no manifest row under a case still gets one, reported `unscored`.
+- **Selection.** `--spec ID`, repeatable, picks specs in the order given; without it every spec runs, by ID, and the command exits 2 if one has no compiled script or is a `visual: model` twin, so name Conduit's. The report's `selected` lists them, and `omitted` lists every other spec in the app's QA project, sorted. An omitted spec needs no compiled script and gets no pair. A selected spec with no manifest row under a case still gets one, reported `unscored`.
 - **Patches.** `--patches DIR` holds `<case-id>.<spec-id>.json` files, one for each `drift_consistent` row of a selected spec under a dev case. Each one replaces target locators only (ADR-0023's rebinding format), and core's heal-patch validator (`aqa_core.heal_patch`) must allow the change. Any other file refuses the run.
 - **Order.** It builds the images, switches to the clean app and replays each spec `--repeat` times. Then, in case-ID order, it switches to each dev case's flag and replays each spec once. A `drift_consistent` row with a patch also gets a fresh, patched attempt, but only when its original passed or failed only to find a binding. Test-split cases are never switched. The run stops at the first fatal pair.
 - **Ending.** It switches back to the clean app only when nothing stopped short and every attempt's resources are known closed. Otherwise the report says `reservation_release: forbidden`, and whoever holds the stack's reservation reconciles it before releasing it.

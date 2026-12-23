@@ -20,6 +20,8 @@ from aqa_runner import explore_turns, model_router, navigator
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.chat_client import Reply
 from aqa_runner.egress import EgressGate
+from aqa_runner.evaluation import Verified
+from aqa_runner.explore_result import Stop
 from aqa_runner.explore_turns import Turning, take_turns
 from aqa_runner.locator_generation import TargetUses
 from aqa_runner.model_router import ModelCallError
@@ -83,6 +85,10 @@ INTERRUPTED = (
     "did not run: the run stopped: the page reached a host the run doesn't "
     "allow, or an allowed host couldn't be reached"
 )
+
+
+# Why a verifier's call that got no response decided nothing.
+SILENT = "the model gave no response"
 
 
 @pytest.fixture
@@ -819,6 +825,52 @@ def test_no_awaiting_probe_is_read_again_once_the_run_is_interrupted(
 
     assert (reads, context.stops) == ([], [])
     assert context.attempt.offered.awaiting == ("count",)
+
+
+def test_no_awaiting_probe_is_read_again_once_a_tool_call_made_a_stop(
+    app: App, tmp_path: Path
+) -> None:
+    # A verifier's call that got no response stops the run (ADR-0024's #370
+    # amendment), so its turn is the last: no other follows, and none reads
+    # again the probe the attempt's options await (ADR-0025's #193 amendment).
+    check = {"check": "model_verify", "target_meaning": STATUS}
+    plan = PLAN.model_dump(mode="json", exclude_none=True)
+    plan["expectations"][0]["checks"] = [check]
+    asking = tool(
+        "assert_check",
+        lambda m: {"check_id": "a1", "ref": ref(m, "paragraph", "Not saved")},
+    )
+    client = Scripted(asking, asking)
+    reads: list[str] = []
+
+    async def reread() -> str | None:
+        reads.append("count")
+        return None
+
+    async def scenario(attempt: Attempt) -> Turning:
+        context = turning(attempt, client)
+        context.reread = reread
+
+        async def unanswered(*_: object) -> Verified:
+            context.stops.append(Stop("no_response", context.said(SILENT)))
+            return Verified("inconclusive", SILENT)
+
+        attempt.verify = unanswered
+        await take_turns(context)
+        return context
+
+    context = on_app(
+        app,
+        tmp_path,
+        scenario,
+        page="/page/shop",
+        plan=CoveragePlan.model_validate(plan),
+        offered=navigator.Offered(awaiting=("count",)),
+    )
+
+    # Read once, before the turn that made the stop.
+    assert (reads, stops(context)) == (["count"], [("no_response", SILENT)])
+    assert len(client.requests) == 1
 
 
 def test_a_block_during_a_turns_action_ends_the_turns_with_no_further_call(

@@ -5,15 +5,17 @@ browser.
 
 Everything the command line names is resolved first: the spec root, the
 spec and the project config, the start origin and each budget `--budget`
-lays over the config's. A problem with any of them is a spec error (exit 5),
-and so, unless `--plan-only`, is an expectation marked `visual: model`, which
-explore can plan but can't explore or confirm yet (`admission.explorable`).
+lays over the config's. A problem with any of them is a spec error (exit 5).
+An expectation marked `visual: model` is explored too, its `model_verify`
+check judged by the verifier in the attempt (ADR-0024's #370 amendment). Each
+time a script with such a check is published or kept, a warning names it,
+since only the model judges it.
 Then, unless `--force`, a compiled script that is up to date is kept, with
 no model call and no browser: it loads, was compiled from the spec and the
 subject contracts as they are, agrees with them, as replay's contract check
-requires, and is one replay admits. Only a run that will call a model needs
-the provider's key. With `--plan-only`, one call on the navigator role writes
-the plan into the run record, with every response's cost record.
+requires, and is one verified admission admits. Only a run that will call a
+model needs the provider's key. With `--plan-only`, one call on the navigator
+role writes the plan into the run record, with every response's cost record.
 
 Everything this module prints goes through `aqa_cli.common.rendered`, which
 scans the whole text with the run's test secrets once they are bound; a text
@@ -44,7 +46,7 @@ from aqa_core.project import (
     with_budgets,
 )
 from aqa_core.spec import Spec
-from aqa_runner.admission import accepted, explorable
+from aqa_runner.admission import accepted
 from aqa_runner.anthropic_client import (
     KEY_VARIABLE,
     AnthropicClient,
@@ -59,6 +61,7 @@ from aqa_runner.coverage_plan import judge, make_plan
 from aqa_runner.egress_proxy import ListenerUnavailableError
 from aqa_runner.explore import Drivers, Explored
 from aqa_runner.explore import explore as explore_spec
+from aqa_runner.explore_result import model_judged
 from aqa_runner.model_router import ModelCallError, ModelRouter
 from aqa_runner.publication import publication
 from aqa_runner.redaction import NO_SECRETS, Redactor
@@ -355,7 +358,6 @@ def _explore(
     began = time.monotonic()
     try:
         root, spec, config, start = resolve(spec_path, url)
-        explorable(spec)
         config = with_budgets(config, budgets)
         kept = None if force else _kept(root, spec, config)
     except SpecError as error:
@@ -367,6 +369,8 @@ def _explore(
         say(NO_SECRETS, f"up to date {spec_id}: {target}")
         if not kept.confirmed:
             say(NO_SECRETS, _UNCONFIRMED.format(path=target), err=True)
+        if (judged := model_judged(kept, spec)) is not None:
+            say(NO_SECRETS, judged, err=True)
         return
     scan = NO_SECRETS  # until the run's test secrets are bound
     try:
@@ -395,11 +399,12 @@ def _explore(
 def _kept(root: Path, spec: Spec, config: ProjectConfig) -> CompiledScript | None:
     """The spec's compiled script when it is up to date (D21): it loads, and
     was compiled from the spec and the subject contracts as they are, with
-    every target agreeing with them and every step and check one replay
-    admits (`accepted`), as replay requires. None when there is none, or it
-    is stale. Publication compares again under the spec's lock. A link on
-    its way is a spec error, as for exploring; one that can't be read stops
-    the run (15); one that loads but disagrees, or that replay refuses, is a
+    every target agreeing with them and every step and check one verified
+    replay admits (`accepted`), as explore's confirmation admits it
+    (ADR-0024's #370 amendment). None when there is none, or it is stale.
+    Publication compares again under the spec's lock. A link on its way is a
+    spec error, as for exploring; one that can't be read stops the run (15);
+    one that loads but disagrees, or that verified admission refuses, is a
     spec error."""
     try:
         at = publication(root, spec)
@@ -421,7 +426,7 @@ def _kept(root: Path, spec: Spec, config: ProjectConfig) -> CompiledScript | Non
     if problems := contract_problems(script, config):
         stop("spec_error", str(spec.path), _DISAGREES, problems)
     try:
-        accepted(script, spec)
+        accepted(script, spec, mode="verified")
     except SpecError as error:
         stop("spec_error", str(spec.path), _REFUSED, error.problems)
     return script
@@ -461,10 +466,11 @@ def _said(
     compiled script whenever one was published, the run record when the run
     didn't compile, and "non-resumable" whenever a side effect's outcome is
     unknown, whatever the exit (D42), alone if the rest is withheld. Then,
-    on stderr, a published script's warning, each reason the run's document
-    gives and where its egress record is, and exit with the run's code. If
-    the two streams' texts, joined as `2>&1` writes them, spell a bound value,
-    each gets the fallback, and stderr nothing if the fallbacks' join does."""
+    on stderr, an unconfirmed script's warning, each reason the run's document
+    gives, the warning of what only the model judges among them, and where its
+    egress record is, and exit with the run's code. If the two streams' texts,
+    joined as `2>&1` writes them, spell a bound value, each gets the fallback,
+    and stderr nothing if the fallbacks' join does."""
     document = explored.document
     published = document.get("published")
     facts = [f"{seconds:.1f}s", f"${explored.cost}"]

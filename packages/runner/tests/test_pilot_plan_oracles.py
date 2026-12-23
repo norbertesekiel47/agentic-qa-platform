@@ -478,7 +478,11 @@ def test_review_changes_invalidate_the_oracle(change: str) -> None:
     ["added-row", "changed-row", "duplicate-spec", "omitted-spec", "unknown-spec"],
 )
 def test_spec_changes_invalidate_the_oracle(change: str) -> None:
-    specs = [s.frontmatter for s in load_project(QA).specs.values()]
+    # The pilots first: the oracle judges only them, so the change is to one.
+    specs = sorted(
+        (s.frontmatter for s in load_project(QA).specs.values()),
+        key=lambda spec: spec.id not in ROWS,
+    )
     first = specs[0]
     if change == "added-row":
         specs[0] = first.model_copy(update={"expect": (*first.expect, first.expect[0])})
@@ -488,7 +492,7 @@ def test_spec_changes_invalidate_the_oracle(change: str) -> None:
     elif change == "duplicate-spec":
         specs.append(first)
     elif change == "omitted-spec":
-        specs.pop()
+        specs.remove(first)
     else:
         specs[0] = first.model_copy(update={"id": "unknown"})
     assert source_problems((QA / "REVIEW.md").read_text(), specs) == (

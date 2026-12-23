@@ -24,7 +24,8 @@
       "expected": [
         { "spec": "read-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
         { "spec": "favorite-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
-        { "spec": "publish-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+        { "spec": "publish-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
+        { "spec": "follow-author", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
       ]
     },
     "conduit-bug-003": {
@@ -60,7 +61,93 @@
       "flag": "f9ts",
       "summary": "The logo link is stretched over the navbar and covers the header's nav links",
       "expected": [
-        { "spec": "login", "verdict": "expectation_violated", "expect": [4] }
+        { "spec": "login", "verdict": "expectation_violated", "expect": [4] },
+        { "spec": "login-model", "verdict": "expectation_violated", "expect": [4] }
+      ]
+    },
+    "conduit-bug-006": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "conduit-sign-up",
+      "flag": "bq4w",
+      "summary": "Registering a new account fails with HTTP 500",
+      "expected": [
+        { "spec": "register", "verdict": "expectation_violated", "expect": [0, 1, 2, 3], "invariants": ["console_errors", "http_5xx"] }
+      ]
+    },
+    "conduit-bug-007": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "conduit-sign-up",
+      "flag": "7djr",
+      "summary": "Signing up creates the account but leaves the visitor on the sign-up form",
+      "expected": [
+        { "spec": "register", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "conduit-bug-008": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "conduit-settings-save",
+      "flag": "k0vb",
+      "summary": "Saving the settings keeps the old bio",
+      "expected": [
+        { "spec": "update-settings", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "conduit-bug-009": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "conduit-settings-save",
+      "flag": "syj8",
+      "summary": "After saving, the settings page throws a TypeError when the user has no picture",
+      "expected": [
+        { "spec": "update-settings", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "conduit-bug-010": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "conduit-settings-save",
+      "flag": "8gnt",
+      "summary": "The header keeps the old username after the user changes it",
+      "expected": [
+        { "spec": "update-settings", "verdict": "expectation_violated", "expect": [3] }
+      ]
+    },
+    "conduit-bug-011": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "conduit-follow",
+      "flag": "m9y1",
+      "summary": "Following an author answers as if it worked but saves nothing, so their articles never reach Your Feed",
+      "expected": [
+        { "spec": "follow-author", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "conduit-bug-012": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "split": "dev",
+      "family": "conduit-profile-page",
+      "flag": "9jdj",
+      "summary": "The profile page's picture is stretched to twice its width",
+      "expected": [
+        { "spec": "update-settings", "verdict": "expectation_violated", "expect": [4] },
+        { "spec": "update-settings-model", "verdict": "expectation_violated", "expect": [4] }
       ]
     },
     "conduit-benign-001": {
@@ -83,6 +170,28 @@
       "summary": "The article's favorites count moves out of the Favorite button into a label beside it",
       "expected": [
         { "spec": "favorite-article", "verdict": "drift_consistent" }
+      ]
+    },
+    "conduit-benign-003": {
+      "app": "conduit",
+      "kind": "benign",
+      "split": "test",
+      "family": "conduit-settings-save",
+      "flag": "5cqy",
+      "summary": "The settings form's Update Settings button is relabeled Save Changes",
+      "expected": [
+        { "spec": "update-settings", "verdict": "drift_consistent" }
+      ]
+    },
+    "conduit-benign-004": {
+      "app": "conduit",
+      "kind": "benign",
+      "split": "test",
+      "family": "conduit-follow",
+      "flag": "nwc2",
+      "summary": "The Follow button reads Follow @anna instead of Follow anna",
+      "expected": [
+        { "spec": "follow-author", "verdict": "drift_consistent" }
       ]
     }
   }

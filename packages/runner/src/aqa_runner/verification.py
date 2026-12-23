@@ -1,24 +1,29 @@
-"""A verified replay's verifier (ADR-0024's #256 amendment): each `model_verify`
-check whose target resolved comes here (`evaluation.Verify`), in assertion
-order.
+"""A run's verifier (ADR-0024's #256 and #370 amendments): each `model_verify`
+check whose target resolved comes here (`evaluation.Verify`), in a verified
+replay in assertion order (`Verifying`), and in an explore attempt at each
+evaluation of a bound check, `assert_check`'s and each `finish`'s
+(`explore._verifier`).
 
 Unless the run was interrupted, an earlier call got no response or the run's
-`verified_model_usd` is spent, the verifier looks at the page once: an
-accessibility snapshot, in which it finds the ref of the very element the
-target resolved to, then the check's evidence in `verified/assertion-<index>/`,
-the snapshot and the page's masked screenshot among it (`evidence`). Only when
-both the ref and the screenshot are there does it send the verifier role the
+spend is gone, the verifier looks at the page once: an accessibility
+snapshot, in which it finds the ref of the very element the target resolved
+to, then the check's evidence in the folder its run gives the look
+(`Verifier.place`): a verified replay's `verified/assertion-<index>/`, an
+explore attempt's `verified/<check id>-<k>/` in its part, the snapshot and
+the page's masked screenshot among it (`evidence`). Only when both the ref
+and the screenshot are there does it send the verifier role the
 expectation's text, the two references and that screenshot
 (`verifier.verify_request`), never the snapshot, and read what the reply
 decides (`verifier.judged`). Each priced response is on disk in `costs.jsonl`
-before anything else runs (`Spending`). A call that got no response, or whose
-cost line isn't on disk, is a stop of the whole run, and no later call is
-made."""
+before anything else runs (`Spending`), its mode the run's kind: `verified`,
+out of `verified_model_usd`, or `explore`, out of `model_usd`. A call that got
+no response, or whose cost line isn't on disk, is a stop of the whole run,
+and no later call is made."""
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Final
+from typing import Final, Literal
 
 from aqa_core.compiled import CompiledScript, ModelVerify
 from aqa_core.spec import Spec
@@ -40,8 +45,8 @@ from aqa_runner.model_turns import (
     unspelled,
 )
 from aqa_runner.redaction import Redacted, Redactor
-from aqa_runner.replay_result import Stop, Stoppage
-from aqa_runner.run_record import UnrecordedCostError
+from aqa_runner.replay_result import Stop
+from aqa_runner.run_record import RunRecord, UnrecordedCostError
 from aqa_runner.verifier import VerifierVerdict, judged, verify_request
 
 # Why the verifier wasn't called, in fixed words.
@@ -53,6 +58,8 @@ INCOMPLETE: Final = (
     "an earlier verifier call's cost line isn't on disk, so the verifier wasn't called"
 )
 SPENT: Final = "the verified budget ran out, so the verifier wasn't called"
+# Explore's, whose calls spend the run's own budget, `model_usd` (#370).
+EXPLORE_SPENT: Final = "the run's spend budget ran out, so the verifier wasn't called"
 NO_REF: Final = (
     "the target's element has no ref in the page's snapshot, so the verifier "
     "wasn't called"
@@ -67,28 +74,32 @@ _AFTER: Final = Asked(after=True, sent=True)
 # `(ref=` (`snapshot_refs.as_text`).
 _REF: Final = re.compile(r"\[ref=(e[0-9]+)\]")
 
+# The stops of the whole run a verifier's call can hit.
+type VerifierStop = Literal["no_response", "record_error"]
+
 
 @dataclass
-class Verifying:
-    """One verified run's verifier: its router and spend, the spec and the
-    script it replays, whether the run is interrupted yet, and the bound on
-    each look at the page. `verify` is what the run's evaluation hands each
-    `model_verify` check. `stops` are the stops of the whole run its calls hit,
-    and once one is hit no call is made."""
+class Verifier:
+    """One run's verifier, whichever kind of run it is in: its router and
+    spend, the spec whose expectations it checks, whether the run is
+    interrupted yet, the bound on each look at the page, the cost mode its
+    calls are priced under, the run's kind, and why it makes no call once the
+    spend is gone, in that run's words. `place` gives the record and folder a
+    look at a check is saved in, asked only once nothing stops the look, and
+    `stopped` keeps each stop of the whole run its calls hit as the run's;
+    once one is hit, no call is made. `verify` is what the run's evaluation
+    hands each `model_verify` check."""
 
     router: ModelRouter
     spending: Spending
     spec: Spec
-    script: CompiledScript
     interrupted: Callable[[], bool]
     seconds: float
-    stops: list[Stop] = field(default_factory=list)
+    mode: Literal["verified", "explore"]
+    spent: str
+    place: Callable[[ModelVerify], tuple[RunRecord, str]]
+    stopped: Callable[[VerifierStop, Redacted], None]
     _silenced: str | None = field(default=None, init=False)
-
-    @property
-    def _indexes(self) -> Mapping[str, int]:
-        # An assertion's id may hold `/`, so its folder is named by its index.
-        return {check.id: index for index, check in enumerate(self.script.assertions)}
 
     async def verify(
         self, session: BrowserSession, check: ModelVerify, element: ElementHandle
@@ -99,12 +110,12 @@ class Verifying:
         evaluated (`evaluation.evaluate`)."""
         if (unasked := self._unasked()) is not None:
             return Verified("inconclusive", unasked)
-        folder = f"verified/assertion-{self._indexes[check.id]}"
+        record, folder = self.place(check)
         seconds = self.seconds
         snapshot = await bounded(looked(session.snapshot, seconds), seconds)
         ref = await bounded(_ref_of(session, snapshot, element), seconds)
         saved = await capture_evidence(
-            self.spending.record, session, folder, None, snapshot, asked=_AFTER
+            record, session, folder, None, snapshot, asked=_AFTER
         )
         shot = saved.after
         verdict = await self._asked(session, check, ref, shot)
@@ -147,7 +158,7 @@ class Verifying:
         try:
             routed = await self.router.call(
                 "verifier",
-                "verified",
+                self.mode,
                 messages,
                 schema=VerifierVerdict,
                 spend=self.spending.spend(),
@@ -165,16 +176,64 @@ class Verifying:
         if self._silenced is not None:
             return self._silenced
         if self.spending.left <= 0:
-            return SPENT
+            return self.spent
         return None
 
-    def _stopped(self, outcome: Stoppage, reason: str, later: str) -> Verified:
+    def _stopped(self, outcome: VerifierStop, reason: str, later: str) -> Verified:
         """Stop the run on `outcome`, for `reason`, which is also the check's,
         and give `later` as why no later check calls the verifier."""
         scanned: Redacted = self.spending.record.redactor.redact(reason)
-        self.stops.append(Stop(outcome, scanned))
+        self.stopped(outcome, scanned)
         self._silenced = later
         return Verified("inconclusive", scanned)
+
+
+@dataclass
+class Verifying:
+    """One verified run's verifier (`Verifier`): its router and spend, the
+    spec and the script it replays, whether the run is interrupted yet, and
+    the bound on each look at the page. Its calls are priced as `verified`,
+    out of `verified_model_usd`, and each look at a check is saved in
+    `verified/assertion-<index>/` of the spend's record. `verify` is what the
+    run's evaluation hands each `model_verify` check. `stops` are the stops of
+    the whole run its calls hit, and once one is hit no call is made."""
+
+    router: ModelRouter
+    spending: Spending
+    spec: Spec
+    script: CompiledScript
+    interrupted: Callable[[], bool]
+    seconds: float
+    stops: list[Stop] = field(default_factory=list)
+    _verifier: Verifier = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._verifier = Verifier(
+            self.router,
+            self.spending,
+            self.spec,
+            self.interrupted,
+            self.seconds,
+            "verified",
+            SPENT,
+            self._place,
+            self._stopped,
+        )
+
+    async def verify(
+        self, session: BrowserSession, check: ModelVerify, element: ElementHandle
+    ) -> Verified:
+        """What `check` comes to, its target resolved to `element`
+        (`Verifier.verify`)."""
+        return await self._verifier.verify(session, check, element)
+
+    def _place(self, check: ModelVerify) -> tuple[RunRecord, str]:
+        # An assertion's id may hold `/`, so its folder is named by its index.
+        indexes = {each.id: index for index, each in enumerate(self.script.assertions)}
+        return self.spending.record, f"verified/assertion-{indexes[check.id]}"
+
+    def _stopped(self, outcome: VerifierStop, reason: Redacted) -> None:
+        self.stops.append(Stop(outcome, reason))
 
 
 async def _ref_of(
