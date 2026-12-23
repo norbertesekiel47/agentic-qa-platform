@@ -2393,13 +2393,13 @@ The budget is the explore run's `model_usd` (choice 1), confirmed by the maintai
 The orchestrator asked: "**#405:** land it as is (A), land it with a printed warning that names the checks only the model judged (B, my pick), or hold it until #401 (C)? Do you also accept the four choices it records?" The maintainer replied: "Go with whatever you recommend".
 
 1. *What explore does when the verifier may have obeyed the page.* (A) Land it as is; (B) land it with a printed warning that names the checks only the model judged; (C) hold it until #401. Chosen: B, the orchestrator's pick.
-2. *The four choices are accepted,* in the words the maintainer was given:
+2. *The four choices are accepted.* This list is a shorter paraphrase, with the same meaning, of what the maintainer read on 2026-12-22:
    1. The model judges again at every evaluation (choice 3).
    2. The confirmation never counts a model-judged check as passed (choice 4).
    3. Explore saves a masked screenshot per check and sends it to the judging model (choice 5, and ADR-0033's #370 amendment).
    4. The AGENTS.md §6 strict-replay rule now says model-assisted checks run in `verified` mode and in explore's attempt.
 
-The maintainer saw these summaries, not this amendment's text or ADR-0033's, and hasn't answered #401.
+The maintainer read that longer text, not this amendment's or ADR-0033's, and hasn't answered #401.
 
 ## Amendment (2026-12-22): the verifier-aimed pages' recorder cases and promotion rules (#371)
 
