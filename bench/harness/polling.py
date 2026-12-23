@@ -14,7 +14,7 @@ class NotSettledError(Exception):
     pass
 
 
-def settled(read: Callable[[], int], quiet: float = 1.0, timeout: float = 10.0) -> int:
+def settled[T](read: Callable[[], T], quiet: float = 1.0, timeout: float = 10.0) -> T:
     """``read()``'s value once it has stayed the same for ``quiet`` seconds."""
     deadline = time.monotonic() + timeout
     value, since = read(), time.monotonic()

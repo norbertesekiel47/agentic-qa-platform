@@ -49,6 +49,12 @@
               </a>
             </li>
           }
+
+          @if (logOutHere) {
+            <li class="nav-item">
+              <a class="nav-link" routerLink="/" (click)="logout()"> Log out </a>
+            </li>
+          }
         </ul>
       }
 
