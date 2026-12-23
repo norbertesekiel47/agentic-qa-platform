@@ -30,7 +30,7 @@ from pydantic_core import PydanticSerializationError
 
 from aqa_runner import reasons
 from aqa_runner.admission import Targeted, admissible
-from aqa_runner.binding import is_among, same_control, same_element
+from aqa_runner.binding import is_among, labelled_control, same_element
 from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
@@ -141,13 +141,15 @@ type At = StepAt | AssertionAt
 @dataclass(frozen=True)
 class Drift:
     """Where a replay paused, for its repair: a deep copy of what drifted;
-    each locator's miss, which says whether its target is covered (`covered`);
-    a deep copy of the script in use, the committed one or an earlier
-    repair's, so an edit to either reaches nothing replay holds; the live
-    session, which the repair observes through and dispatches nothing with;
-    and whether something has interrupted the run by now."""
+    whether that is a step an earlier repair inserted; each locator's miss,
+    which says whether its target is covered (`covered`); a deep copy of the
+    script in use, the committed one or an earlier repair's, so an edit to
+    either reaches nothing replay holds; the live session, which the repair
+    observes through and dispatches nothing with; and whether something has
+    interrupted the run by now."""
 
     at: At
+    inserted: bool
     misses: tuple[Miss, ...]
     script: CompiledScript
     session: BrowserSession
@@ -264,6 +266,8 @@ class Handing:
             offered = await self.repair(
                 Drift(
                     deepcopy(at),
+                    isinstance(at, StepAt)
+                    and all(step.seq != at.step.seq for step in self.committed.steps),
                     misses,
                     in_use.model_copy(deep=True),
                     self.session,
@@ -462,8 +466,9 @@ async def _refusal(
         page.locator("css=select"), element
     ):
         return _NOT_A_SELECT
+    # A repair inserts neither of these.
     if (step.side_effect or isinstance(step, FillSecret)) and not await _found_alone(
-        page, element, committed, use_of(step)
+        page, element, committed, use_of(step, inserted=False)
     ):
         return _UNANCHORED
     return None
@@ -500,24 +505,32 @@ async def found_by_the_script(
 ) -> Literal["element", "control"] | None:
     """What some locator of a target of `script`, alone, under that target's
     own contract, finds for an assertion, which needs it attached, not
-    actionable (ADR-0024's #335 amendment): `element` itself, or an element a
-    click on which presses the same control as one on `element`, through that
-    control's label (`binding.same_control`, ADR-0025's #409 amendment). None
-    when no locator finds either. A heal adds a target only for an element none
-    finds, so it never names a committed target's element under a new name,
-    never presses its control before its own step does, and never picks the
-    covered target itself."""
-    for target in script.targets.values():
-        for locator in target.locators:
-            alone = target.model_copy(update={"locators": (locator,)})
-            found = await resolve(page, alone, "assertion")
-            if isinstance(found, Resolved):
-                try:
-                    if await same_control(element, found.element):
-                        same = await same_element(element, found.element)
-                        return "element" if same else "control"
-                finally:
-                    await found.element.dispose()
+    actionable (ADR-0024's #335 amendment): `element` itself, or the control of
+    the label that `element` is, or sits in (`binding.labelled_control`), since
+    a committed click may act on a control hidden under its label (ADR-0025's
+    #409 amendment). None when no locator finds either. A heal adds a target
+    only for an element none finds, so it never names a committed target's
+    element under a new name, never clicks the label of a control one names,
+    and never picks the covered target itself."""
+    control = await labelled_control(element)
+    try:
+        for target in script.targets.values():
+            for locator in target.locators:
+                alone = target.model_copy(update={"locators": (locator,)})
+                found = await resolve(page, alone, "assertion")
+                if isinstance(found, Resolved):
+                    try:
+                        if await same_element(element, found.element):
+                            return "element"
+                        if control is not None and await same_element(
+                            control, found.element
+                        ):
+                            return "control"
+                    finally:
+                        await found.element.dispose()
+    finally:
+        if control is not None:
+            await control.dispose()
     return None
 
 

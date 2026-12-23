@@ -50,14 +50,9 @@ _CONTROLS = (
     "a[*|href], area[href], img[usemap], button, input, select, textarea, summary, "
     "label, iframe, embed, object, audio[controls], video[controls]"
 )
-# What, inside a label, takes a click for itself, so that Chromium never passes
-# it on to the label's control. Leaving one out only makes `same_control` say
-# yes too often.
-_OWN_CLICK = "a[*|href], button, input, select, textarea, summary"
 
 ENGINE = "aqa-binding"
-SCRIPT = (
-    """(() => {
+SCRIPT = """(() => {
     const held = new Map();
     // A form's named controls override DOM properties on the form itself, in
     // every world, so page nodes are read only through prototype natives. Each
@@ -202,15 +197,11 @@ SCRIPT = (
         if (!hit || !contains(label, hit)) return [];
         return onAnotherControl(hit, pointOf(label), [label, control]) ? [] : [label];
     };
-    // What a click on `e` presses in the end: the control of the label it is or
-    // is in, unless something on the way up to that label takes the click for
-    // itself, and otherwise `e`.
-    const pressed = (e) => {
-        for (let at = e; at; at = above(at)) {
-            if (fits(at, "label")) return labelled(at) ?? e;
-            if (fits(at, $OWN_CLICK)) return e;
-        }
-        return e;
+    // The control of the label that `e` is, or sits in, or none.
+    const controlOf = (e) => {
+        while (e && !fits(e, "label")) e = above(e);
+        const control = e && labelled(e);
+        return control ? [control] : [];
     };
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
@@ -220,14 +211,13 @@ SCRIPT = (
         if (verb === "hold") { held.set(token, root); return []; }
         if (verb === "drop") { held.delete(token); return []; }
         if (verb === "is") return held.get(token) === root ? [root] : [];
-        if (verb === "presses") { const first = held.get(token);
-            return first && pressed(first) === pressed(root) ? [root] : []; }
         if (verb === "within") { const a = held.get(token); return a && a !== root &&
             isConnected(a) && ownerDocument(a) === document && contains(a, root) ? [root] : []; }
         if (verb === "regions") return matches(document, token);
         if (verb === "shown") return visible(root) ? [root] : [];
         if (verb === "document") return [document];
         if (verb === "label") return labelOf(root);
+        if (verb === "control") return controlOf(root);
         if (verb === "point") {
             const found = elementFromPoint(document, Number(token), Number(region));
             return found ? [found] : [];
@@ -242,9 +232,8 @@ SCRIPT = (
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()""".replace("$CONTROLS", json.dumps(_CONTROLS))
-    .replace("$OWN_CLICK", json.dumps(_OWN_CLICK))
-    .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
+})()""".replace("$CONTROLS", json.dumps(_CONTROLS)).replace(
+    "$ROLES", json.dumps(sorted(NAMED_ROLES))
 )
 
 # A chain's last part keeping the elements that show, by the engine's own
@@ -305,22 +294,6 @@ async def same_element(first: ElementHandle, other: ElementHandle) -> bool:
         await _forget(first, token, sys.exception())
 
 
-async def same_control(first: ElementHandle, other: ElementHandle) -> bool:
-    """Whether a click on `other` presses what one on `first` does: they are
-    one element, or a label takes one click or both to the same control
-    (ADR-0025's #409 amendment). An element in a label presses that label's
-    control, unless a link or a control of its own is in between. The engine
-    holds `first` under a fresh token and answers `presses:` for `other`, in
-    the utility world, so the page's scripts can't. The hold is dropped on
-    every exit; a cancellation stays raised."""
-    token = secrets.token_hex(16)
-    try:
-        await _query(first, f"hold:{token}")
-        return await _passes(other, f"presses:{token}")
-    finally:
-        await _forget(first, token, sys.exception())
-
-
 async def is_among(found: PlaywrightLocator, element: ElementHandle) -> bool:
     """Whether `element` is one of those `found` matches: the engine holds it
     under a fresh token and answers `is:` for each match, in the utility
@@ -357,6 +330,14 @@ async def label_for_click(control: ElementHandle) -> ElementHandle | None:
         return None
     await kind.dispose()
     return next(iter(await _query(control, "label:")), None)
+
+
+async def labelled_control(element: ElementHandle) -> ElementHandle | None:
+    """The control of the label that `element` is, or sits in, the innermost
+    one, or None when there is none (ADR-0025's #409 amendment): one read in
+    the utility world, through natives the engine captured, so the page's
+    scripts can't answer."""
+    return next(iter(await _query(element, "control:")), None)
 
 
 async def within(ancestor: ElementHandle, element: ElementHandle) -> bool:

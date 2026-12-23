@@ -79,7 +79,7 @@ from aqa_runner.evidence import (
     save_crop,
 )
 from aqa_runner.invariants import InvariantResult, invariant_results
-from aqa_runner.locators import Miss, Resolved, use_of
+from aqa_runner.locators import Miss, Resolved, StepUse, use_of
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.repairs import (
@@ -823,11 +823,14 @@ async def _run_targeted(
     closed there unless `step` is a replay-safe click a repair inserted, the one
     step the heal-patch validator lets act on it
     (`repairs.added_target_refusal`); that click is judged once it settled
-    (`_shown`). Any step a repair inserted fails before its intent while the
+    (`_shown`), and acts on the element itself, never through a label
+    (`use_of`). Any step a repair inserted fails before its intent while the
     session has a tunnel open (`_dispatched_unless_tunnelled`)."""
     budget = run.setup.config.budgets.resolve_seconds
+    inserted = all(each.seq != step.seq for each in run.committed.steps)
+    use = use_of(step, inserted=inserted)
     try:
-        found = await look_for(session, run.evaluation, step.target, use_of(step))
+        found = await look_for(session, run.evaluation, step.target, use)
     except (Error, PolicyEventError) as error:
         # A look the session refused (a page off the allowed origins), or
         # Playwright's general error type (a crashed page): nothing was
@@ -837,7 +840,6 @@ async def _run_targeted(
         return StepResult(step.seq, "drifted", misses=found.misses)
     committed = run.committed.targets.get(step.target)
     if committed is None:
-        inserted = all(each.seq != step.seq for each in run.committed.steps)
         refused = added_target_refusal(
             step, inserted=inserted, redactor=session.redactor
         )
@@ -867,7 +869,7 @@ async def _run_targeted(
             step.target,
             found.locator_index,
         ),
-        lambda: _targeted(session, step, found.element, run.secrets),
+        lambda: _targeted(session, step, found.element, run.secrets, use),
     )
 
 
@@ -887,11 +889,13 @@ def _targeted(
     step: Targeted,
     element: ElementHandle,
     secrets: Mapping[str, BoundSecret],
+    use: StepUse,
 ) -> Awaitable[Window]:
     """`step`'s action on `element`, its target's, through the session;
-    a `fill_secret` with the secret of that name, bound for the run."""
+    a `click` for `use`, the step's, and a `fill_secret` with the secret of
+    that name, bound for the run."""
     if isinstance(step, Click):
-        return session.click(element)
+        return session.click(element, use)
     if isinstance(step, Fill):
         return session.fill(element, step.value)
     if isinstance(step, FillSecret):

@@ -37,8 +37,9 @@ from aqa_runner.binding import (
     same_element,
 )
 
-# What a step does to its target's element: click it, or anything else that
-# needs the element itself. Only a click may go through a control's label.
+# What a step does to its target's element: click it, or anything that needs
+# the element itself, such as a fill, or a click a heal inserted. Only a
+# "click" may go through a control's label.
 type StepUse = Literal["click", "action"]
 # What the target is for: an element a step acts on, an element an
 # assertion checks, or an element a negative check (not_visible) expects
@@ -102,9 +103,11 @@ def acts(use: Use) -> bool:
     return use in ("click", "action")
 
 
-def use_of(step: Step) -> StepUse:
-    """What `step` puts its target to."""
-    return "click" if isinstance(step, Click) else "action"
+def use_of(step: Step, *, inserted: bool) -> StepUse:
+    """What `step` puts its target to. A click a repair `inserted` needs the
+    element itself: only a committed one goes through a label (ADR-0025's #409
+    amendment)."""
+    return "click" if isinstance(step, Click) and not inserted else "action"
 
 
 # A private-use glyph that Chromium puts into an accessible name, from an

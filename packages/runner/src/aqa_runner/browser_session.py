@@ -43,6 +43,7 @@ from aqa_runner.locators import (
     Absent,
     Resolved,
     Shown,
+    StepUse,
     Unresolved,
     Use,
     rendered_text,
@@ -369,17 +370,19 @@ class BrowserSession:
             await self._require_allowed_page()
             return window
 
-    async def click(self, element: ElementHandle) -> Window:
+    async def click(self, element: ElementHandle, use: StepUse = "click") -> Window:
         """Click `element`, from `locate` or `resolve`, once the page and the
         element's frame are checked, and Playwright will check what its click
         hits. A radio or checkbox that is hidden under its own label is
         clicked through that label (`binding.label_for_click`), once the label
         is checked the same way; Playwright's `Error` says the click didn't
-        reach the control, and nothing is clicked again."""
+        reach the control, and nothing is clicked again. For the use "action",
+        a step's a repair inserted (`locators.use_of`), only `element` is ever
+        clicked."""
         async with self._turn:
             await self._require_actionable(element)
             await self._require_hit_check(element)
-            label = await label_for_click(element)
+            label = await label_for_click(element) if use == "click" else None
             if label is not None:
                 try:
                     return await self._click_through(label, element)
