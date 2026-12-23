@@ -1,15 +1,17 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
 installs no Enterprise Edition package, nothing but the gateway is reachable
-from the host or can reach out of the Compose network, and the storefront runs
-with no privilege and no volume. The running stack is checked by
-bench/apps/medusa/verify.py and verify_browser.py, whose output is the evidence
-in the pull requests that added them.
+from the host or can reach out of the Compose network, the storefront runs
+with no privilege and no volume, and BENCH_FLAGS and the stack's two variables
+reach the places they must (ADR-0022). The running stack is checked by
+bench/apps/medusa/verify.py, verify_browser.py and verify_flags.py, whose
+output is the evidence in the pull requests that added them.
 
 Run: uv run pytest bench/harness/test_medusa_stack.py
 """
 
 from __future__ import annotations
 
+import subprocess
 import unittest
 from typing import Any, cast
 
@@ -72,3 +74,88 @@ class LeastPrivilegeTest(unittest.TestCase):
         self.assertNotIn("privileged", storefront)
         # A volume would carry Next.js's caches past a recreate, which is the full reset.
         self.assertNotIn("volumes", storefront)
+
+
+class VariablesTest(unittest.TestCase):
+    """What compose.yaml takes from the environment. Compose reads `${NAME:-x}`
+    as x when NAME is unset or empty."""
+
+    def setUp(self) -> None:
+        text = (APP / "compose.yaml").read_text()
+        self.compose = cast("dict[str, Any]", strict_yaml.parse(text))
+        self.services: dict[str, dict[str, Any]] = self.compose["services"]
+
+    def test_the_flags_reach_the_backend_and_the_storefront_only(self) -> None:
+        environments = {n: s.get("environment", {}) for n, s in self.services.items()}
+        reached = {
+            name: environment["BENCH_FLAGS"]
+            for name, environment in environments.items()
+            if "BENCH_FLAGS" in environment
+        }
+        value = "${BENCH_FLAGS:-}"
+        self.assertEqual(reached, {"backend": value, "storefront": value})
+        # No build argument or label carries the list either.
+        self.assertEqual(str(self.compose).count("BENCH_FLAGS"), 4)
+
+    def test_the_project_has_its_variable_and_default(self) -> None:
+        self.assertEqual(self.compose["name"], "${MEDUSA_BENCH_PROJECT:-medusa-bench}")
+
+    def test_the_port_reaches_every_place_that_names_the_origin(self) -> None:
+        port = "${MEDUSA_BENCH_PORT:-4200}"
+        origin = f"http://127.0.0.1:{port}"
+        self.assertEqual(self.services["gateway"]["ports"], [f"127.0.0.1:{port}:80"])
+        backend = self.services["backend"]["environment"]
+        for name in ("STORE_CORS", "ADMIN_CORS", "AUTH_CORS"):
+            self.assertEqual(backend[name], origin, name)
+        args = self.services["storefront"]["build"]["args"]
+        for name in ("NEXT_PUBLIC_MEDUSA_BACKEND_URL", "NEXT_PUBLIC_BASE_URL"):
+            self.assertEqual(args[name], origin, name)
+        # And nothing names the port without its variable.
+        self.assertEqual(str(self.compose).count("4200"), 6)
+
+
+class StartCheckTest(unittest.TestCase):
+    """docker/bench-flags.sh, the entrypoint of the backend's and the
+    storefront's images: a container never starts with a list it can't honour."""
+
+    ACCEPTED = ("", "k3q9", "k3q9,h3k8")
+    REFUSED = (
+        *("K3Q9", "k3q", "k3q9,", ",k3q9", "k3q9,,h3k8", "k3q9;h3k8"),
+        *(" k3q9", "*", "</script>", "k3q9\nh3k8"),
+    )
+
+    def start(self, environment: dict[str, str]) -> tuple[int, str, str]:
+        """The exit code, stdout and stderr of the image's command run through it."""
+        script = str(APP / "docker" / "bench-flags.sh")
+        done = subprocess.run(
+            ["sh", script, "echo", "started with", "two  spaces"],
+            env={"PATH": "/usr/bin:/bin", **environment},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+    def test_a_valid_list_runs_the_command_as_it_was_given(self) -> None:
+        for environment in ({}, *({"BENCH_FLAGS": value} for value in self.ACCEPTED)):
+            with self.subTest(environment=environment):
+                self.assertEqual(
+                    self.start(environment), (0, "started with two  spaces\n", "")
+                )
+
+    def test_any_other_list_exits_1_without_running_the_command(self) -> None:
+        for value in self.REFUSED:
+            with self.subTest(value=value):
+                code, out, err = self.start({"BENCH_FLAGS": value})
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("BENCH_FLAGS", err)
+
+    def test_it_is_the_entrypoint_of_both_images(self) -> None:
+        for name in ("backend", "storefront"):
+            dockerfile = (APP / "docker" / f"{name}.Dockerfile").read_text()
+            copied = "COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags"
+            self.assertIn(copied, dockerfile.splitlines())
+            entrypoints = [
+                line for line in dockerfile.splitlines() if "ENTRYPOINT" in line
+            ]
+            self.assertEqual(entrypoints, ['ENTRYPOINT ["bench-flags"]'])
