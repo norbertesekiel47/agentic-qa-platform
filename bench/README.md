@@ -30,6 +30,8 @@ uv run python bench/harness/flags.py selftest <app>    # alternate the reserved 
 uv run python bench/harness/toggle.py <app> --cycles 5 # every check on the clean app and under each case's flag
 uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only that case's flag (repeatable); every check still runs
 
+uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below)
+
 uv run python bench/harness/pilot.py <app> --out .scratch/<new dir> [--spec <id> ...] [--repeat 3] [--compiled-dir DIR] [--patches DIR]
 uv run python bench/harness/pilot.py conduit --spec login --spec read-article --spec post-comment --spec favorite-article --spec publish-article --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the five pilot specs' committed scripts and the hand-written benign patches
 uv run python bench/harness/pilot_read_article.py <dir>/report.json --report .scratch/<new file> [--root DIR]
@@ -46,7 +48,7 @@ Two variables choose Conduit's Compose project and the frontend's host port, so 
 | `CONDUIT_BENCH_PROJECT` | `conduit-bench` | A Compose project name: lowercase ASCII letters, digits, `-` and `_`, starting with a letter or digit |
 | `CONDUIT_BENCH_PORT` | `4100` | A port from 1 to 65535 in ASCII digits, with no sign, space or leading zero |
 
-The stack's network is `<project>_default` and its origin `http://127.0.0.1:<port>`, still bound to loopback. `flags.py`, `toggle.py`, `pilot.py` and `pilot_read_article.py` read both variables each time they look the stack up, and refuse an invalid value before any Docker call with a message that names the variable and never quotes the value. Every Compose call they make carries `COMPOSE_PROJECT_NAME` and `CONDUIT_BENCH_PORT` set to the checked values. So the harness ignores a `COMPOSE_PROJECT_NAME` in your shell, and a `.env` file in the app's directory can't move the stack it acts on; a plain `docker compose` you run yourself still reads both. A project name builds and tags its own images (`<project>-backend` and `<project>-frontend`), so build once under each new name, and `docker compose down --rmi local` under the same variables removes them.
+The stack's network is `<project>_default` and its origin `http://127.0.0.1:<port>`, still bound to loopback. `flags.py`, `toggle.py`, `run.py`, `pilot.py` and `pilot_read_article.py` read both variables each time they look the stack up, and refuse an invalid value before any Docker call with a message that names the variable and never quotes the value. Every Compose call they make carries `COMPOSE_PROJECT_NAME` and `CONDUIT_BENCH_PORT` set to the checked values. So the harness ignores a `COMPOSE_PROJECT_NAME` in your shell, and a `.env` file in the app's directory can't move the stack it acts on; a plain `docker compose` you run yourself still reads both. A project name builds and tags its own images (`<project>-backend` and `<project>-frontend`), so build once under each new name, and `docker compose down --rmi local` under the same variables removes them.
 
 ```bash
 # Shell A
@@ -95,9 +97,11 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 
 ### What the results must say
 
-`harness/metrics.py` is where every figure is computed, with its interval, by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
+`harness/scoring.py` judges each finished `aqa run` against its manifest row, and `harness/metrics.py` is where every figure is computed, with its interval, both by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
+- **Repeated runs** are reported with both outcomes. A run is repeated once, and only when it gave no answer (TESTING.md §5, *How a finished run scores*).
+- **Pairs with no row and no answer** are listed apart from the off-target findings, and are in neither their count nor their total. A case's manifest entry omits the spec, and neither run of it gave an answer.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
 - **Specs with cases from both splits.** In Conduit: `update-settings`, `follow-author`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`. A runner fix made on a dev case in one of them can also help its test cases.
 - **Mechanisms in both splits.** A family keeps one user action's cases together, not one kind of fault, so similar faults sit on both sides. Two pairs are closest, the dev case first: an element stretched over controls (conduit-bug-005 and conduit-bug-014), and text in a gray too light to read (conduit-bug-025 and medusa-bug-027). Both splits also have requests that fail with HTTP 500, TypeErrors thrown after an action worked, TypeErrors that stop one, actions that leave the visitor on a page they should leave, and steps that lead to the wrong page.
@@ -117,6 +121,62 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 - **Medusa's order transfer, email verification and contact pages.** They need email or a second account, or are fixed text.
 - **Other forms of a kind already covered**, left out to keep to 17 Medusa and 13 Conduit specs: Medusa's registration, profile edits, address removal, option filter and language choice; and Conduit's unfavorite, unfollow, Favorited Articles tab and errors on the sign-up and article forms.
 
+## Benchmark run
+
+`run.py` runs an app's dev split through `aqa run`'s path and scores it with `harness/scoring.py` (#428; ADR-0015's #428 amendment has the choices and what was turned down). It makes a paid model call whenever a run tries to heal, up to `--max-usd` and one call's responses. A full Conduit run is refused until each spec that isn't a twin has a compiled script (#390), so until then name the specs:
+
+```bash
+uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out .scratch/<new dir> --case conduit-benign-001 --case conduit-benign-002 --spec post-comment --spec favorite-article
+```
+
+That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0.60 USD (*Money*, below). Like `aqa run`, it reads the provider key from `ANTHROPIC_API_KEY` and each test secret from its `AQA_SECRET_<NAME>` variable, for Conduit `AQA_SECRET_TEST_PASSWORD` (apps/conduit/README.md has the fixture's password).
+
+- **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID or a variable, and never quotes a file or a value. It refuses:
+  - no `ANTHROPIC_API_KEY`;
+  - no `--split`, or one other than `dev` (#374 adds `test`, behind its guard);
+  - no `--max-usd`, or one that isn't a finite amount or is less than one run's `heal_model_usd`;
+  - a dirty source tree, an `--out` that exists, an app with no stack, or an invalid stack variable;
+  - a `--case` that isn't a dev case of the app, and a `--spec` that isn't one of its specs or is a twin;
+  - a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
+  - on a full run, a case that no result could score, such as a bug whose `expectation_violated` rows are all on twins. The command finds out by scoring a plain pass of every planned pair.
+- **Order.** It builds the images once, then switches to the clean app and to each selected dev case, in case-ID order. Under each, every selected spec runs once, in spec-ID order. There is one switch for each, and none between specs or for a repeat. Before it switches a case on, it checks that the next run fits the limit and that the source hasn't changed. Test-split cases are never switched.
+- **Each run is one `aqa run` of one spec,** with a Playwright driver and a healer of its own, built from the config values that `aqa run` reads. Its record goes where `aqa run` puts it, `apps/<app>/qa/.aqa/runs/`, which git ignores. The records may hold page text and stay private.
+- **Twins.** A spec with a `visual: model` expectation never runs, since `aqa run` refuses it. The command finds the twins in the spec files, lists them in the plan, and names them to the scorer, which leaves their rows out.
+- **Narrowing.** `--case` and `--spec`, both repeatable, narrow the run. The clean app still runs, for the selected specs. The plan and the report are then marked `partial`, whatever was named, and the report holds each pair's score but no app-level records.
+- **The repeat.** A run that gave no answer (TESTING.md §5, *How a finished run scores*) is run once more, after its reset hook like any run. An answered run is never repeated, and both runs are kept. Two unanswered runs on the clean app stop the command before any case is switched on. Under a case it goes on, and the pair is scored.
+- **Money.** `--max-usd` is the limit. No run starts, a repeat included, unless the money spent so far plus one whole `heal_model_usd` fits in it, and otherwise the command stops. Two more figures are printed and recorded before the first Docker call, and refuse nothing:
+  - *Worst case:* every planned run spends its whole budget. Planned runs are the selected specs × (1 + the selected cases), so repeats aren't in it.
+  - *Expected limit:* only the selected pairs with a `drift_consistent` row spend theirs.
+
+  The total can pass `--max-usd` by one call's responses, because a run checks its budget after each response (ADR-0024's #244 amendment). A call that got no response isn't priced, so if the provider bills it, the command can't see it. A limit equal to the expected limit can stop a run early: each run needs a full `heal_model_usd` left, even one that will spend nothing, and a bug that blocks a step also causes a heal.
+- **The key** is out of the environment while the command runs, so Docker, git and Playwright's driver never inherit it. It is there only while a model client is being built.
+- **Time.** Runs have no time limit, as `aqa run` has none. Ctrl-C stops the command, and `flags.py clean <app>` then resets the app.
+
+Everything it writes is under `--out`, but for the run records. Each file is JSON with `schema_version: 1`, written once, and dollar amounts are strings, as in `costs.jsonl`. No file, and nothing printed, holds a URL, error text, a reason, page text, or more of a heal proposal than whether there was one.
+
+| File | Written | Holds |
+|---|---|---|
+| `plan.json` | Before the first Docker call | The app, split, commit and tree; the cases and specs selected and omitted, with the twins listed apart (`model_checked`); the hashes of the manifest and of each selected spec and script; the healer's models, the price map's version and the money figures |
+| `runs/NNNN.started.json` | Once a run has its record, before it acts | The start mark: the run's `number`, `case` (null on the clean app), `spec`, `attempt` (1, or 2 for a repeat) and `run_id` |
+| `runs/NNNN.json` | As the run ends, before anything else starts | The receipt: the start mark's fields; what the scorer read of the run (`FinishedRun`'s fields), each null when it refused the run's document or journal; `seconds`; `calls`, each priced response; `repeats`, the number and outcome of the run it repeats; `switch_seconds`, how long the switch just before it took, checks included; and `digest`, the canonical hash of the rest |
+| `report.json` | At the end, or at a stop | The plan's fields; `runs`, every receipt; `unfinished`, the start mark and `calls` of a run that was under way at a stop; `pairs`, each with its run numbers and score; `scores`, the scorer's records after a completed full run; `spent_usd`; `completed`; `stops`; `source_unchanged`; `switched_back_seconds`; and `exit` |
+
+A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`, or `model_checked` for a switched case's row on a twin. Each entry in `stops` has `after_run`, the number of the last finished run (0 for none), and `why`: `interrupted`, `spend_limit`, `clean_unanswered`, `switch_failed` (a failed image build included), `source_changed` or `unexpected`, which includes evidence that couldn't be written or that the scorer refused.
+
+**What resuming a stopped run relies on** (#430, not built yet):
+- `plan.json` holds everything that must match. A new admission can rebuild it and compare all of it but `max_usd`.
+- A receipt is complete, or it doesn't parse, or its `digest` doesn't match. A receipt with a null `outcome` is a run that ended with evidence the scorer refused, and its cost counts.
+- A start mark with no receipt is a run that started and never finished. Its `run_id` leads to `costs.jsonl` in its run record, so its spending can be counted even after a power cut, which leaves no `report.json`. The plan, the marks and the receipts are forced to disk as they are written. A kill before the mark is written means that the run had neither acted nor spent anything.
+- Runs are numbered from 0001 in the order they started, with no gap, and `stops` is a list, so a resumed command can add to both. A run whose record couldn't be made has a receipt with a null `run_id` and no start mark.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every planned run ended and was scored, the report is written, the source didn't change and the app is back to clean. A miss is a result, so it doesn't change this |
+| 2 | Refused before any Docker call. stderr shows our own message, or only the type of an error that isn't ours, since its text can quote input (git may print its own message, naming paths, first) |
+| 3 | Stopped short, the source changed or couldn't be read at the end, the switch back to the clean app failed, or the report couldn't be written. After a stop the app is left as it is |
+| 12 | A test secret can't be used, and nothing in exit 2's list is wrong. Also found before any Docker call |
+| 130 | Interrupted, during a switch included. It wins over 3 |
+
 ## Pilot acceptance
 
 `pilot.py` replays compiled pilot scripts through the strict executor, with no model client, and scores them against the manifest (ADR-0023). It admits every input before its first Docker call: a clean source tree, a new `--out` directory, the stack's variables, the manifest, each selected spec's script (`<compiled-dir>/<id>.json`, by default the app's `qa/.compiled/`) and each patch. Replay starts at the stack's derived origin and is confined to it (`host_origin` from `flags.stack_for`, `http://127.0.0.1:<CONDUIT_BENCH_PORT>` for Conduit, so `http://127.0.0.1:4100` by default): it resets, navigates and acts there alone. The QA project's `base_url` must be the app's default origin (`default_origin`, `http://127.0.0.1:4100` for Conduit) on any port, so a `base_url` naming a moved stack's own port is refused too. Both are compared as `aqa_core` reads origins, so a trailing slash doesn't matter but `localhost` isn't `127.0.0.1`. Test secrets bind for the derived origin, so one bound to `start` follows the stack, and one bound to an explicit origin binds only when the stack is there. A spec's `allowed_origins` and the config's `egress.private_origins` and `egress.subresource_hosts` must be empty, even when a declaration names the stack's own origin or host. Admission refuses any other origin or any nonempty declaration with exit 2 before Docker.
@@ -127,6 +187,7 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 - **Ending.** It switches back to the clean app only when nothing stopped short and every attempt's resources are known closed. Otherwise the report says `reservation_release: forbidden`, and whoever holds the stack's reservation reconciles it before releasing it.
 - **Outputs.** All under `--out`: `report.json`, one receipt per attempt in `attempts/`, and the private run records in `.aqa/runs/`. The report and each receipt are written once. They hold outcomes, counts, IDs and hashes, never a URL or error text. The run records are the executor's own, may hold page text, and stay private (#50).
 - **Limits.** A benign pair whose patched attempt matches is `accepted`; each attempt lists the locator that resolved each step and check, and each drifted step's or unresolved check's misses. A repeat other than 3 is marked `diagnostic`. Exit 0 here is not the M1 exit on its own. A report is citable only from a clean commit with `source_unchanged` true.
+- **Not the benchmark's score.** The pilot's match accepts a plain pass on a `drift_consistent` row (`pilot_results.compare`). The benchmark's score (`harness/scoring.py`) counts that pass as a miss, and only a healed pass as a match. On both kinds of row, a bug's exact match also asks what the pilot's does: exactly the named items failed, every step completed with its page settled, and every other check passed. Detection and heal accuracy don't need a settled page.
 
 | Exit | Meaning |
 |---|---|

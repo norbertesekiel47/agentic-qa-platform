@@ -89,3 +89,69 @@ This settles what each metric counts and how the median heal cost's interval is 
   - If costs vary but the range still has zero width, it is printed as it is.
 - **Similar rules in the rest of M3.** The same reply lets the factory orchestrator accept similar counting rules for the rest of M3, each listed to the maintainer. That covers how a figure is counted where D1 to D11 (#366) leave it open, and nothing else.
 - **Consequences.** #259 fills the module's records, #374 passes it every case of the split and prints what it returns, and #375 hands it the replays. The module can't see a case it is never given, so a missing case is #374's to catch.
+
+## Amendment (2026-12-23): how a finished run scores (#259)
+
+`bench/harness/scoring.py` takes the document and the step journal of a finished `aqa run` (`replay.json` and `steps.jsonl`, DATA_MODEL.md §7), judges the run against its manifest row by the 2026-12-10 amendment's definitions (D3), and fills the records that `metrics.py` computes from. D3 leaves three rules open, and those rules leave three readings. Each of the six can change a published number.
+
+**The rules**
+
+1. **Which runs are scored.** `passed`, `drift_consistent`, `inconclusive`, `expectation_violated` and `non_resumable` are the tool's answer, and a run that gave an answer is never repeated. A run that ends one of the six ways in the table below gave none. It is repeated once, the repeat is the run that is scored, and both are reported. If the repeat gives no answer either, a planted case's row, a bug's or a benign change's, is a miss, and on the clean app no figure is computed until the cause is found.
+   - Why only one repeat: unlimited repeats would let someone rerun until the result looked good.
+   - Why a miss, when these endings can look like the machine's fault: a planted change can cause five of the six, directly or indirectly, so leaving the row out could hide what the change did. The sixth, `no_sandbox`, gets no exception. The miss can only lower our figures.
+2. **An exact match needs the rest of the run too:** every step completed, and every other check passed. Detection doesn't.
+   - Turned down: matching on the named items alone. A run that never settled a check can't show that only the named ones failed.
+   - The pilot asks for this as well, and also that every step's page settled: `idle`, not `timeout`, which is a page still busy after 10 s. That condition is carried over, on a bug's `drift_consistent` rows as on its `expectation_violated` ones, since the pilot asks for it before it looks at a row's verdict. It isn't one of the six choices: D3 defines the exact-match rate as "every scored entry matches exactly, the pilot's rule". Detection and heal accuracy, which D3 defines without it, don't need it. The run document doesn't say how settling ended, so the scorer reads it from each step's completion line in the journal, a healed or inserted step's too. It keeps the answer apart from whether the run was complete, so a report can say which condition failed.
+3. **`non_resumable` is a miss,** even when a named check or invariant failed in that run. The score follows the outcome the run ended with, which the runner has already picked by precedence, never its verdicts alone.
+   - Turned down: reading the verdicts, which would count a detection in a run that `aqa run` didn't end `expectation_violated`.
+
+**Can a planted change cause each of the six endings?** This is what the runner's code says:
+
+| Ending | Can a planted change cause it? | How |
+|---|---|---|
+| `egress_blocked` | Yes | The changed page requests a host that isn't allowed (`routing.install_routes`, `EgressProxy.egress_blocks`). The document then has no verdicts |
+| `unreachable` | Yes | The changed server refuses a connection or breaks a response off (`EgressGate._open`, `egress_peers`). An HTTP 500 is an answer, so it doesn't count. The proxy's own listener failing is the machine's fault |
+| `reset_unsafe` | Yes | The changed backend answers the reset hook with something other than 2xx, too late, or not at all (`reset.reset`) |
+| `no_response` | Only indirectly | The change causes a drift, and the healer's call then gets no response. That is usually the provider's failure, but `ProviderError` is every `anthropic.APIError`, so a request refused for a page that is too long counts too |
+| `record_error` | Only indirectly | Usually the disk. Page text in a repair or in `replay.json` can also spell a bound secret, which the record refuses (`Handing._refused`, `require_clean`) |
+| `no_sandbox` | No | Chromium's launch and session setup fail before the first navigation (`browser_session.launched_browser`, `prepared_session`), or the caller didn't register the selector engine |
+
+**The readings**
+
+- **A pair with no row whose two runs both gave no answer leaves the off-target total,** and is listed apart, with both runs. This matches #373's rule for a spec that never passes.
+  - Turned down: counting it as no finding. That claims something nobody saw, and slightly lowers the off-target rate in our favour.
+- **A healed step doesn't prevent an exact match.** This is the more lenient of the two readings: a run that heals a step and then finds the bug counts as exact if exactly the named checks failed and every step's page settled. Rule 2 asks that every step completed, and a healed step did.
+  - Turned down: treating the healed step as trouble, because its verdict reads `inconclusive` when the run didn't pass.
+- **Each spec has one scored run on the clean app.** `metrics.false_positives` takes any number of runs per spec, but extra passing runs would lower the rate.
+
+**Acceptance.** The factory orchestrator accepted the three rules and the three readings on 2026-12-23, before any run of M3's benchmark, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** #428 makes the runs and the one repeat, and keeps both runs in its receipts. It hands the scorer each run's document with that run's own journal: a journal's lines don't name their run, so the scorer refuses another run's only when the two disagree on which steps completed. #374 reports the repeated pairs and the unanswered ones beside the figures. The scorer refuses a bug whose `expectation_violated` rows are all model-checked, whatever its runs showed, as it refuses a case with no scored row: no scored run could detect the bug, yet it would count in the detection total. The scorer can't see a clean run, or a run of a spec that a case's entry omits, that it is never given, so running every spec is #428's job.
+
+## Amendment (2026-12-23): the command that runs and scores an app's dev split (#428)
+
+`bench/harness/run.py` switches an app's dev cases on one at a time, runs each spec through `aqa run`'s path, and scores the runs by the #259 amendment's rules. bench/README.md's *Benchmark run* has its refusals, its files and its exit codes. Five choices need their reasons:
+
+1. **`--max-usd` is required, and it is checked before each run, never against the worst case.** A run starts, a repeat included, only when the money spent so far plus one whole `heal_model_usd` fits in the limit. The spend is the exact sum of every priced response, from runs that gave no answer too.
+   - Turned down: refusing a command whose worst case is above its limit. The worst case has every planned run spend its whole budget, though most runs never call a model. At 0.30 USD a run, every full run of the drawn cases comes out above the 50 USD that the maintainer allowed for all of M3's paid calls on 2026-12-22 (ADR-0024), so none could run within it:
+
+     | App and split | Planned runs | Worst case | Expected limit |
+     |---|---|---|---|
+     | Conduit, dev | 13 × 15 = 195 | 58.50 USD | 0.90 USD |
+     | Medusa, dev | 17 × 13 = 221 | 66.30 USD | 1.50 USD |
+     | Conduit, test | 13 × 20 = 260 | 78.00 USD | 1.50 USD |
+     | Medusa, test | 17 × 36 = 612 | 183.60 USD | 4.50 USD |
+
+     Planned runs are the roster's specs × (1 + the split's cases). The expected limit has only the benign cases' target specs spend their budget. Both are arithmetic on `bench/roster.v1.json`, not measurements. The command prints and records both, and refuses nothing for either.
+   - What the limit doesn't hold: a run checks its budget after each response, so the total can pass `--max-usd` by one call's responses. A call that got no response isn't priced, so if the provider bills it, the command can't see it.
+2. **Exit 0 means that the measurement completed, not that the tool did well.** Every planned run ended and was scored, the report is written, the source didn't change and the app is back to clean.
+   - Turned down: exit 1 for a miss, as the pilot has. The pilot is an acceptance test with one right answer. The benchmark measures a rate, a miss is part of it, and a failing exit would invite a rerun until the result looked good.
+3. **The provider key leaves the environment while the command runs.** It is put back only while a model client is being built. Building doesn't await, so no process can start meanwhile and inherit it.
+   - Turned down: filtering it out in each call that starts a process. Docker, git and Playwright's driver each start in their own place, and a new call could forget.
+4. **The one repeat may repeat side effects, only after the reset hook succeeds.** The #259 amendment asks for one repeat of a run that gave no answer. The repeat is a whole new `aqa run`, which runs the reset hook before its first step and ends `reset_unsafe` when the hook fails. AGENTS.md §6 asks the same of a new attempt. The command refuses at the start a spec that has a side-effect step and no reset hook.
+5. **A run whose evidence the scorer refuses stops the command, and keeps its receipt.** The receipt has the run's ID, time and cost, and null for everything the scorer would have read, so the money still counts and nothing is claimed about the run.
+   - Turned down: going on without the run, or counting it as a miss. Either would put a fault of ours into a figure about the tool.
+
+**Acceptance.** The factory's orchestrator chose the money rule (1) and the exit codes (2) on 2026-12-23. The maintainer hasn't reviewed them. The other three follow from #428's spec and from the rules they cite, and the maintainer hasn't reviewed them either.
+
+**Consequences.** #374 adds the test split and its guard, and writes the results files from the receipts. #430 resumes a stopped run from the plan, the start marks and the receipts, which bench/README.md says it can rely on. *Cost impact:* none for this change, whose tests call no provider. Each run of the command can spend up to its `--max-usd` and one call's responses.
