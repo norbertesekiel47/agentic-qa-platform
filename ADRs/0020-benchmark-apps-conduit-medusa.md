@@ -144,7 +144,7 @@ The rest of this ADR's criteria hold as the decision assumed: the starter is est
 
 ### Two issues, not one
 
-#379 is the backend slice, and #417 is the storefront's. Everything the roster needs from the store's data is backend work, and it has to be in the dump before the dump is taken. The storefront's half then changes only its own files. Until #417 lands, no page can be opened in a browser, so the spike's localizations of the storefront (the server-side backend URL, the flags, the Stripe import, the 404 console errors) are still to do. Until #380, `flags.py` and `toggle.py` don't work on Medusa.
+#379 is the backend slice, and #417 is the storefront's. Everything the roster needs from the store's data is backend work, and it has to be in the dump before the dump is taken. The storefront's half then changes only its own files. Until #417 lands there is no storefront, so a browser can't shop here. Medusa's admin dashboard is there, built into the image and proxied at `/app`, but the seed has no admin user. The spike's localizations of the storefront (the server-side backend URL, the flags, the Stripe import, the 404 console errors) are still to do. Until #380, `flags.py` and `toggle.py` don't work on Medusa.
 
 ### Differences from Conduit's stack
 
@@ -152,9 +152,11 @@ The rest of this ADR's criteria hold as the decision assumed: the starter is est
 |---|---|---|
 | Upstream trees in `frontend/` and `backend/` | Upstream's root is `bench/apps/medusa/` itself | It is one pnpm workspace with one lockfile, and the roster's plant paths are `apps/backend/…` and `apps/storefront/…` |
 | nginx serves the frontend | A separate `gateway` service | Medusa's storefront is a server of its own (#417) |
-| One network | `default` is `internal: true`, and the gateway also joins a second network | Nothing can leave, and the harness still finds the stack on `<project>_default` |
+| One network | `default` is `internal: true`, and the gateway also joins a second network | Requests from the backend and Postgres to outside hosts fail, and the harness still finds the stack on `<project>_default` |
 | The seed script runs in each build | A committed dump | Medusa's IDs and timestamps are random on each seed |
 | `restart backend` is the full reset | Recreating the stack is | The data lives in the Postgres container |
+
+The failing requests were tested with HTTP, DNS, IPv6 and `host.docker.internal`. Not tested: whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #417 has that test.
 
 ### Decisions
 
