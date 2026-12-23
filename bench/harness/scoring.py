@@ -1,7 +1,7 @@
 """How a finished `aqa run` scores against its manifest row (TESTING.md §5).
 
-It is pure: run documents go in, and the records metrics.py computes the figures
-from come out. ADR-0015 has the definitions (its 2026-12-10 amendment, D3) and
+It is pure: run documents and step journals go in, and the records metrics.py
+computes the figures from come out. ADR-0015 has the definitions (its 2026-12-10 amendment, D3) and
 the rules that fill their gaps (its #259 amendment).
 
 It sees only the runs it is given. It can't tell that a clean run, or a run of a
@@ -13,11 +13,12 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Self
+from typing import Literal, Self
 
 from aqa_core.compiled import CompiledScript
 from aqa_core.spec import InvariantName
 from aqa_runner.replay_result import Outcome, Verdict
+from aqa_runner.settling import Settled
 from manifest import DRIFT, VIOLATED, Case
 from metrics import BenignCase, BenignPair, BugCase, BugPair, CleanRun, UnscoredPair
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
@@ -45,7 +46,8 @@ UNANSWERED: frozenset[Outcome] = frozenset(
 )
 
 
-# What the score reads of a run document (DATA_MODEL.md §7), and nothing else.
+# What the score reads of a run document and of a step journal (DATA_MODEL.md §7),
+# and nothing else.
 
 
 class _Judged(BaseModel):
@@ -73,15 +75,35 @@ class _Document(BaseModel):
     heal_proposal: object
 
 
-def _read(document: Mapping[str, object], spec_id: str) -> _Document:
+class _Line(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    seq: int
+    state: Literal["intent", "completed"]
+    settled: Settled | None = None
+
+    @model_validator(mode="after")
+    def _settled_once_completed(self) -> Self:
+        if (self.state == "completed") != (self.settled is not None):
+            raise ValueError("a completion says how settling ended, and no intent does")
+        return self
+
+
+class _Journal(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    lines: list[_Line]
+
+
+def _read[Read: BaseModel](
+    shape: type[Read], given: dict[str, object], where: str
+) -> Read:
     try:
-        return _Document.model_validate(dict(document))
+        return shape.model_validate(given)
     except ValidationError as error:
         # Its message quotes what it was given, so only the places leave here.
         places = [".".join(map(str, each["loc"])) for each in error.errors()]
-    raise ValueError(
-        f"{spec_id}: the document's {', '.join(places)} can't be read as a run's"
-    )
+    raise ValueError(f"{where} {', '.join(places)} can't be read as a run's")
 
 
 @dataclass(frozen=True)
@@ -96,6 +118,8 @@ class FinishedRun:
       `inconclusive`. Checks run only once every step has completed, so every
       step did. A step's own verdict doesn't say so: one that was healed and
       completed reads `inconclusive` when the run then didn't pass.
+    - `settled`: no step that completed left its page still busy when settling gave
+      up. It says nothing of a step that didn't complete, which `complete` does.
     - `proposed`: the run has a heal proposal.
     """
 
@@ -104,6 +128,7 @@ class FinishedRun:
     failed_expectations: frozenset[int]
     violated_invariants: frozenset[str]
     complete: bool
+    settled: bool
     proposed: bool
 
     @property
@@ -111,9 +136,18 @@ class FinishedRun:
         return self.outcome in ANSWERED
 
 
-def finished_run(document: Mapping[str, object], script: CompiledScript) -> FinishedRun:
-    """What the run whose document this is, a run of `script`, showed."""
-    read = _read(document, script.spec_id)
+def finished_run(
+    document: Mapping[str, object],
+    script: CompiledScript,
+    journal: Sequence[Mapping[str, object]],
+) -> FinishedRun:
+    """What one run of `script` showed: `document` is its `replay.json`, and
+    `journal` each line of its `steps.jsonl`, parsed, in order. The journal is
+    empty for a run that wrote none."""
+    read = _read(_Document, dict(document), f"{script.spec_id}: the document's")
+    lines = _read(
+        _Journal, {"lines": list(journal)}, f"{script.spec_id}: the journal's"
+    ).lines
     # A strict replay can't end `drift_consistent`, so every benign change
     # would be a miss.
     if read.mode != "run":
@@ -150,8 +184,40 @@ def finished_run(document: Mapping[str, object], script: CompiledScript) -> Fini
         ),
         complete={check for check, _ in checks} == set(expectations)
         and all(verdict != "inconclusive" for _, verdict in checks),
+        settled=_settled(read.verdicts, lines, script.spec_id),
         proposed=read.heal_proposal is not None,
     )
+
+
+def _settled(verdicts: Sequence[_Judged], lines: Sequence[_Line], spec_id: str) -> bool:
+    """Whether every step that completed left its page settled. Refuse a journal
+    that has another run's completions, or lacks one of this run's, since it can't
+    say."""
+    # A run that was blocked, or whose replay raised, has a journal and no verdicts.
+    ran = {judged.step for judged in verdicts if judged.step is not None}
+    completed: set[int] = set()
+    for place, line in enumerate(lines):
+        if line.settled is None:
+            continue
+        if line.seq in completed or (ran and line.seq not in ran):
+            raise ValueError(
+                f"{spec_id}: the journal's lines.{place} completes a step again, or "
+                "one the document doesn't have"
+            )
+        completed.add(line.seq)
+    # Checks run only once every step has completed, whatever its verdict.
+    checked = any(judged.assertion is not None for judged in verdicts)
+    for place, judged in enumerate(verdicts):
+        if (
+            judged.step is not None
+            and judged.step not in completed
+            and (checked or judged.verdict != "inconclusive")
+        ):
+            raise ValueError(
+                f"{spec_id}: verdicts.{place} is on a step that completed, and the "
+                "journal has no completion of it"
+            )
+    return all(line.settled != "timeout" for line in lines)
 
 
 def _named(case_id: str | None) -> str:
@@ -229,6 +295,7 @@ def score_pair(
         invariants_only=detected and not named,
         exact_match=violated
         and run.complete
+        and run.settled
         and run.failed_expectations == set(row.expect)
         and run.violated_invariants == set(row.invariants),
     )
