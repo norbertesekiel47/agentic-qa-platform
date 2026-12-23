@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from statistics import NormalDist
 
 # The two-sided 95% point of the standard normal.
@@ -261,3 +262,17 @@ def _at_most(count: int, total: int, chance: float) -> float:
         )
         for k in range(count + 1)
     )
+
+
+# The median heal cost.
+
+
+def percentile_bounds(medians: Sequence[Decimal]) -> tuple[Decimal, Decimal]:
+    """The two-sided 95% bounds: the k-th smallest and the k-th largest median,
+    where k is a fortieth of one more than there are, rounded down. For 10,000
+    that is the 250th from each end, so each tail drops 249."""
+    k = (len(medians) + 1) // 40
+    if k == 0:
+        raise ValueError(f"{len(medians)} medians are too few for 95% bounds")
+    ordered = sorted(medians)
+    return ordered[k - 1], ordered[-k]
