@@ -16,6 +16,8 @@ from statistics import NormalDist
 
 # The two-sided 95% point of the standard normal.
 Z = NormalDist().inv_cdf(0.975)
+# What a one-sided 95% bound leaves out.
+TAIL = 0.05
 
 
 def _refuse_repeats(keys: Iterable[object], what: str) -> None:
@@ -210,3 +212,52 @@ def _wilson_lower(count: int, total: int) -> float:
     """
     spread = Z * math.sqrt(Z**2 + 4 * count * (total - count) / total)
     return 2 * count**2 / total / (2 * count + Z**2 + spread)
+
+
+def exact_upper(count: int, total: int) -> Rate:
+    """The exact (Clopper-Pearson) upper bound: the U that makes a count this low
+    or lower come up 5% of the time."""
+    point = _point(count, total)
+    return Rate(
+        count=count,
+        total=total,
+        point=point,
+        lower=None,
+        upper=_exact_upper(count, total) if total else None,
+        method="exact (Clopper-Pearson)",
+        sidedness="one-sided upper",
+        level="95%",
+        assumption=None,
+    )
+
+
+def _exact_upper(count: int, total: int) -> float:
+    if count == total:
+        return 1.0
+    low, high = 0.0, 1.0
+    # The chance falls as U grows. 60 halvings leave less than a float can tell.
+    for _ in range(60):
+        middle = (low + high) / 2
+        if _at_most(count, total, middle) > TAIL:
+            low = middle
+        else:
+            high = middle
+    return high
+
+
+def _at_most(count: int, total: int, chance: float) -> float:
+    """P(X <= count) for X binomial(total, chance). Its terms are summed from
+    their logarithms, because the coefficients overflow a float from a total of
+    1,030."""
+    hit, miss = math.log(chance), math.log1p(-chance)
+    ways = math.lgamma(total + 1)
+    return math.fsum(
+        math.exp(
+            ways
+            - math.lgamma(k + 1)
+            - math.lgamma(total - k + 1)
+            + k * hit
+            + (total - k) * miss
+        )
+        for k in range(count + 1)
+    )
