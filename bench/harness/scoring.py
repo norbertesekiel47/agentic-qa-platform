@@ -270,7 +270,7 @@ def score(
     """Every record of one app, from its cases and the runs made of its specs.
     `model_checked` is the ID of each spec with a `visual: model` expectation,
     which `aqa run` refuses, so its rows count only in the verified table."""
-    _refuse_cases(app, cases)
+    _refuse_cases(app, cases, model_checked)
     _refuse_pairs(cases, pairs, model_checked)
     given = {case.id: case for case in cases}
     bug_pairs: dict[tuple[str, str], BugPair] = {}
@@ -329,7 +329,9 @@ def score(
     )
 
 
-def _refuse_cases(app: str, cases: Sequence[Case]) -> None:
+def _refuse_cases(
+    app: str, cases: Sequence[Case], model_checked: Collection[str]
+) -> None:
     seen: set[str] = set()
     for case in cases:
         if case.app != app:
@@ -337,6 +339,16 @@ def _refuse_cases(app: str, cases: Sequence[Case]) -> None:
         if case.id in seen:
             raise ValueError(f"{case.id}: a case given twice")
         seen.add(case.id)
+        # A `drift_consistent` row can match, but it never detects a bug, so this
+        # one would sit in the detection total with no way to count.
+        if case.kind != "benign" and not any(
+            row.verdict == VIOLATED and row.spec not in model_checked
+            for row in case.expected
+        ):
+            raise ValueError(
+                f"{case.id}: a bug whose expectation_violated rows are all "
+                "model-checked, so no scored run could detect it"
+            )
 
 
 def _refuse_pairs(
