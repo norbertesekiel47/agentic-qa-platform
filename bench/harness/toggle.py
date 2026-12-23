@@ -10,8 +10,8 @@ image (checks.Dockerfile) on the app's Compose network, as a non-root user
 with Chromium's sandbox on.
 
 `--smoke` needs no case: it proves that a check can work on the app at all. It
-runs one check on the stack that is up, builds no app image and switches no
-flag, but it resets the store. Only Medusa has one.
+runs one check, once, on the stack that is up, builds no app image and switches
+no flag, but it resets the store. Only Medusa has one.
 
 Run: uv run python bench/harness/toggle.py conduit [--cycles N] [--case CASE_ID ...]
      uv run python bench/harness/toggle.py medusa --smoke
@@ -255,7 +255,7 @@ def main(
         "--root", type=Path, default=manifest.REPO_ROOT, help="repository root"
     )
     parser.add_argument("app")
-    parser.add_argument("--cycles", type=_positive, default=3)
+    parser.add_argument("--cycles", type=_positive, help="3 unless given")
     which = parser.add_mutually_exclusive_group()
     which.add_argument(
         "--case",
@@ -269,6 +269,9 @@ def main(
         help="run the app's smoke check on the stack that is up, and no case",
     )
     args = parser.parse_args(argv)
+    if args.smoke and args.cycles is not None:
+        parser.error("argument --cycles: not allowed with argument --smoke")
+    cycles = args.cycles or 3
     root: Path = args.root
     try:
         checks = checks or DockerChecks(root, args.app)
@@ -277,7 +280,7 @@ def main(
         rows = toggle(
             root,
             args.app,
-            args.cycles,
+            cycles,
             docker or flags.LocalDocker(),
             checks,
             only=args.case,
@@ -291,7 +294,7 @@ def main(
     if bad:
         print(f"{len(bad)} of {len(rows)} checks not as expected")
         return 1
-    print(f"{len(rows)} checks over {args.cycles} cycles, all as expected")
+    print(f"{len(rows)} checks over {cycles} cycles, all as expected")
     return 0
 
 

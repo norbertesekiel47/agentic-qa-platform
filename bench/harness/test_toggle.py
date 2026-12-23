@@ -435,6 +435,21 @@ class SmokeTest(unittest.TestCase):
             toggle.main(["medusa", "--smoke", "--case", "medusa-bug-001"])
         self.assertIn("not allowed with argument", err.getvalue())
 
+    def test_it_takes_no_cycles(self) -> None:
+        """It runs once, so it refuses a number of cycles, the default's included."""
+        for cycles in ("3", "10"):
+            with (
+                self.subTest(cycles=cycles),
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as refused,
+            ):
+                argv = ["medusa", "--smoke", "--cycles", cycles]
+                toggle.main(argv, self.docker, self.checks)
+            self.assertEqual(refused.exception.code, 2)
+            told = "argument --cycles: not allowed with argument --smoke"
+            self.assertIn(told, err.getvalue())
+            self.assertEqual(self.checks.runs, [])
+
 
 class MedusaWithoutCasesTest(ToggleTestCase):
     def test_it_stops_before_any_docker_call(self) -> None:
