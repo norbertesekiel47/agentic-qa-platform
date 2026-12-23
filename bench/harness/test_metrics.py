@@ -104,6 +104,13 @@ class RecordsTest(unittest.TestCase):
         healed = metrics.BenignPair("sign-in", True)
         with self.assertRaisesRegex(ValueError, r"conduit-benign-001.*sign-in"):
             metrics.BenignCase("conduit-benign-001", "conduit", (healed, healed))
+        # Two results that disagree about one spec are a repeat too.
+        missed = metrics.BugPair("sign-in", False, False, False)
+        with self.assertRaisesRegex(ValueError, r"conduit-bug-001.*sign-in"):
+            metrics.BugCase("conduit-bug-001", "conduit", "functional", (pair, missed))
+        plain = metrics.BenignPair("sign-in", False)
+        with self.assertRaisesRegex(ValueError, r"conduit-benign-001.*sign-in"):
+            metrics.BenignCase("conduit-benign-001", "conduit", (healed, plain))
 
     def test_a_bug_matched_in_every_pair_but_detected_in_none_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "conduit-bug-001"):
@@ -478,14 +485,15 @@ class FalsePositivesTest(unittest.TestCase):
     def test_each_run_with_a_finding_counts(self) -> None:
         runs = [
             metrics.CleanRun("conduit", "sign-in", finding=False),
-            # The same spec again: each run is its own unit.
+            # The same spec again, with a finding twice: each run is its own unit.
+            metrics.CleanRun("conduit", "sign-in", finding=True),
             metrics.CleanRun("conduit", "sign-in", finding=True),
             metrics.CleanRun("conduit", "read-article", finding=False),
             metrics.CleanRun("medusa", "sign-in", finding=False),
         ]
         rate = metrics.false_positives(runs)
-        self.assertEqual((rate.count, rate.total), (1, 4))
-        self.assertEqual(rate, metrics.wilson(1, 4))
+        self.assertEqual((rate.count, rate.total), (2, 5))
+        self.assertEqual(rate, metrics.wilson(2, 5))
 
     def test_no_runs_give_a_total_of_zero(self) -> None:
         self.assertEqual(metrics.false_positives([]), metrics.wilson(0, 0))
@@ -567,6 +575,9 @@ class FlakeTest(unittest.TestCase):
     def test_a_spec_given_twice_is_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, r"spec given twice.*conduit.*sign-in"):
             metrics.flake([self.STEADY, self.FLAKY, self.FLAKY])
+        # A broken spec would be listed twice.
+        with self.assertRaisesRegex(ValueError, r"spec given twice.*conduit.*sign-up"):
+            metrics.flake([self.STEADY, self.BROKEN, self.BROKEN])
         # Two apps may each have a spec with the same ID.
         other = metrics.SpecReplays("medusa", "sign-in", (True, True, True, True))
         self.assertEqual(metrics.flake([self.FLAKY, other]).incidence.total, 2)
@@ -575,6 +586,10 @@ class FlakeTest(unittest.TestCase):
         short = metrics.SpecReplays("conduit", "sign-up", (True, True, True))
         with self.assertRaisesRegex(ValueError, r"sign-up.*3 replays.*4"):
             metrics.flake([self.STEADY, self.FLAKY, short])
+        # Too few replays to call a spec broken.
+        broken = metrics.SpecReplays("conduit", "sign-up", (False,))
+        with self.assertRaisesRegex(ValueError, r"sign-up.*1 replays.*4"):
+            metrics.flake([self.STEADY, self.FLAKY, broken])
 
 
 class ByAppTest(unittest.TestCase):
