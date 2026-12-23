@@ -14,7 +14,7 @@ import traceback
 import unittest
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
@@ -32,13 +32,14 @@ from aqa_runner.redaction import NO_SECRETS
 from aqa_runner.repairs import Basis, Repaired, StepAt
 from aqa_runner.replay_result import (
     EXIT_CODES,
+    Outcome,
     ReplayEnd,
     Stop,
     Stoppage,
     present,
 )
 from aqa_runner.run_record import RunRecord
-from scoring import ANSWERED, UNANSWERED, FinishedRun, finished_run
+from scoring import ANSWERED, UNANSWERED, FinishedRun, PairRuns, finished_run
 from test_pilot_results import script as pilot_script
 
 SPEC = "sign-in"
@@ -182,6 +183,36 @@ def ended(went: Went = PASSED, spec_id: str = SPEC) -> FinishedRun:
     return finished_run(document(went, spec_id), script(spec_id))
 
 
+# A run that ends each way. Wherever the runner can judge something and still end
+# that way, an invariant that the rows below name failed too.
+ENDINGS: Mapping[Outcome, Went] = {
+    "passed": PASSED,
+    "drift_consistent": HEALED,
+    "inconclusive": Went(checks={"a1": "check_timed_out"}),
+    "expectation_violated": Went(checks={"a1": "failed"}, violated=("http_5xx",)),
+    "non_resumable": Went(click="failed", unresolved=True, violated=("http_5xx",)),
+    "no_sandbox": Went(returned=False, stop="no_sandbox"),
+    "reset_unsafe": Went(returned=False, stop="reset_unsafe"),
+    "unreachable": Went(unreachable=True, violated=("http_5xx",)),
+    "record_error": Went(stop="record_error", violated=("http_5xx",)),
+    "no_response": Went(click="drifted", stop="no_response", violated=("http_5xx",)),
+    "egress_blocked": Went(blocked=True, violated=("http_5xx",)),
+}
+CASE = "shop-bug-001"
+
+
+@cache
+def ending(outcome: Outcome, spec_id: str = SPEC) -> FinishedRun:
+    return ended(ENDINGS[outcome], spec_id)
+
+
+def pair(
+    *outcomes: Outcome, case_id: str | None = CASE, spec_id: str = SPEC
+) -> PairRuns:
+    """The runs of one spec with one case switched on, by how each ended."""
+    return PairRuns(case_id, tuple(ending(each, spec_id) for each in outcomes))
+
+
 class OutcomesTest(unittest.TestCase):
     def test_each_outcome_is_an_answer_or_none_and_never_both(self) -> None:
         self.assertEqual(
@@ -209,8 +240,12 @@ class OutcomesTest(unittest.TestCase):
         self.assertEqual(ANSWERED | UNANSWERED, set(EXIT_CODES))
 
     def test_a_run_says_whether_it_gave_an_answer(self) -> None:
-        self.assertTrue(ended().answered)
-        self.assertFalse(ended(Went(blocked=True)).answered)
+        self.assertEqual(set(ENDINGS), set(EXIT_CODES))
+        for outcome in ENDINGS:
+            with self.subTest(outcome=outcome):
+                run = ending(outcome)
+                self.assertEqual(run.outcome, outcome)
+                self.assertIs(run.answered, outcome in ANSWERED)
 
 
 class FinishedRunTest(unittest.TestCase):
@@ -364,6 +399,40 @@ class DocumentRefusalsTest(RefusalsCase):
         entries(made)[2]["invariant"] = "http_5xx"
         said = self.refusal(lambda: finished_run(made, script()))
         self.assertIn("sign-in: the document's verdicts.2", said)
+
+
+class PairRunsTest(RefusalsCase):
+    def test_one_answer_or_one_repeat_after_no_answer_is_a_pair(self) -> None:
+        for outcomes in (
+            *((answer,) for answer in ANSWERED),
+            *((none, "passed") for none in UNANSWERED),
+            *((none, "egress_blocked") for none in UNANSWERED),
+        ):
+            for case_id in (CASE, None):
+                with self.subTest(outcomes=outcomes, case_id=case_id):
+                    made = pair(*outcomes, case_id=case_id)
+                    self.assertEqual(made.spec_id, "sign-in")
+                    self.assertEqual(tuple(run.outcome for run in made.runs), outcomes)
+
+    def test_any_other_number_of_runs_is_refused(self) -> None:
+        refused: list[tuple[Outcome, ...]] = [
+            (),
+            *((none,) for none in UNANSWERED),
+            *((answer, "passed") for answer in ANSWERED),
+            *((answer, "no_response") for answer in ANSWERED),
+            ("no_response", "no_response", "passed"),
+            ("no_response", "passed", "passed"),
+        ]
+        for outcomes in refused:
+            for case_id, named in ((CASE, CASE), (None, "the clean app")):
+                with self.subTest(outcomes=outcomes, case_id=case_id):
+                    said = self.refusal(partial(pair, *outcomes, case_id=case_id))
+                    self.assertIn(named, said)
+
+    def test_runs_of_two_specs_are_no_pair(self) -> None:
+        runs = (ending("no_response"), ending("passed", "read-article"))
+        said = self.refusal(lambda: PairRuns(CASE, runs))
+        self.assertIn("shop-bug-001: runs of read-article and sign-in", said)
 
 
 if __name__ == "__main__":
