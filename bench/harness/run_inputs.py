@@ -8,7 +8,7 @@ file holds."""
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import manifest
 from aqa_core.heal_patch import blob_sha
@@ -21,6 +21,7 @@ from flags import Stack
 from manifest import Case
 from pilot import _sha256
 from pilot_inputs import PilotInput, load_pilots
+from scoring import FinishedRun, PairRuns, score
 
 # The splits a command may run. `test` waits for #374's guard.
 type Split = Literal["dev"]
@@ -122,6 +123,28 @@ def _divided(
     return (
         tuple(each for each in every if each in chosen),
         tuple(each for each in every if each not in chosen),
+    )
+
+
+def rehearse(selection: Selection) -> None:
+    """Refuse cases that `score` would refuse whatever the runs showed, before
+    any run costs anything: score a plain pass of every planned pair."""
+    states = (None, *(case.id for case in selection.cases))
+    pairs = [
+        PairRuns(state, (_pass(spec),)) for state in states for spec in selection.specs
+    ]
+    score(selection.app, selection.cases, pairs, model_checked=selection.model_checked)
+
+
+def _pass(spec_id: str) -> FinishedRun:
+    nothing: frozenset[Any] = frozenset()
+    return FinishedRun(
+        spec_id,
+        "passed",
+        failed_expectations=nothing,
+        violated_invariants=nothing,
+        complete=True,
+        proposed=False,
     )
 
 

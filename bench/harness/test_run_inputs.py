@@ -71,9 +71,10 @@ class Bench:
             text = f"---\n{json.dumps(spec | {'id': name})}\n---\n"
             (self.qa(app) / f"{name}.spec.md").write_text(text)
         for name, spec in load_project(self.qa(app)).specs.items():
-            if name not in self.uncompiled:
-                fresh = {"spec_id": name, "spec_hash": spec.spec_hash}
-                (compiled / f"{name}.json").write_text(json.dumps(self.script | fresh))
+            fresh = {"spec_id": name, "spec_hash": spec.spec_hash}
+            (compiled / f"{name}.json").write_text(json.dumps(self.script | fresh))
+            if name in self.uncompiled:
+                (compiled / f"{name}.json").unlink()
 
     def add_medusa(self) -> None:
         """Another app, whose spec and dev case have the names Conduit's have."""
@@ -223,6 +224,15 @@ class RunInputsTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "alpha.json: changed while it was read"),
         ):
             run_inputs.strict_runs(chosen, flags.stack_for("conduit"))
+
+    def test_cases_that_score_would_refuse_whatever_the_runs_show_are_refused(
+        self,
+    ) -> None:
+        run_inputs.rehearse(self.select())
+        blind = self.bench.cases["conduit-bug-001"]
+        blind["expected"] = [row for row in blind["expected"] if row["spec"] == "twin"]
+        with self.assertRaisesRegex(ValueError, "^conduit-bug-001: .*model-checked"):
+            run_inputs.rehearse(self.select())
 
     def test_the_hashes_name_the_manifest_and_each_run_input(self) -> None:
         (alpha,) = self.runs(specs=("alpha",))

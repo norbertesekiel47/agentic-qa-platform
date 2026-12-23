@@ -1,0 +1,457 @@
+"""Run an app's dev split through `aqa run`'s path and score it: every spec on
+the clean app, then under each dev case's flag (#428; TESTING.md §5, ADR-0015).
+
+Each run is one `aqa run` of one spec, and `scoring.py` judges it. Every input is
+admitted before anything changes, and no run starts unless its whole budget fits
+in what is left of `--max-usd`. bench/README.md, *Benchmark run*, has the files,
+the exit codes and what a stopped run leaves.
+
+Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DIR
+     [--case ID ...] [--spec ID ...]
+"""
+
+import argparse
+import asyncio
+import os
+import sys
+import time
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import flags
+import manifest
+import run_inputs
+import run_report
+from aqa_core.config import Effort, ProjectConfig
+from aqa_core.model_costs import CostRecord
+from aqa_core.model_roles import RoutedModel
+from aqa_core.project import SpecError
+from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
+from aqa_runner.chat_client import ChatClient, ClientFactory
+from aqa_runner.heal import Healing
+from aqa_runner.locator_generation import register_identity_engine
+from aqa_runner.model_router import ModelRouter
+from aqa_runner.model_turns import Spending
+from aqa_runner.redaction import Redactor
+from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
+from manifest import Case
+from metrics import CleanRun
+from pilot import FAILURES, ReadSource, Source, git_source
+from pilot_inputs import UnusableSecretError
+from pilot_report import write_once
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import async_playwright
+from run_inputs import Selection
+from run_report import Json, Money, Progress, Record, Start, Why, usd
+from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
+
+# What builds one run's healer, once the run has its record.
+type HealFactory = Callable[[Spending], Healing]
+type Single = Callable[[StrictRun, Redactor, HealFactory], Awaitable[Replayed]]
+
+
+async def aqa_run(run: StrictRun, scan: Redactor, heal: HealFactory) -> Replayed:
+    """One `aqa run` of one spec, on a Playwright driver of its own: a driver that
+    dies can't spoil the next run, and failing to stop it changes nothing."""
+    playwright = await async_playwright().start()
+    try:
+        await register_identity_engine(playwright)
+        return await strict_replay(run, playwright, scan, heal=heal)
+    finally:
+        with suppress(OSError, PlaywrightError):
+            await playwright.stop()
+
+
+def healer(config: ProjectConfig, client: ClientFactory, spending: Spending) -> Healing:
+    """One run's healer, from the config values `aqa run` reads
+    (`aqa_cli.run._repair`)."""
+    return Healing(
+        ModelRouter.from_config(config, client),
+        spending,
+        config.budgets.heal_turns,
+        config.budgets.resolve_seconds,
+        config.heal.perception,
+    )
+
+
+def keyed(key: str, client: ClientFactory) -> ClientFactory:
+    """`client`, with the provider key in the environment only while it builds
+    one. Building doesn't await, so no process can start meanwhile and inherit it."""
+
+    def build(model: RoutedModel, effort: Effort | None) -> ChatClient:
+        os.environ[KEY_VARIABLE] = key
+        try:
+            return client(model, effort)
+        finally:
+            del os.environ[KEY_VARIABLE]
+
+    return build
+
+
+class StoppedError(Exception):
+    """The command stops here, before every planned run has ended."""
+
+    def __init__(self, why: Why) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+def _interrupted() -> bool:
+    """Whether a Ctrl-C has asked this task to end. Docker, git and the driver die
+    of the same one, and can fail before the cancellation gets here."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:  # the loop has ended, and main says why
+        return False
+    return task is not None and task.cancelling() > 0
+
+
+@contextmanager
+def _stopping(why: Why) -> Iterator[None]:
+    """Any error as a StoppedError(`why`), keeping none of its text; or, whether or
+    not the block failed, `interrupted` once a Ctrl-C has asked for the end."""
+    try:
+        yield
+    except StoppedError:
+        raise
+    except asyncio.CancelledError as error:
+        raise StoppedError("interrupted") from error
+    except Exception as error:
+        raise StoppedError("interrupted" if _interrupted() else why) from error
+    if _interrupted():
+        raise StoppedError("interrupted")
+
+
+class Tools(NamedTuple):
+    """What the command acts through. The tests give fakes."""
+
+    docker: flags.Docker
+    source: ReadSource
+    client: ClientFactory
+    single: Single
+
+
+@dataclass
+class Run:
+    """One command's run: `execute` changes the app, `finish` writes the report."""
+
+    root: Path
+    out: Path
+    selection: Selection
+    runs: tuple[StrictRun, ...]
+    start: Source
+    money: Money
+    plan: Json
+    tools: Tools
+    progress: Progress = field(default_factory=Progress)
+    # Every run's spend, the one under way included.
+    spendings: list[Spending] = field(default_factory=list)
+    # The start mark of the run under way, and its spend.
+    under_way: tuple[Json, Spending] | None = None
+    code: int | None = None
+
+    async def execute(self) -> int:
+        """Every planned run, then the switch back to the clean app, up to a stop.
+        The report is written in the loop, so a hung shutdown can't lose it."""
+        asyncio.get_running_loop().set_exception_handler(_typed)
+        try:
+            with _stopping("unexpected"):
+                await self._planned()
+            self.progress.completed = True
+            self.progress.switched_back = self._switch(None)
+        except StoppedError as stopped:
+            self.progress.stop(stopped.why)
+        return self.finish()
+
+    async def _planned(self) -> None:
+        app, cases = self.selection.app, self.selection.cases
+        with _stopping("switch_failed"):
+            flags.build(self.root, app, self.tools.docker)
+        pairs = await self._state(None)
+        for case in cases:
+            # Both before the switch, so a stop never follows a wasted one.
+            self._affordable()
+            if self._source() != self.start:
+                raise StoppedError("source_changed")
+            pairs += await self._state(case)
+        if not self.selection.partial:
+            twins = self.selection.model_checked
+            found = score(app, cases, pairs, model_checked=twins)
+            self.progress.scores = run_report.scores(found)
+
+    async def _state(self, case: Case | None) -> list[PairRuns]:
+        """Every selected spec's pair with `case` switched on, or on the clean app."""
+        switch_seconds: float | None = self._switch(case)
+        if case is not None:
+            self.progress.pairs.extend(
+                run_report.model_checked(case.id, row.spec)
+                for row in case.expected
+                if row.spec in self.selection.model_checked
+            )
+        pairs = []
+        for run in self.runs:
+            pairs.append(await self._pair(case, run, switch_seconds))
+            switch_seconds = None
+        return pairs
+
+    async def _pair(
+        self, case: Case | None, run: StrictRun, switch_seconds: float | None
+    ) -> PairRuns:
+        """`run`, and its one repeat when it gave no answer (`scoring.UNANSWERED`),
+        scored."""
+        case_id, first = None if case is None else case.id, len(self.progress.receipts)
+        ended = [await self._ended(case_id, run, switch_seconds)]
+        if not ended[0].answered:
+            repeats = self.progress.receipts[-1]
+            ended.append(await self._ended(case_id, run, None, repeats))
+        pair = PairRuns(case_id, tuple(ended))
+        numbers = [first + number for number, _ in enumerate(ended, 1)]
+        unanswered = case is None and not ended[-1].answered
+        scored: Record | None = None
+        if case is not None:
+            scored = score_pair(case, pair)
+        elif not unanswered:
+            scored = self._clean(pair)
+        self.progress.pairs.append(
+            run_report.pair(case_id, pair.spec_id, numbers, scored)
+        )
+        if unanswered:
+            raise StoppedError("clean_unanswered")
+        return pair
+
+    def _clean(self, pair: PairRuns) -> CleanRun:
+        """A clean pair's finding, by `score`'s own rule."""
+        twins = self.selection.model_checked
+        return score(self.selection.app, (), (pair,), model_checked=twins).clean[0]
+
+    async def _ended(
+        self,
+        case_id: str | None,
+        run: StrictRun,
+        switch_seconds: float | None,
+        repeats: Json | None = None,
+    ) -> FinishedRun:
+        """One run, its start mark written before it acts and its receipt before
+        anything else starts."""
+        self._affordable()
+        number = len(self.progress.receipts) + 1
+        attempt = 1 if repeats is None else 2
+        start = Start(number, case_id, run.spec.frontmatter.id, attempt)
+        # Without a run record, nothing calls the healer's factory.
+        marked, calls = run_report.mark(start, None), list[CostRecord]()
+
+        def heal(spending: Spending) -> Healing:
+            nonlocal marked, calls
+            marked = run_report.mark(start, spending.record.run_id)
+            write_once(self.out / "runs" / f"{number:04}.started.json", marked)
+            calls = spending.calls
+            self.spendings.append(spending)
+            self.under_way = (marked, spending)
+            return healer(run.config, self.tools.client, spending)
+
+        # A run that returns as the Ctrl-C lands may have ended because of it.
+        with _stopping("unexpected"):
+            replayed = await self.tools.single(run, run_inputs.scan_of(self.runs), heal)
+        finished = _judged(replayed, run)
+        receipt = run_report.receipt(
+            marked,
+            finished,
+            calls,
+            seconds=replayed.seconds,
+            switch_seconds=switch_seconds,
+            repeats=repeats,
+        )
+        write_once(self.out / "runs" / f"{number:04}.json", receipt)
+        self.progress.receipts.append(receipt)
+        self.under_way = None
+        cost = usd(run_report.total(call.cost_usd for call in calls))
+        print(
+            f"{case_id or 'clean'}  {start.spec}  {finished.outcome}  "
+            f"{replayed.seconds:.1f} s  {cost} USD",
+            flush=True,
+        )
+        return finished
+
+    @property
+    def _spent(self) -> Decimal:
+        calls = (call for spending in self.spendings for call in spending.calls)
+        return run_report.total(call.cost_usd for call in calls)
+
+    def _affordable(self) -> None:
+        if not self.money.fits(self._spent):
+            raise StoppedError("spend_limit")
+
+    def _source(self) -> Source:
+        return self.tools.source(self.root, self.out)
+
+    def _switch(self, case: Case | None) -> float:
+        """Switch to `case`'s flag alone, or to the clean app: how long the whole
+        call took, its checks included."""
+        flag_ids = () if case is None else (case.flag,)
+        with _stopping("switch_failed"):
+            began = time.monotonic()
+            flags.switch(self.root, self.selection.app, flag_ids, self.tools.docker)
+            return time.monotonic() - began
+
+    def finish(self) -> int:
+        """Read the source again, then write the report, once."""
+        if self.code is not None:
+            return self.code
+        progress = self.progress
+        try:
+            with _stopping("unexpected"):
+                moved = any(stop["why"] == "source_changed" for stop in progress.stops)
+                progress.source_unchanged = self._source() == self.start and not moved
+        except StoppedError as stopped:
+            progress.interrupted = progress.interrupted or stopped.why == "interrupted"
+        if self.under_way is not None:
+            marked, spending = self.under_way
+            calls = run_report.costs(spending.calls)
+            progress.unfinished = marked | {"calls": calls}
+        progress.spent = self._spent
+        path = self.out / "report.json"
+        write_once(path, run_report.report_document(self.plan, progress))
+        self.code = run_report.exit_code(progress)
+        why = ", ".join(str(stop["why"]) for stop in progress.stops)
+        ending = "completed" if progress.completed else f"stopped ({why})"
+        print(f"{ending}, {usd(progress.spent)} USD spent, exit {self.code}: {path}")
+        return self.code
+
+
+def _judged(replayed: Replayed, run: StrictRun) -> FinishedRun:
+    """What `replayed` showed. Only here is a run's document read."""
+    return finished_run(replayed.document, run.script)
+
+
+def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
+    """A background task's error by its type: asyncio's own handler prints its
+    text, which can quote a page or a path."""
+    name = type(report.get("exception")).__name__
+    print(f"error in a background task: {name}", file=sys.stderr)
+
+
+def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
+    """Every input admitted before anything changes, or a refusal: one of our
+    ValueErrors, or an error whose type alone is shown. An unusable test secret
+    comes last, since it has an exit code of its own."""
+    root, out, app = args.root, args.out, args.app
+    start = tools.source(root, out)
+    if start.dirty:
+        raise ValueError(f"{root}: uncommitted changes, so no report could cite it")
+    if out.exists():
+        raise ValueError(f"{out}: exists")
+    if app not in flags.STACKS:
+        raise ValueError(f"{app}: no stack for this app")
+    stack = flags.stack_for(app)
+    selection = run_inputs.select(root, app, args.split, args.case, args.spec)
+    money = run_report.money_for(selection, args.max_usd)
+    if not money.fits(Decimal(0)):
+        raise ValueError(
+            "--max-usd: less than heal_model_usd, what one run may spend "
+            f"({selection.project.root / 'config.yaml'})"
+        )
+    if not selection.partial:
+        run_inputs.rehearse(selection)
+    runs = run_inputs.strict_runs(selection, stack)
+    hashes = run_inputs.hashes(root, runs)
+    plan = run_report.plan_document(selection, start, money, hashes)
+    (out / "runs").mkdir(parents=True)
+    write_once(out / "plan.json", plan)
+    print(
+        f"{app}, {args.split} split{', partial' if selection.partial else ''}: "
+        f"{money.planned_runs} planned runs, worst case {usd(money.worst_case)} USD, "
+        f"expected limit {usd(money.expected_limit)} USD, "
+        f"stops at --max-usd {usd(money.limit)} USD",
+        flush=True,
+    )
+    return Run(root, out, selection, runs, start, money, plan, tools)
+
+
+def _dev(text: str) -> str:
+    if text != "dev":
+        raise argparse.ArgumentTypeError("must be dev")
+    return text
+
+
+def _amount(text: str) -> Decimal:
+    """An amount in dollars. An infinite one would switch the limit off."""
+    with suppress(InvalidOperation):
+        amount = Decimal(text)
+        if amount.is_finite():
+            return amount
+    raise argparse.ArgumentTypeError("must be an amount in US dollars, such as 5")
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run an app's dev split through aqa run's path and score it."
+    )
+    parser.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
+    parser.add_argument("app")
+    parser.add_argument("--split", type=_dev, required=True, metavar="dev")
+    parser.add_argument("--max-usd", type=_amount, required=True, metavar="USD")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--case", action="append", default=[], metavar="ID")
+    parser.add_argument("--spec", action="append", default=[], metavar="ID")
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    docker: flags.Docker | None = None,
+    source: ReadSource = git_source,
+    client: ClientFactory = AnthropicClient,
+    single: Single = aqa_run,
+) -> int:
+    args = _parser().parse_args(argv)
+    key = os.environ.get(KEY_VARIABLE)
+    if not key:
+        print(
+            f"error: {KEY_VARIABLE}: not set, and the healer needs it", file=sys.stderr
+        )
+        return 2
+    # Out of the environment that git, Docker and Playwright's driver inherit.
+    del os.environ[KEY_VARIABLE]
+    tools = Tools(docker or flags.LocalDocker(), source, keyed(key, client), single)
+    try:
+        return _main(args, tools)
+    finally:
+        os.environ[KEY_VARIABLE] = key
+
+
+def _main(args: argparse.Namespace, tools: Tools) -> int:
+    try:
+        run = _prepare(args, tools)
+    except (
+        ValueError,
+        flags.FlagError,
+        manifest.ManifestError,
+        SpecError,
+        *FAILURES,
+    ) as error:
+        # Ours name a path, an ID or a variable. Any other can quote its input, a
+        # ValueError's subclass included.
+        ours = (ValueError, UnusableSecretError, flags.StackVariableError)
+        shown = str(error) if type(error) in ours else type(error).__name__
+        print(f"error: {shown}", file=sys.stderr)
+        return 12 if isinstance(error, UnusableSecretError) else 2
+    try:
+        with _stopping("unexpected"):
+            try:
+                return asyncio.run(run.execute())
+            except KeyboardInterrupt:
+                run.progress.stop("interrupted")
+            except SystemExit:
+                run.progress.stop("unexpected")
+            return run.finish()
+    except StoppedError:
+        print("error: report.json couldn't be written", file=sys.stderr)
+        return 130 if run.progress.interrupted else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())
