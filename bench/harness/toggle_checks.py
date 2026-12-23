@@ -452,7 +452,13 @@ def refused_sign_in(session: Session) -> Iterator[tuple[Page, list[str]]]:
         page.goto("/login")
         page.locator("[name=email]").fill("reader@conduit.test")
         page.locator("[name=password]").fill("open sesame")
-        with page.expect_response("**/api/users/login") as refusal:
+        # The page acts on the answer's body, not on its headers.
+        with (
+            page.expect_request_finished(
+                lambda request: urlsplit(request.url).path == "/api/users/login"
+            ),
+            page.expect_response("**/api/users/login") as refusal,
+        ):
             page.locator("form button[type=submit]").click()
         answered(refusal.value, 401, "a wrong password")
         yield page, errors

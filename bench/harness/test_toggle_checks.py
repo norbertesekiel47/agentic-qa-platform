@@ -55,6 +55,14 @@ fetch("/late", OPTIONS).then((r) => r.text()).then((count) => {
 PREFETCH = """{headers: {"next-router-prefetch": "1"}}"""
 # Next.js drops the answer of a prefetch that failed without reading it.
 DROPPED = f"<!doctype html><script>fetch('/gone', {PREFETCH})</script>"
+# Conduit's sign-in under conduit-bug-022: the error comes once a refusal has been read.
+SIGN_IN = """<!doctype html><form><input name=email><input name=password>
+<button type=submit>Sign in</button></form><script>
+document.querySelector("form").onsubmit = (event) => {
+  event.preventDefault()
+  fetch("/api/users/login", {method: "POST", body: "{}"}).then((r) => r.json())
+    .then(() => { null.errors })
+}</script>"""
 # The browser gives the page a stale copy, and refreshes it with a request of its own.
 REFRESHED = """<!doctype html><script>
 const read = () => fetch("/stale").then((r) => r.text())
@@ -106,6 +114,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.keys.append(self.headers["x-publishable-api-key"])
         if self.path == "/store/search":
             self.answer(200, json.dumps(self.server.titles), "application/json")
+        elif self.path == "/api/users/login":
+            self.answer(401, "{}", "application/json", late=True)
         else:
             self.answer(self.server.reset_status)
 
@@ -210,6 +220,15 @@ class ErrorLineTest(ChecksTestCase):
 
         (line,) = self.run_checks("conduit", long=long)
         self.assertEqual(line["error"], f"AssertionError: {'x' * 484}")
+
+
+class RefusedSignInTest(ChecksTestCase):
+    def test_its_checks_wait_for_the_refusals_body(self) -> None:
+        """The page acts on it only once it has read it."""
+        self.store.pages["/login"] = SIGN_IN
+        (line,) = self.run_checks("conduit", "conduit-bug-022")
+        planted = {"state": "planted", "detail": "['TypeError']"}
+        self.assertEqual(line, {"case": "conduit-bug-022"} | planted)
 
 
 class MedusaSessionTest(ChecksTestCase):
