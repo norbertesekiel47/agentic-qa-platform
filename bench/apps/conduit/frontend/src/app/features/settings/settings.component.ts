@@ -38,6 +38,8 @@ export default class SettingsComponent implements OnInit {
   isSubmitting = signal(false);
   // conduit-benign-003 (ADR-0022 flag): the button that saves the settings is relabeled.
   readonly saveButtonLabel = benchFlag('5cqy') ? 'Save Changes' : 'Update Settings';
+  // conduit-benign-008 (ADR-0022 flag): Log out moves from the bottom of this page to the header.
+  readonly logOutHere = !benchFlag('ns03');
   destroyRef = inject(DestroyRef);
 
   constructor(
