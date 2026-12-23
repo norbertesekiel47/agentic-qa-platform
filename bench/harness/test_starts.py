@@ -118,9 +118,15 @@ class SourceTests(StartsTestCase):
             (self.root / ".scratch" / ours.name).write_text(text)
             (self.folder / ours.name).symlink_to(self.root / ".scratch" / ours.name)
 
-        def nested() -> None:
-            (self.folder / "more").mkdir()
-            (self.folder / "more" / ours.name).write_text(text)
+        def copied(place: str) -> Callable[[], object]:
+            """The record in its place, and a copy of it in `place`."""
+
+            def both() -> None:
+                self.put(ours)
+                (self.folder / place).mkdir(exist_ok=True)
+                (self.folder / place / ours.name).write_text(text)
+
+            return both
 
         cases: dict[str, Callable[[], object]] = {
             "another file": written("notes", "notes.txt"),
@@ -140,7 +146,8 @@ class SourceTests(StartsTestCase):
             "a reason with a line break": dumped(reason="a\nb"),
             "not JSON": written("fake"),
             "a link": linked,
-            "a folder": nested,
+            "a copy one folder below": copied("more"),
+            "a copy one folder above": copied(".."),
         }
         for name, change in cases.items():
             with self.subTest(name):
