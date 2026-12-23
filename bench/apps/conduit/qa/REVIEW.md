@@ -122,3 +122,30 @@ The rules above hold for these too. The page patterns are on the path, with its 
 On the clean app, a Playwright 1.63.0 walk through `register`, `update-settings` and `follow-author` (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **46 of 46 checks held**, 22 expectation checks and 24 invariant checks. For `update-settings` expectation 4, the picture's block was wholly inside the viewport, showed a round picture in its center, and had identical pixels in both walks. That check has no baseline image yet. The SHA, the date and the script are in the pull request that added these sections.
 
 The twins take their originals' steps, so this walk and the pilots' cover their expectations 0 to 3. No `model_verify` check has run on their expectation 4.
+
+## Specs added in M3: feeds and articles
+The rules above hold for these too, and the page patterns are on the path, with its query where one is given.
+
+### `page-through-articles`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | Page 2 of the Global Feed is shown | `url_matches` `^/\?page=2$` (path and query) | `text_visible` "2": the page number is there on page 1 too |
+| 1 | The feed lists the two oldest articles, "How to train your dragon" and "How to train your dragon 2" | `text_in_target` on the article list, twice: the text "How to train your dragon 2", and the pattern `How to train your dragon(?! 2)` | The text "How to train your dragon" alone: the other title starts with it, so one article passes for both |
+| 2 | *(visual: deterministic)* The page numbers "1" and "2" are visible and not covered | `visible_unoccluded` for each page number (its whole box in view without scrolling, hit test at its center) | Expectation 0 again: the address says nothing about what covers the numbers. The Favorite button that also reads "1": the target is the page number |
+
+### `retag-article`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The "reliability" tag's feed is the feed shown | `url_matches` `^/tag/reliability$` (path) | `text_visible` "reliability": Popular Tags and the article's card show it in the Global Feed too |
+| 1 | The feed lists "Flaky tests are bugs" with the description "Find the race before it finds you." | `text_in_target` on the article list, one for the title and one for the description, with the tag's feed shown (expectation 0) | The description on the article's own page: it isn't the feed. The same text in the Global Feed, which lists the article whatever its tags |
+| 2 | The article is listed with both its old tag "testing" and its new tag "reliability" | `text_in_target` on the article list, one per tag, with the tag's feed shown (expectation 0) | `text_visible` for either: Popular Tags lists both words. The same tags in the Global Feed, where another article has "testing" too |
+
+### `delete-article`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The home page is shown after deleting the article | `url_matches` `^/$` (path) | A "Global Feed" heading or tab alone: a tag's feed shows the tab too |
+| 1 | The home page no longer lists "Notes on reading lists" | `not_visible` for the article's entry, scoped to the article list | The same check with no scope: it passes on any other page. A list that is still loading: it shows no article yet |
+| 2 | The article is deleted on the server: reader has exactly 1 article | `probe_equals` `reader_article_count` = 1 (2 seeded) | Expectation 1 again, or `network_seen` of the delete request: neither shows what the server kept |
+
+### Evidence for the feeds and articles
+On the clean app, a Playwright 1.63.0 walk through `page-through-articles`, `retag-article` and `delete-article` (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **42 of 42 checks held**, 18 expectation checks and 24 invariant checks. For `page-through-articles` expectation 2, both page numbers' boxes were wholly inside the 1280×800 viewport with no scrolling, at y 701 to 743. The SHA, the date and the script are in the pull request that added these sections.
