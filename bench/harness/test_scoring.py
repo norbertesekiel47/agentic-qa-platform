@@ -687,10 +687,32 @@ class DriftRowTest(unittest.TestCase):
             ),
         )
 
-    def test_a_page_that_never_settled_changes_neither(self) -> None:
-        busy = ended(replace(HEALED, timed_out=(1,)))
-        self.assertFalse(busy.settled)
-        self.assertEqual(self.score(busy), self.score(ending("drift_consistent")))
+    def test_a_page_that_never_settled_heals_but_never_matches(self) -> None:
+        for went in (
+            replace(HEALED, timed_out=(0,)),
+            replace(HEALED, timed_out=(1,)),
+            Went(inserted=True, timed_out=(2,)),
+        ):
+            with self.subTest(went=went):
+                busy = ended(went)
+                self.assertFalse(busy.settled)
+                self.assertEqual(
+                    self.score(busy),
+                    (
+                        BenignPair("sign-in", healed=True),
+                        BugPair(
+                            "sign-in",
+                            detected=False,
+                            invariants_only=False,
+                            exact_match=False,
+                        ),
+                    ),
+                )
+                # Its busy page is all that keeps it from a match.
+                self.assertEqual(
+                    self.score(replace(busy, settled=True)),
+                    self.score(ending("drift_consistent")),
+                )
 
     def test_a_match_needs_both_the_outcome_and_the_proposal(self) -> None:
         for run in (
