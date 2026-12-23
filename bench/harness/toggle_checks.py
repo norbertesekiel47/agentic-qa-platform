@@ -222,7 +222,9 @@ def page_after_signing_up(session: Session) -> Observation:
 def bio_after_saving(session: Session) -> Observation:
     headers = {"authorization": f"Token {session.token('jake@conduit.test')}"}
     body = {"user": {"bio": "Toggle check."}}
-    session.api.put("/api/user", headers=headers, data=body)
+    response = session.api.put("/api/user", headers=headers, data=body)
+    if response.status != 200:
+        raise UnexpectedStateError(f"saving returned {response.status}")
     saved = session.api.get("/api/user", headers=headers).json()["user"]["bio"]
     return classify(saved, "Toggle check.", "I write about dragons and training.")
 
