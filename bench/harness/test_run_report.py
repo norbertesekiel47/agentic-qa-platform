@@ -7,6 +7,7 @@ import json
 import unittest
 from collections.abc import Sequence
 from dataclasses import fields, replace
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, NoReturn, get_args
 
@@ -22,9 +23,10 @@ from aqa_runner.heal import Healing
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.model_turns import Spending
 from aqa_runner.run_record import RunRecord
+from machine import Machine
 from metrics import BenignPair, BugPair, CleanRun, UnscoredPair
 from pilot import Source
-from run_report import Money, Progress, Start
+from run_report import Money, Progress, Setting, Start
 from scoring import FinishedRun, PairRuns, score
 from test_run_inputs import Bench
 
@@ -37,6 +39,11 @@ PASSED = FinishedRun(
     complete=True,
     settled=True,
     proposed=False,
+)
+SETTING = Setting(
+    Machine("Darwin 27.2.0", "arm64", "149.0.1.2"),
+    {"split": "a" * 64, "content": None},
+    "Power cut",
 )
 START = Start(number=3, case="conduit-bug-001", spec="alpha", attempt=1)
 
@@ -103,7 +110,7 @@ class PlanTests(unittest.TestCase):
     def plan(self, selection: run_inputs.Selection, limit: str = "5") -> Any:
         money = run_report.money_for(selection, Decimal(limit))
         return run_report.plan_document(
-            selection, SOURCE, money, {"manifest": "sha256:m"}
+            selection, SOURCE, money, {"manifest": "sha256:m"}, SETTING
         )
 
     def test_the_plan_holds_all_that_a_resumed_run_must_match(self) -> None:
@@ -141,8 +148,28 @@ class PlanTests(unittest.TestCase):
                     "expected_limit_usd": "0.3",
                     "max_usd": "5",
                 },
+                "machine": {
+                    "os": "Darwin 27.2.0",
+                    "architecture": "arm64",
+                    "chromium": "149.0.1.2",
+                },
+                "freeze": {"split": "a" * 64, "content": None},
+                "rerun_reason": "Power cut",
             },
         )
+
+    def test_a_plans_hash_is_of_all_of_it_but_the_spending_limit(self) -> None:
+        plan = self.plan(self.selection())
+        want = run_report.plan_hash(plan)
+        money = {k: v for k, v in plan["money"].items() if k != "max_usd"}
+        self.assertEqual(want, canonical_hash(plan | {"money": money}))
+        self.assertEqual(want, run_report.plan_hash(self.plan(self.selection(), "9")))
+        for name in plan.keys() - {"money"}:
+            changed = plan | {name: "changed"}
+            self.assertNotEqual(run_report.plan_hash(changed), want, name)
+        for name in money:
+            changed = plan | {"money": plan["money"] | {name: "changed"}}
+            self.assertNotEqual(run_report.plan_hash(changed), want, name)
 
     def test_a_full_plan_counts_the_clean_app_and_only_drift_rows(self) -> None:
         money = self.plan(self.selection())["money"]
@@ -312,6 +339,8 @@ class ReportTests(unittest.TestCase):
             receipts=[first],
             unfinished=unfinished | {"calls": []},
             spent=Decimal("0.030"),
+            commands=["run.py conduit"],
+            ended_at="2026-12-23T10:00:00Z",
         )
         progress.stop("spend_limit")
         self.assertEqual(
@@ -328,7 +357,23 @@ class ReportTests(unittest.TestCase):
                 "source_unchanged": True,
                 "switched_back_seconds": None,
                 "exit": 3,
+                "commands": ["run.py conduit"],
+                "ended_at": "2026-12-23T10:00:00Z",
             },
+        )
+
+    def test_a_report_gives_its_plan_back(self) -> None:
+        plan: dict[str, object] = {"schema_version": 1, "app": "conduit"}
+        report = run_report.report_document(plan, self.ended())
+        self.assertGreater(len(report), len(plan))
+        self.assertEqual(run_report.plan_of(report), plan)
+
+    def test_a_time_is_written_in_utc_to_the_second(self) -> None:
+        when = datetime(2026, 12, 23, 1, 30, 5, 999, timezone(timedelta(hours=2)))
+        self.assertEqual(run_report.stamp(when), "2026-12-22T23:30:05Z")
+        now = datetime.now(UTC)
+        self.assertEqual(
+            datetime.fromisoformat(run_report.stamp(now)), now.replace(microsecond=0)
         )
 
     def test_a_stop_after_completion_is_never_listed(self) -> None:
