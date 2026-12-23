@@ -566,6 +566,23 @@ class ReceiptTests(RunTestCase):
             record = self.bench.qa() / ".aqa" / "runs" / mark["run_id"]
             self.assertTrue(record.is_dir())
 
+    def test_the_plan_each_mark_and_each_receipt_are_forced_to_disk(self) -> None:
+        """So a power cut can't lose the mark of a run that spent (#430)."""
+        forced: set[int] = set()
+        force = os.fsync
+
+        def noting(handle: int) -> None:
+            forced.add(os.fstat(handle).st_ino)
+            force(handle)
+
+        with patch("run.os.fsync", noting):
+            self.command("--case", BENIGN, "--spec", "alpha")
+        kept = [self.out, *self.out.rglob("*")]
+        self.assertEqual(len(kept), 8)
+        for path in kept:
+            if path.name != "report.json":
+                self.assertIn(path.stat().st_ino, forced, path.name)
+
     def test_every_receipts_digest_is_recomputed_from_its_file(self) -> None:
         self.runs.ends = {("ben1", "alpha"): [HEALED]}
         self.command()

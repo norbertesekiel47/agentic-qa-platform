@@ -249,7 +249,7 @@ class Run:
         def heal(spending: Spending) -> Healing:
             nonlocal marked, calls
             marked = run_report.mark(start, spending.record.run_id)
-            write_once(self.out / "runs" / f"{number:04}.started.json", marked)
+            _kept(self.out / "runs" / f"{number:04}.started.json", marked)
             calls = spending.calls
             self.spendings.append(spending)
             self.under_way = (marked, spending)
@@ -267,7 +267,7 @@ class Run:
             switch_seconds=switch_seconds,
             repeats=repeats,
         )
-        write_once(self.out / "runs" / f"{number:04}.json", receipt)
+        _kept(self.out / "runs" / f"{number:04}.json", receipt)
         self.progress.receipts.append(receipt)
         self.under_way = None
         cost = usd(run_report.total(call.cost_usd for call in calls))
@@ -343,6 +343,18 @@ def _journal(record: Path | None) -> list[dict[str, object]]:
     return [json.loads(line) for line in lines]
 
 
+def _kept(path: Path, document: Json) -> None:
+    """Write `document` once and force it to disk, with the directories that lead
+    to it, as a run record's journals are: a resumed run counts on it (#430)."""
+    write_once(path, document)
+    for place in (path, *path.parents[:3]):
+        handle = os.open(place, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+
+
 def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
     """A background task's error by its type: asyncio's own handler prints its
     text, which can quote a page or a path."""
@@ -376,7 +388,7 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     hashes = run_inputs.hashes(root, runs)
     plan = run_report.plan_document(selection, start, money, hashes)
     (out / "runs").mkdir(parents=True)
-    write_once(out / "plan.json", plan)
+    _kept(out / "plan.json", plan)
     print(
         f"{app}, {args.split} split{', partial' if selection.partial else ''}: "
         f"{money.planned_runs} planned runs, worst case {usd(money.worst_case)} USD, "
