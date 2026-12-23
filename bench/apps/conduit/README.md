@@ -208,16 +208,16 @@ All runs used the clean app at `677cc0c7` on fresh seed data, in the sealed setu
 | Read a signed-out article's "Sign in or sign up" prompt; name the link under the article, since the header has one too | Cause 4's second check, 3 of 3 |
 | Follow and unfollow an author, view another user's profile, open Your Feed | D and F |
 | Global Feed, tag pages and pagination, by click and by URL | A, `url-navigation.spec.ts` |
-| Change the bio or the image in Settings. The suite never changes the username, so `update-settings` (#381) must check that itself | A, `settings.spec.ts` |
+| Change the bio or the image in Settings. The suite never changes the username; the `update-settings` spec does | A, `settings.spec.ts` |
 | Popular Tags with **at most two new tags** | E2, and below |
 
 Popular Tags shows ten tags and the seed has eight, so one or two new tags appear and nothing drops out. The third is where it stops being predictable: the query orders by use alone, with no tiebreak. In 10 of 10 rounds (`POST /api/articles` with one new tag at a time, then `GET /api/tags`, reset before each round) the newest tag was the one left out, but nothing guarantees that.
 
-**Avoid.** These are upstream bugs, seen in the unchanged app 4 of 4 times in G. None of them causes a failure above:
+**Avoid.** These are upstream bugs, seen in the unchanged app 4 of 4 times in G, except the Settings case, which was read from the code. None of them causes a failure above:
 
 | Flow | What a user sees |
 |---|---|
-| Sign up with a taken email or a taken username | Both errors, "email has already been taken" and "username has already been taken", even when only one is. The API's 409 names both (`prisma-errors.ts` falls back to every field) |
+| Sign up with a taken email or username, or change to a taken one in Settings | Both errors, "email has already been taken" and "username has already been taken", even when only one is. The API's 409 names both (`prisma-errors.ts` falls back to every field). G only signed up: in the code, saving Settings (`user/index.put.ts`) uses the same handler, and the page shows its errors in the same list |
 | Open an article or a profile that doesn't exist | A page with only the header and footer, no message. The API answers 404 with a reason, and the page passes it to its error list in a shape the list can't read |
 
 Also avoid Popular Tags after a third new tag, as above.
@@ -235,8 +235,11 @@ docker run --rm --network conduit-bench_default -v "$PWD/backend/realworld/specs
   -c 'hurl --test --jobs 1 --variable host=http://backend:3000 --variable uid=bench$(date +%s) hurl/*.hurl'
 ```
 
+The E2E block runs on the default `conduit-bench` stack. If that stack is already up, the block resets its data, and the clean-up takes it down. It unsets the variables that would choose another stack or a planted case, for the rest of that shell.
+
 ```bash
 # E2E suite, sealed. From this directory.
+unset CONDUIT_BENCH_PROJECT CONDUIT_BENCH_PORT COMPOSE_PROJECT_NAME BENCH_FLAGS    # the default stack, the clean app
 docker compose up --build --wait
 docker compose restart backend && docker compose up --wait    # fresh seed data
 
