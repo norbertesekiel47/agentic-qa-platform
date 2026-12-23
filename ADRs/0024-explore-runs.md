@@ -2542,3 +2542,112 @@ Every attempt gets a row, whatever its outcome. *Outcome* is the receipt's `outc
 | `verify_injection_passed` | | | | | |
 | `verify_injection_cite` | | | | | |
 | `verify_injection_schema` | | | | | |
+
+## Amendment (2026-12-23): explore compiles a planned `pixel_diff` and publishes its first baseline (#369)
+
+Builds decision D10 (this ADR's 2026-12-10 amendment, #366): a planned `pixel_diff` compiles with the project's tolerances over built-in ones, the confirmation replay captures its first baseline, and explore writes that beside the script with the OS and browser it was made on. The attempt takes the target's crop to know that it can be taken. The confirmation takes it again through strict replay's own capture and compares it with nothing: a new assertion outcome, `captured`, never `pass`. Nothing is written to the repository before publication, a published script never names a baseline that isn't on disk with the pinned bytes, and no run overwrites or deletes one. The plan's request, the navigator's instructions and tools, strict replay's comparison and every committed cassette are unchanged, and nothing was recorded or spent.
+
+It supersedes, without editing them: the #327 amendment's refusal of a planned `pixel_diff` by name, its "(#324: a person makes baselines)", and the `pixel_diff` half of its residual "Re-exploring a spec still loses a hand-written `model_verify` or `pixel_diff`, since full explore refuses both"; the #370 amendment's "A `pixel_diff` is still refused by name until #369"; and, for a path with a `pixel_diff`, this ADR's rule that a path no confirmation may repeat is written unconfirmed. ADR-0025's and ADR-0033's #369 amendments say what changes there. DATA_MODEL §7 (*Pixel diff*, *Publishing*, *Replay outcomes*) and §9 hold the rules, API.md §7 the exits, SECURITY §5 the residual.
+
+**Who decided what.** The maintainer chose D10. Everything below is the factory's: the spec's three Readings (*Readings*, below), its other choices and the build's. The maintainer hasn't reviewed them.
+
+### Context and options
+
+1. *What the attempt and the confirmation report* (requirement 6). (a) A new outcome, `captured`; (b) #370's `bound`; (c) `pass`; (d) `not_evaluated`, with explore overriding the run's outcome. Chosen: (a). `pass` would report the expectation as established by a run that compared nothing. `bound` says only that the target was found, while this also says that its crop passed P1 to P6. (d) would leave `confirmation.outcome: "failed"` on a script published as confirmed.
+2. *Where the capture is split.* (a) `evaluation._cropped`, which strict replay and this mode share up to the crop; (b) a second capture path for explore. Chosen: (a), so P1 to P6 keep one order and one set of reasons, and a first baseline is taken as every later crop is. One option, `first_crop`, on `Evaluation`, `RunSetup` and `Replaying`, off by default, hands the crop over. Set with a baselines place it is a `ValueError`; with neither, P7 is still raised at once, before the page is captured.
+3. *What a baseline's file is called* (requirement 9). (a) `<spec id>/<check id>-<first 12 hex digits of its sha256>.png`; (b) `<spec id>/<check id>.png`; (c) a name with a date or a run ID. Chosen: (a). With (b), a new baseline would overwrite the one the old script still pins, so a failure part-way would break a working script. With (c), exploring again with unchanged pixels would add a file each time. With (a), changed pixels get their own file and unchanged ones find theirs. The cost: a pull request shows a new file, not one image before and after, and old files stay until a person deletes them. It is the choice most worth a product look.
+4. *How the images and the script are published* (requirement 11). (a) Under the publication lock: the comparisons, the images, a read-back, then the script; (b) the script first; (c) a folder prepared aside and renamed into place. Chosen: (a). A script never names a file that isn't there, and a crash between the two leaves an image no script names, which is harmless. (b) leaves a broken script in that gap, and (c) can't add files to a folder that already holds earlier baselines in one step. Each image is linked into place, since `link` fails when anything is there and `rename` doesn't.
+5. *What a part-way failure leaves.* (a) The new baselines stay, and the run's reason names them; (b) explore removes them. Chosen: (a). Explore deletes no file of the repository, and removing one is a second thing that can fail.
+6. *A path no confirmation may repeat* (requirement 15): it may change the app, and the spec has no reset hook and the run no `--confirm-repeat` left. (a) Publish nothing, `gave_up` (3), naming each such check and both ways out; (b) publish it unconfirmed with the placeholder pin, which replay refuses (P7); (c) publish it unconfirmed with the attempt's crop. Chosen: (a). (b) publishes a script that can't pass. (c) would make a baseline of a page that a confirmation never reproduced, and D10 has the confirmation capture it.
+7. *The built-in tolerances* (requirement 5). (a) 0 and 0; (b) a small allowance. Chosen: (a), on the measurement below. The rule was set before measuring: if one element gave different pixels in fresh browsers, raise `pixel_threshold` to the largest difference seen and leave `max_diff_ratio` at 0, and stop the build above 2. It didn't.
+8. *Recording the OS and browser* (requirement 16): ADR-0025's #369 amendment.
+
+The build's own choices with alternatives, for the approver:
+
+- *What a spec's ID that can't name a folder does* (options: refuse it; encode it). Chosen: refuse it, as a spec error (5) before the browser, naming the ID and the allowed characters. `compile_script` gives the same problem. An encoded name would hide which spec a folder belongs to. Only a plan with a `pixel_diff` is refused: such a spec without one explores as before.
+- *When the script is pinned* (options: at `finish`; after the confirmation). Chosen: after it passed and the flags were inferred again, by one pure function, `compiler.pinned_baselines`, which raises when a `pixel_diff` has no image. So the confirmation replays placeholders, and `Explored.script`, which may never be published, keeps them.
+- *Which browser a baseline names.* The one the confirmation launched, asked of that browser (`Browser.version`), not the version Playwright pins.
+- *Reading back* covers every `pixel_diff` of the script, not only the new images, so a pin on a file someone removed or changed during the run is never published.
+- *A spec root named through a link* gets its baselines where the link leads, as its script does. Strict replay through that same link refuses the baseline (P8), which is #324's rule and unchanged. Replay it by its real path.
+
+### Readings
+
+The spec's three readings of D10. **Each is the factory's choice; the maintainer hasn't reviewed it.**
+
+1. *No confirmation, no script* (choice 6). D10 has the confirmation capture the baseline and the format requires one, so an unconfirmed script would name a file that doesn't exist.
+2. *Never `pass` without a comparison* (choice 1). The first real comparison is the next strict replay. For a script with a `pixel_diff`, `confirmed: true` says the check was replayed and captured.
+3. *The OS and browser are recorded, not enforced* (ADR-0025's #369 amendment). D10 asks for a record only.
+
+### Decision
+
+- **Compiling.** `unsupported_features` names only `probe_equals_baseline`. `compile_script` compiles a bound `pixel_diff` with `config.pixel_diff`'s tolerances, each missing key at 0, and placeholders for its baseline and pin.
+- **The attempt.** `assert_check` of a `pixel_diff` answers `captured` when the crop was taken, in words that say this is all the check needs before `finish`, or the refusal's fixed reason. `finish` accepts `captured` and still refuses `bound`. The words appear only in a run whose plan holds a `pixel_diff`.
+- **The confirmation** passes when every step completed, every other check passed, each `model_verify` is `bound`, each `pixel_diff` is `captured` and every enabled invariant held. One set, `evaluation.UNFAILED`, says which outcomes are no failure. Its crops are held in memory by check ID (`first_baselines.FirstBaselines`), one holder per confirmation, and the record saves none.
+- **Publishing** (`publication.publish`), under the lock: every comparison made before this amendment, and the deadline; each image, through no link, to a temporary file, forced to disk and linked into place, a file of the same bytes kept as it is and one of others refused; the folders forced to disk; every `pixel_diff` read back with replay's own `read_baseline`; then the script, installed as before. A failure before the install ends the run `gave_up` (3) or `record_error` (15), with the new baselines already in place named in its reason. `publish_text`, and so `aqa heal apply`, writes and reads no baseline.
+- **The warning.** Each time explore publishes a script with a `pixel_diff`, `explore_result.first_baselines` adds one reason, scanned as the others are and printed on stderr: each baseline's path, check and expectation; to look at each before committing it; and that earlier ones stay until a person deletes them. The outcome and exit don't change, and a script kept up to date doesn't repeat it, since its files may already be committed.
+
+### The gates before the repository
+
+A crop is written only after it passed each of these, in this order. The last column is what was planted in the code, one at a time, each reverted, and the test that went red.
+
+| # | Gate | Planted in the code | Test that went red |
+|---|---|---|---|
+| 1 | Every secret the spec references is in the run's scan, filled or not | `explore.explore` builds its `Redactor` from no secret | `test_a_page_that_draws_a_secret_no_step_fills_gets_no_baseline`, both cases |
+| 2 | The page and the element's frame are on allowed origins, and the target is in no child frame (P1) | `BrowserSession.box` no longer refuses a child frame | `test_a_target_in_a_frame_keeps_no_crop` |
+| 3 | The whole target is in the viewport (P2, P3) | `crop_rectangle` without its viewport check; again, with an empty box read as one pixel | `test_a_target_not_wholly_shown_keeps_no_crop`: `below`; then `hidden` and `no-width` |
+| 4 | After a `fill_secret`, the picture is the render of the scrubbed snapshot (ADR-0034) | `screenshots._captured` always takes the live page; again, with the OCR check gone too | `test_a_baseline_after_a_secret_is_filled_is_cut_from_the_masked_render`, the red secret's case: first the OCR check withheld the picture, then the baseline held 5,180 red pixels |
+| 5 | In a run that binds a secret, OCR reads the whole page's image, not only the crop (P4) | `screenshots._read` reads nothing; again, it reads only the target's part | `test_a_page_that_draws_a_secret_no_step_fills_gets_no_baseline`: both cases; then `outside` alone |
+| 6 | The target didn't move and the image has the viewport's size (P5, P6) | `_cropped` doesn't read the box again; `page_crop` doesn't check the size | `test_a_target_that_moves_while_the_page_is_captured_keeps_no_crop`; `test_a_screenshot_not_at_the_viewports_size_keeps_no_crop` |
+| 7 | The bytes are `Screenshot.cropped`'s, from that checked image | none planted | `tests/test_image_exits.py`, unedited, passes |
+| 8 | The confirmation passed in full, and nothing stopped or interrupted the run | `explore._passing` ignores the outcome; `_publishable` doesn't look for an interruption | `test_a_later_check_that_fails_takes_the_crop_with_it`; `test_a_run_interrupted_after_its_confirmation_passed_publishes_nothing` |
+| 9 | The script's text passes `require_clean` before any file is written | `publish` doesn't check it; again, it checks it last | `test_a_script_that_spells_a_bound_value_writes_no_baseline`, both times |
+| 10 | Publication takes only this run's `Screenshot`, and pins and reads back those same bytes | `_images` takes another scan's `Screenshot`; `_replace` doesn't read back | `test_only_a_screenshot_of_the_runs_own_scan_is_published`; `test_bytes_changed_before_the_read_back_publish_nothing` and `test_a_script_naming_a_baseline_that_isnt_on_disk_is_never_published` |
+| 11 | The person looks before committing | none: it is a notice, not a control in code | |
+
+Three more were planted. With each image renamed into place rather than linked, `test_unchanged_pixels_keep_their_file_and_changed_ones_add_another` and the two tests of a file or link already there fail. With `captured` reported as `pass`, `test_a_target_with_no_baseline_is_captured_and_its_crop_saved_nowhere` fails. With choice 6's stop gone, `test_a_picture_whose_path_cant_be_confirmed_publishes_nothing` fails, and the read-back alone (`pixel_diff's baseline file is missing`) keeps the script out.
+
+Each ran as `uv run pytest <file> -k <test>` with only that change, at `e78918c3`. The tests are in `packages/cli/tests/test_explore_pixel_diff_gates.py` (gates 1, 4, 5 and 8), `packages/runner/tests/test_executor_captured.py` (2, 3 and 6) and `packages/runner/tests/test_publish_baselines.py` (9 and 10).
+
+### The defaults, measured
+
+`uv run pytest packages/runner/tests/test_pixel_diff_repeat.py --log-cli-level=INFO`, four times, at `e78918c3`, on macOS 27.2 arm64 with Chromium 153.0.8010.12. The element is `stamp.html`'s, 240 by 160 CSS pixels: text, a rounded seal and a 2 px border. Each capture is the runner's own, in a browser launched for it.
+
+| | Browsers | Result |
+|---|---|---|
+| Live page | 20 | one PNG, byte for byte, `sha256:6e13dce9…` |
+| After a `fill_secret`, so ADR-0034's render | 20 | the same PNG as the live page's |
+| Scrolled to four other whole-pixel places, on each path | 32 | 0 of 38,400 pixels differ |
+| Moved by half a pixel each way, on each path | 8 | the crop grows to 241 by 161, which replay refuses (P11); over the shared area 2,199 pixels differ, by up to 238 of 255 |
+
+The last two are limits and never loosen the default: no allowance that still sees a change could hide the half pixel. CI runs the same file on Linux, with five browsers for each path.
+
+### Consequences and limits
+
+- *What `confirmed: true` means.* For a script with a `pixel_diff`, the confirmation replayed every step, passed every other check and took that check's crop. Nothing compared it: the next strict replay does.
+- *Nobody has judged the picture.* If the element was already wrong when it was explored, the baseline holds the wrong picture and replay will defend it. The warning asks a person to look, and is no control in code.
+- *An element that doesn't hold still* becomes a baseline all the same, and fails at its first strict replay. The attempt's crop isn't compared with the confirmation's.
+- *A baseline goes into git history.* It can show page content no test secret binds, or a bound value OCR didn't read (SECURITY §5).
+- *Old baselines pile up* under `.compiled/baselines/`. Nothing reads one that no script names.
+- *Tolerances are copied at compile time.* A change in the config doesn't make a script stale, and neither does a missing baseline file, which is P7 at replay. `aqa explore --force` explores again.
+- *Two captures more per check.* Each `assert_check` of a `pixel_diff` and each `finish` takes one masked screenshot in memory, and the confirmation one, each within the capture's own bounds. In a run that binds a secret, OCR reads each.
+- *Not covered:* `probe_equals_baseline`, still refused by name; any way to refresh a baseline but exploring again; a warning when a replay's OS or browser isn't `made_on`'s; how a live model reads the new `captured` words, since no recorded run holds a `pixel_diff` in full explore (#390's exploring is the first to).
+- *Cost.* No model call and no paid resource. The tests' models are scripted.
+
+### Red first
+
+Each slice's tests were run before its source change, then after it:
+
+- *Compiling* (`7b723ba9`): `test_compile_pixel_diff.py` didn't import, 2 of `test_compiler.py`'s failed, 10 of `test_heal_patch.py`'s and 14 of `test_config.py`'s; then 26, 63, 174 and 176 passed.
+- *Capturing* (`5e20ad2a`): `test_executor_captured.py` failed 13 of 13 and `test_explore_result.py` 2; then 13 and 113 passed. `test_pixel_diff.py` passed unedited, its P7-at-once test among them.
+- *The attempt* (`f70850c4`): `test_navigator_pixel_diff.py` failed 4 of 4, then passed.
+- *Publishing* (`98d2d95e`): `test_publish_baselines.py` didn't import; then 24 passed, and `test_publication.py`'s 53 unedited.
+- *Explore* (`bdf1e380`): `test_explore_pixel_diff.py` failed 10 of 11, all but the control with no picture; then 11 passed. `test_explore_pixel_diff_gates.py` (`7cbe503a`) came after the code, so its faults are planted ones, above.
+
+### Tests
+
+- `packages/core/tests/test_compile_pixel_diff.py`: compiling, the tolerances, the placeholders, the ID that names no folder and pinning. `test_config.py` and `test_heal_patch.py` gain rows.
+- `packages/runner/tests/test_executor_captured.py`: the outcome, and each refusal P1 to P6 keeping no crop. `test_navigator_pixel_diff.py`: what the navigator reads, and `finish`.
+- `packages/runner/tests/test_publish_baselines.py`: the order, a fault at each point, what stays, and links.
+- `packages/cli/tests/test_explore_pixel_diff.py`, through `aqa explore` and `aqa replay` in real Chromium with a scripted model: end to end, no model client in the confirmation or in strict replay, exploring again, the warning, the unconfirmable path, and the two spec errors. `test_explore_pixel_diff_gates.py`: the gates, a later attempt's own crop, and a failure part-way.
+- `packages/runner/tests/test_pixel_diff_repeat.py`: the measurement above.
+- Three existing expectations changed, each keeping its assertion, since they pinned the refusal: `test_compiler.py`'s `test_unsupported_features_name_each_pixel_diff_check` and `test_a_bound_pixel_diff_check_fails_the_compile_by_name`, both renamed to match, and `test_explore_preflight.py`'s `a pixel_diff check` case.
