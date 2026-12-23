@@ -8,7 +8,7 @@ reason, page text, or more of a heal proposal than whether there was one, becaus
 each field is copied by name and none of those is named."""
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from decimal import MAX_PREC, Decimal, localcontext
 from typing import Final, Literal, NamedTuple
 
@@ -183,7 +183,7 @@ def costs(calls: Iterable[CostRecord]) -> list[Json]:
 
 def receipt(
     marked: Json,
-    finished: FinishedRun,
+    finished: FinishedRun | None,
     calls: Iterable[CostRecord],
     *,
     seconds: float,
@@ -191,12 +191,16 @@ def receipt(
     repeats: Json | None = None,
 ) -> Json:
     """One ended run: its start mark, every field of what it showed, its time
-    and its costs. `repeats` is the receipt of the run it repeats. `digest` is
-    the hash of all the rest, so a changed receipt can be told."""
-    shown = {
-        name: sorted(value) if isinstance(value, frozenset) else value
-        for name, value in asdict(finished).items()
-    }
+    and its costs. `finished` is None, and every field of it null, when the
+    scorer refused the run's evidence. `repeats` is the receipt of the run it
+    repeats. `digest` is the hash of all the rest, so a changed receipt can be
+    told."""
+    shown: Json = {each.name: None for each in fields(FinishedRun)}
+    if finished is not None:
+        shown = {
+            name: sorted(value) if isinstance(value, frozenset) else value
+            for name, value in asdict(finished).items()
+        }
     document: Json = {
         **marked,
         **shown,

@@ -627,6 +627,54 @@ class JournalTests(RunTestCase):
                 written = (self.out / "report.json").read_text()
                 self.assertNotIn("fake-sensitive", shown + written)
 
+    def test_a_repeat_and_its_first_run_keep_their_own_journals(self) -> None:
+        """A journal doesn't name its run, so the scorer can't notice a swap."""
+        idle, busy = step(0, "idle"), step(0, "timeout")
+        for first, second in ((idle, busy), (busy, idle)):
+            with self.subTest(settled=(first == idle, second == idle)):
+                self.fresh(f"first-{first == idle}")
+                self.runs.ends["bug1", "alpha"] = [
+                    End("unreachable", journal=first),
+                    End("expectation_violated", violated=True, journal=second),
+                ]
+                self.command("--case", BUG, "--spec", "alpha")
+                ran = [each for each in self.receipts() if each["case"] == BUG]
+                self.assertEqual(
+                    [(each["attempt"], each["settled"]) for each in ran],
+                    [(1, first == idle), (2, second == idle)],
+                )
+                exact = self.scored()[BUG, "alpha"]["exact_match"]
+                self.assertEqual(exact, second == idle)
+
+    def test_a_run_whose_evidence_is_refused_keeps_its_receipt_and_its_cost(
+        self,
+    ) -> None:
+        for name, journal in (
+            ("a step that completes twice", step(0, "idle") * 2),
+            ("a line that is no JSON", PRIVATE + "\n"),
+        ):
+            with self.subTest(name):
+                self.fresh(name.replace(" ", "-"))
+                refused = End(spends=("0.02",), journal=journal)
+                self.runs.ends = {("", "beta"): [refused]}
+                code, report = self.ended()
+                self.assertEqual(
+                    (code, report["stops"], report["spent_usd"]),
+                    (3, [{"after_run": 2, "why": "unexpected"}], "0.02"),
+                )
+                kept = self.receipts()[1]
+                self.assertEqual(
+                    (report["runs"][1], report["unfinished"]), (kept, None)
+                )
+                mark = self.document("runs/0002.started.json")
+                self.assertEqual(kept | mark, kept)
+                shown = {each.name: kept[each.name] for each in fields(FinishedRun)}
+                self.assertEqual(set(shown.values()), {None})
+                self.assertEqual([each["cost_usd"] for each in kept["calls"]], ["0.02"])
+                digest = kept.pop("digest")
+                self.assertEqual(canonical_hash(kept), digest)
+                self.assertEqual(len(report["pairs"]), 1)
+
     def test_a_journal_that_is_missing_or_cut_short_stops_nothing(self) -> None:
         """A record that takes no more lines can leave half a line."""
         for name, journal in (

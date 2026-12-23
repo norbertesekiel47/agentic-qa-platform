@@ -258,18 +258,23 @@ class Run:
         # A run that returns as the Ctrl-C lands may have ended because of it.
         with _stopping("unexpected"):
             replayed = await self.tools.single(run, run_inputs.scan_of(self.runs), heal)
-        finished = _judged(replayed, run)
-        receipt = run_report.receipt(
-            marked,
-            finished,
-            calls,
-            seconds=replayed.seconds,
-            switch_seconds=switch_seconds,
-            repeats=repeats,
-        )
-        _kept(self.out / "runs" / f"{number:04}.json", receipt)
-        self.progress.receipts.append(receipt)
-        self.under_way = None
+        finished: FinishedRun | None = None
+        try:
+            finished = _judged(replayed, run)
+        finally:
+            # A refused document or journal stops the command, but the run ended
+            # and may have spent money, so its receipt comes first.
+            receipt = run_report.receipt(
+                marked,
+                finished,
+                calls,
+                seconds=replayed.seconds,
+                switch_seconds=switch_seconds,
+                repeats=repeats,
+            )
+            _kept(self.out / "runs" / f"{number:04}.json", receipt)
+            self.progress.receipts.append(receipt)
+            self.under_way = None
         cost = usd(run_report.total(call.cost_usd for call in calls))
         print(
             f"{case_id or 'clean'}  {start.spec}  {finished.outcome}  "
