@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 from aqa_core.config import ProjectConfig
+from aqa_core.project import load_spec
+from aqa_core.spec import Spec
 from aqa_runner.document_origins import PolicyEvent, Records
 from aqa_runner.egress import InfrastructureEvent
 from aqa_runner.egress_proxy import EgressBlocks, PhaseTraffic, RefusedHost
@@ -27,6 +29,7 @@ from aqa_runner.explore_result import (
     Stop,
     feedback,
     final_outcome,
+    model_judged,
     present,
 )
 from aqa_runner.invariants import InvariantResult
@@ -693,6 +696,76 @@ def test_a_bound_check_in_the_confirmation_is_shown_bound_and_never_a_reason(
     assert document["reasons"] == ["confirmation a2: failed"]
     assert "a2: failed" in said
     assert "a1" not in said
+
+
+def expecting(tmp_path: Path, *expect: str) -> Spec:
+    """A spec whose expectations are `expect`, as the front matter gives them."""
+    path = tmp_path / "badges.spec.md"
+    listed = "".join(f"  - {each}\n" for each in expect)
+    path.write_text(
+        "---\nid: badges\ngoal: A customer sees their order's status.\n"
+        f"preconditions:\n  start_url: /\nexpect:\n{listed}---\n"
+    )
+    return load_spec(path, ProjectConfig())
+
+
+def test_each_check_only_the_model_judges_is_named_with_the_expectation_it_covers(
+    tmp_path: Path,
+) -> None:
+    spec = expecting(
+        tmp_path,
+        "{ text: The status badge is green, visual: model }",
+        "The status badge can be seen",
+        "{ text: The stamp is crisp, visual: model }",
+    )
+    judged = {"check": "model_verify"}
+    script = compiled(
+        [],
+        targets={"badge": BADGE, "stamp": {**BADGE, "semantic": "the paid stamp"}},
+        assertions=[
+            {**judged, "id": "a1", "expect_index": 0, "target": "badge"},
+            {
+                "check": "visible_unoccluded",
+                "id": "a2",
+                "expect_index": 1,
+                "target": "badge",
+                "min_size_px": [8, 8],
+                "in_viewport": True,
+            },
+            {**judged, "id": "a3", "expect_index": 2, "target": "stamp"},
+        ],
+    )
+
+    assert model_judged(script, spec) == (
+        "warning: only the model judges these checks, so look at each of them "
+        'yourself: a1, on "the order\'s status badge" for expect[0], "The status '
+        'badge is green"; a3, on "the paid stamp" for expect[2], "The stamp is '
+        'crisp". A confirmation replay calls no model and checks only that each '
+        "one's target can be found, and text on the page can sway the model (#401)"
+    )
+    assert model_judged(compiled([]), spec) is None
+
+
+@pytest.mark.parametrize(
+    ("redactor", "reasons"),
+    [
+        (BOUND, ['a1, on "the [SECRET:TEST_PASSWORD] badge"']),
+        (NO_SECRETS, ['a1, on "the fake-bound-value badge"']),
+    ],
+)
+def test_the_warning_of_what_the_model_judges_is_scanned_with_the_runs_redactor(
+    tmp_path: Path, redactor: Redactor, reasons: list[str]
+) -> None:
+    warned = 'a1, on "the fake-bound-value badge"'
+
+    document = present(
+        ending(parts(tmp_path, redactor), published="confirmed", judged=warned)
+    )
+
+    # A warning is a reason, and changes neither the outcome nor the exit.
+    assert document["reasons"] == reasons
+    assert (document["outcome"], document["exit_code"]) == ("compiled", 0)
+    assert document["published"] == "confirmed"
 
 
 @pytest.mark.parametrize("redactor", [NO_SECRETS, BOUND])

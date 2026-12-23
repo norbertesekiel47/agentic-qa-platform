@@ -43,6 +43,8 @@ each stop with its exit code (API.md §7):
    last phase's end. With the proxy closed, publish the path when nothing
    stopped the run, confirmed when its confirmation passed, under the
    spec's lock (`publication.publish`; 3, or 15 for a file that failed).
+   The `model_verify` checks of a script it published are a warning of the
+   run's too (`explore_result.model_judged`).
 4. Write `explore.json`, and `egress.json` when blocked, from
    `explore_result.present`; its outcome decides. A record that doesn't
    scan with the run's redactor is refused there, whether or not a browser
@@ -97,6 +99,7 @@ from aqa_runner.explore_result import (
     Stop,
     Stoppage,
     final_outcome,
+    model_judged,
     present,
 )
 from aqa_runner.explore_turns import UNWRITTEN, Turning, take_turns
@@ -489,7 +492,8 @@ async def _attempted(run: Run, explorable: Explorable) -> ExploreEnd:
     """Each attempt's phase and, for a path it may publish, the
     confirmation's, from the egress proxy's opening to its end, until one
     publishes or no new attempt may start (`_again`); then the path
-    published, if it may be."""
+    published, if it may be, with the warning of what only the model judges
+    in it (`model_judged`)."""
     expected = run.config.egress.expected_blocked
     earlier: list[Phase] = []
     async with EgressProxy(run.gate) as proxy:
@@ -515,9 +519,11 @@ async def _attempted(run: Run, explorable: Explorable) -> ExploreEnd:
             await proxy.begin_phase()
             tried = await _tried(run, explorable, proxy, interrupted)
         blocks = proxy.egress_blocks(expected)
-    published = None
+    published = judged = None
     if tried.script is not None and tried.intended is not None:
         published = await _published(run, tried.script, tried.intended)
+        if published is not None:
+            judged = model_judged(tried.script, run.spec)
     return ExploreEnd(
         run.record,
         tried.phase,
@@ -529,6 +535,7 @@ async def _attempted(run: Run, explorable: Explorable) -> ExploreEnd:
         published=published,
         earlier=tuple(earlier),
         repeated=tried.repeated,
+        judged=judged,
     )
 
 

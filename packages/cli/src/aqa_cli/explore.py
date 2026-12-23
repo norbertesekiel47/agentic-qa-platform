@@ -7,7 +7,9 @@ Everything the command line names is resolved first: the spec root, the
 spec and the project config, the start origin and each budget `--budget`
 lays over the config's. A problem with any of them is a spec error (exit 5).
 An expectation marked `visual: model` is explored too, its `model_verify`
-check judged by the verifier in the attempt (ADR-0024's #370 amendment).
+check judged by the verifier in the attempt (ADR-0024's #370 amendment). Each
+time a script with such a check is published or kept, a warning names it,
+since only the model judges it.
 Then, unless `--force`, a compiled script that is up to date is kept, with
 no model call and no browser: it loads, was compiled from the spec and the
 subject contracts as they are, agrees with them, as replay's contract check
@@ -59,6 +61,7 @@ from aqa_runner.coverage_plan import judge, make_plan
 from aqa_runner.egress_proxy import ListenerUnavailableError
 from aqa_runner.explore import Drivers, Explored
 from aqa_runner.explore import explore as explore_spec
+from aqa_runner.explore_result import model_judged
 from aqa_runner.model_router import ModelCallError, ModelRouter
 from aqa_runner.publication import publication
 from aqa_runner.redaction import NO_SECRETS, Redactor
@@ -366,6 +369,8 @@ def _explore(
         say(NO_SECRETS, f"up to date {spec_id}: {target}")
         if not kept.confirmed:
             say(NO_SECRETS, _UNCONFIRMED.format(path=target), err=True)
+        if (judged := model_judged(kept, spec)) is not None:
+            say(NO_SECRETS, judged, err=True)
         return
     scan = NO_SECRETS  # until the run's test secrets are bound
     try:
@@ -461,10 +466,11 @@ def _said(
     compiled script whenever one was published, the run record when the run
     didn't compile, and "non-resumable" whenever a side effect's outcome is
     unknown, whatever the exit (D42), alone if the rest is withheld. Then,
-    on stderr, a published script's warning, each reason the run's document
-    gives and where its egress record is, and exit with the run's code. If
-    the two streams' texts, joined as `2>&1` writes them, spell a bound value,
-    each gets the fallback, and stderr nothing if the fallbacks' join does."""
+    on stderr, an unconfirmed script's warning, each reason the run's document
+    gives, the warning of what only the model judges among them, and where its
+    egress record is, and exit with the run's code. If the two streams' texts,
+    joined as `2>&1` writes them, spell a bound value, each gets the fallback,
+    and stderr nothing if the fallbacks' join does."""
     document = explored.document
     published = document.get("published")
     facts = [f"{seconds:.1f}s", f"${explored.cost}"]

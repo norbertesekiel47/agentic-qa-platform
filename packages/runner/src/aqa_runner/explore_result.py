@@ -32,7 +32,15 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from aqa_core.compiled import CompiledScript, Navigate, Press, Reload, Step
+from aqa_core.compiled import (
+    CompiledScript,
+    ModelVerify,
+    Navigate,
+    Press,
+    Reload,
+    Step,
+)
+from aqa_core.spec import Spec
 
 from aqa_runner.egress import InfrastructureEvent
 from aqa_runner.egress_proxy import EgressBlocks, PhaseTraffic
@@ -90,6 +98,15 @@ REPEATED: Final = (
     "reset hook, and explore it again"
 )
 
+# The warning a script with a `model_verify` check carries each time explore
+# publishes or keeps it (`model_judged`): text on a page can talk the verifier
+# into a pass that no confirmation can catch (ADR-0024's #370 amendment; #401).
+_MODEL_JUDGED: Final = (
+    "warning: only the model judges these checks, so look at each of them "
+    "yourself: {named}. A confirmation replay calls no model and checks only that "
+    "each one's target can be found, and text on the page can sway the model (#401)"
+)
+
 
 @dataclass(frozen=True)
 class Stop:
@@ -130,9 +147,11 @@ class ExploreEnd:
     what replay read; each planned check by ID with its last evaluation in
     the attempt, None while never bound; every cause the graph stopped on;
     whether it published a compiled script, confirmed or not; whether it
-    warns that its confirmation may have changed the app (`REPEATED`); and
-    each phase before the last attempt's, in run order (#56), so `attempt` and
-    `confirmation` are the last attempt's.
+    warns that its confirmation may have changed the app (`REPEATED`); the
+    warning of the checks only the model judges in the script it published
+    (`model_judged`), None without one; and each phase before the last
+    attempt's, in run order (#56), so `attempt` and `confirmation` are the
+    last attempt's.
 
     A phase whose record isn't this record's part of its name, made from
     this record, so holding the intents this record's run left unresolved
@@ -151,6 +170,7 @@ class ExploreEnd:
     published: Published | None
     earlier: tuple[Phase, ...] = ()
     repeated: bool = False
+    judged: str | None = None
 
     def __post_init__(self) -> None:
         for part, phase in _phases(self):
@@ -340,11 +360,14 @@ def _reasons(end: ExploreEnd) -> Iterator[Redacted]:
     the confirmation confirmed by its binding, `bound` (#370), which is no
     pass and no failure either. Each assembly is scanned
     whole, so a value spanning a join is found, as `redaction.error_text`
-    scans its own. `REPEATED` follows the stops when it holds."""
+    scans its own. `REPEATED` follows the stops when it holds, then the
+    warning of what only the model judges."""
     scan = end.record.redactor.redact
     yield from (scan(stop.reason) for stop in end.stops)
     if end.repeated:
         yield scan(REPEATED)
+    if end.judged is not None:
+        yield scan(end.judged)
     for check, result in end.checks.items():
         if result is None:
             yield scan(f"{check}: never bound")
@@ -364,6 +387,22 @@ def _confirmation_words(replayed: RunResult, part: str) -> Iterator[str]:
     for invariant in replayed.invariants:
         if invariant.outcome == "violated":
             yield f"{part} invariant {invariant.name}: violated"
+
+
+def model_judged(script: CompiledScript, spec: Spec) -> str | None:
+    """The warning of `script`'s checks that only the model judges, each
+    `model_verify` by its ID, its target's meaning and the expectation of
+    `spec` it covers, unscanned; None when it has none. It holds of a script
+    explore publishes or keeps, confirmed or not (ADR-0024's #370
+    amendment)."""
+    expect = spec.frontmatter.expect
+    named = [
+        f'{check.id}, on "{script.targets[check.target].semantic}" for '
+        f'expect[{check.expect_index}], "{expect[check.expect_index].text}"'
+        for check in script.assertions
+        if isinstance(check, ModelVerify)
+    ]
+    return _MODEL_JUDGED.format(named="; ".join(named)) if named else None
 
 
 def assertion_words(result: AssertionResult) -> str:
