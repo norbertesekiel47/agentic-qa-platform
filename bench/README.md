@@ -57,7 +57,7 @@ A check is a function in `toggle_checks.py` under `@check("<case-id>")`, and it 
 @check("<case-id>")
 def price_on_the_page(session: MedusaSession) -> Observation:
     with session.page() as page:
-        session.open_product(page, "t-shirt")      # waits for ?v_id= and settles
+        session.open_product(page, "t-shirt")  # waits for ?v_id= and settles
         price = text(page, "form [data-testid=product-price]")
         return classify(price, "€10.00", "<the planted price>")
 ```
