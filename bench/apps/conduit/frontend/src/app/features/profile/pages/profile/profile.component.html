@@ -14,7 +14,7 @@
         <div class="row">
           <div class="col-xs-12 col-md-10 offset-md-1">
             <div class="user-picture">
-              <img [src]="p.image | defaultImage" class="user-img" />
+              <img [src]="p.image | defaultImage" class="user-img" [style]="pictureStyle" />
             </div>
             <h4>{{ p.username }}</h4>
             <p>{{ p.bio ?? '' }}</p>

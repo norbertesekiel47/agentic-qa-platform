@@ -5,6 +5,7 @@ import { ListErrorsComponent } from '../../shared/components/list-errors.compone
 import { Errors } from '../models/errors.model';
 import { UserService } from './services/user.service';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { benchFlag } from '../../bench/flags';
 
 interface AuthForm {
   email: FormControl<string>;
@@ -73,7 +74,12 @@ export default class AuthComponent implements OnInit {
           );
 
     observable.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => void this.router.navigate(['/']),
+      next: () => {
+        // conduit-bug-007 (ADR-0022 flag): only signing in goes on to the home page, so a
+        // visitor who has just signed up stays on the form.
+        if (benchFlag('7djr') && this.authType !== 'login') return;
+        void this.router.navigate(['/']);
+      },
       error: err => {
         this.errors.set(err);
         this.isSubmitting.set(false);
