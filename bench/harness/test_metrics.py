@@ -9,6 +9,7 @@ Run: uv run python -m unittest discover -s bench/harness
 from __future__ import annotations
 
 import unittest
+from decimal import Decimal
 
 import metrics
 
@@ -237,6 +238,28 @@ class ExactUpperTest(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, f"{count} of {total}"),
             ):
                 metrics.exact_upper(count, total)
+
+
+class PercentileBoundsTest(unittest.TestCase):
+    def test_the_bounds_are_the_kth_from_each_end(self) -> None:
+        # On the whole numbers 1 to B, a value is its own rank. k = (B + 1) // 40:
+        # 10,001 / 40 = 250.025, 80 / 40 = 2, 79 / 40 = 1.975 and 40 / 40 = 1.
+        for size, lower, upper in (
+            (10_000, 250, 9_751),
+            (79, 2, 78),
+            (78, 1, 78),
+            (39, 1, 39),
+        ):
+            with self.subTest(medians=size):
+                # Given from the largest down, since resamples come in no order.
+                medians = [Decimal(rank) for rank in range(size, 0, -1)]
+                self.assertEqual(
+                    metrics.percentile_bounds(medians), (Decimal(lower), Decimal(upper))
+                )
+
+    def test_too_few_medians_are_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "38 medians"):
+            metrics.percentile_bounds([Decimal(rank) for rank in range(1, 39)])
 
 
 if __name__ == "__main__":
