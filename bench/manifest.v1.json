@@ -152,6 +152,90 @@
         { "spec": "update-settings-model", "verdict": "expectation_violated", "expect": [4] }
       ]
     },
+    "conduit-bug-013": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "conduit-feed-pages",
+      "flag": "fi6x",
+      "summary": "Page 2 of the feed lists the same articles as page 1",
+      "expected": [
+        { "spec": "page-through-articles", "verdict": "expectation_violated", "expect": [1, 2] }
+      ]
+    },
+    "conduit-bug-014": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "conduit-feed-pages",
+      "flag": "y2i4",
+      "summary": "From page 2 on, the last article is stretched over the page buttons and covers them",
+      "expected": [
+        { "spec": "page-through-articles", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "conduit-bug-015": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "conduit-article-preview",
+      "flag": "336u",
+      "summary": "An article's card in a feed shows only the first of its tags",
+      "expected": [
+        { "spec": "retag-article", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "conduit-bug-016": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "functional",
+      "split": "dev",
+      "family": "conduit-article-edit",
+      "flag": "7w0b",
+      "summary": "Saving an edited article drops the tags it already had",
+      "expected": [
+        { "spec": "retag-article", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "conduit-bug-017": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "dev",
+      "family": "conduit-article-delete",
+      "flag": "u8rf",
+      "summary": "Deleting an article works but leaves the author on the deleted article's page",
+      "expected": [
+        { "spec": "delete-article", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
+    "conduit-bug-018": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "dev",
+      "family": "conduit-article-delete",
+      "flag": "x2uw",
+      "summary": "Deleting an article fails with HTTP 500",
+      "expected": [
+        { "spec": "delete-article", "verdict": "expectation_violated", "expect": [0, 2], "invariants": ["console_errors", "http_5xx", "js_exceptions"] }
+      ]
+    },
+    "conduit-bug-019": {
+      "app": "conduit",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "conduit-tag-feed",
+      "flag": "q9si",
+      "summary": "A tag under Popular Tags opens the Global Feed instead of the tag's feed",
+      "expected": [
+        { "spec": "retag-article", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
     "conduit-benign-001": {
       "app": "conduit",
       "kind": "benign",
@@ -194,6 +278,28 @@
       "summary": "The Follow button reads Follow @anna instead of Follow anna",
       "expected": [
         { "spec": "follow-author", "verdict": "drift_consistent" }
+      ]
+    },
+    "conduit-benign-005": {
+      "app": "conduit",
+      "kind": "benign",
+      "split": "test",
+      "family": "conduit-feed-pages",
+      "flag": "tc3j",
+      "summary": "The feed's page buttons move from below the articles to above them and become links",
+      "expected": [
+        { "spec": "page-through-articles", "verdict": "drift_consistent" }
+      ]
+    },
+    "conduit-benign-006": {
+      "app": "conduit",
+      "kind": "benign",
+      "split": "test",
+      "family": "conduit-tag-feed",
+      "flag": "zd9o",
+      "summary": "Each tag under Popular Tags starts with a number sign",
+      "expected": [
+        { "spec": "retag-article", "verdict": "drift_consistent" }
       ]
     }
   }

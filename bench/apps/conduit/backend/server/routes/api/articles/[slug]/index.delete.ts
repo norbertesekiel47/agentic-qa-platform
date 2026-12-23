@@ -25,6 +25,12 @@ const slug = getRouterParam(event, 'slug');
     if (existingArticle.author.id !== auth.id) {
         throw new HttpException(403, {errors: {article: ['forbidden']}});
     }
+    if (benchFlag('x2uw')) {
+        // conduit-bug-018 (ADR-0022 flag): the article's comments are cleared first, but the query
+        // above never selected them, so this throws and nothing is deleted.
+        const commentIds = (existingArticle as any).comments.map((comment: any) => comment.id);
+        await usePrisma().comment.deleteMany({where: {id: {in: commentIds}}});
+    }
     await usePrisma().article.delete({
         where: {
             slug,
