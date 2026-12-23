@@ -89,3 +89,41 @@ This settles what each metric counts and how the median heal cost's interval is 
   - If costs vary but the range still has zero width, it is printed as it is.
 - **Similar rules in the rest of M3.** The same reply lets the factory orchestrator accept similar counting rules for the rest of M3, each listed to the maintainer. That covers how a figure is counted where D1 to D11 (#366) leave it open, and nothing else.
 - **Consequences.** #259 fills the module's records, #374 passes it every case of the split and prints what it returns, and #375 hands it the replays. The module can't see a case it is never given, so a missing case is #374's to catch.
+
+## Amendment (2026-12-23): how a finished run scores (#259)
+
+`bench/harness/scoring.py` takes the document of a finished `aqa run` (DATA_MODEL.md §7), judges it against its manifest row by the 2026-12-10 amendment's definitions (D3), and fills the records that `metrics.py` computes from. D3 leaves three rules open, and those rules leave three readings. Each of the six can change a published number.
+
+**The rules**
+
+1. **Which runs are scored.** `passed`, `drift_consistent`, `inconclusive`, `expectation_violated` and `non_resumable` are the tool's answer, and a run that gave an answer is never repeated. A run that ends one of the six ways in the table below gave none. It is repeated once, the repeat is the run that is scored, and both are reported. If the repeat gives no answer either, a planted case's row, a bug's or a benign change's, is a miss, and on the clean app no figure is computed until the cause is found.
+   - Why only one repeat: unlimited repeats would let someone rerun until the result looked good.
+   - Why a miss, when these endings can look like the machine's fault: a planted change can cause five of the six, directly or indirectly, so leaving the row out could hide what the change did. The sixth, `no_sandbox`, gets no exception. The miss can only lower our figures.
+2. **An exact match needs the rest of the run too:** every step completed, and every other check passed. Detection doesn't.
+   - Turned down: matching on the named items alone. A run that never settled a check can't show that only the named ones failed.
+   - The pilot asks for this as well, and also that every step's page settled, which the run document doesn't hold. That extra condition isn't carried over.
+3. **`non_resumable` is a miss,** even when a named check or invariant failed in that run. The score follows the outcome the run ended with, which the runner has already picked by precedence, never its verdicts alone.
+   - Turned down: reading the verdicts, which would count a detection in a run that `aqa run` didn't end `expectation_violated`.
+
+**Can a planted change cause each of the six endings?** This is what the runner's code says:
+
+| Ending | Can a planted change cause it? | How |
+|---|---|---|
+| `egress_blocked` | Yes | The changed page requests a host that isn't allowed (`routing.install_routes`, `EgressProxy.egress_blocks`). The document then has no verdicts |
+| `unreachable` | Yes | The changed server refuses a connection or breaks a response off (`EgressGate._open`, `egress_peers`). An HTTP 500 is an answer, so it doesn't count. The proxy's own listener failing is the machine's fault |
+| `reset_unsafe` | Yes | The changed backend answers the reset hook with something other than 2xx, too late, or not at all (`reset.reset`) |
+| `no_response` | Only indirectly | The change causes a drift, and the healer's call then gets no response. That is usually the provider's failure, but `ProviderError` is every `anthropic.APIError`, so a request refused for a page that is too long counts too |
+| `record_error` | Only indirectly | Usually the disk. Page text in a repair or in `replay.json` can also spell a bound secret, which the record refuses (`Handing._refused`, `require_clean`) |
+| `no_sandbox` | No | Chromium's launch and session setup fail before the first navigation (`browser_session.launched_browser`, `prepared_session`), or the caller didn't register the selector engine |
+
+**The readings**
+
+- **A pair with no row whose two runs both gave no answer leaves the off-target total,** and is listed apart, with both runs. This matches #373's rule for a spec that never passes.
+  - Turned down: counting it as no finding. That claims something nobody saw, and slightly lowers the off-target rate in our favour.
+- **A healed step doesn't prevent an exact match.** This is the more lenient of the two readings: a run that heals a step and then finds the bug counts as exact if exactly the named checks failed. Rule 2 asks that every step completed, and a healed step did.
+  - Turned down: treating the healed step as trouble, because its verdict reads `inconclusive` when the run didn't pass.
+- **Each spec has one scored run on the clean app.** `metrics.false_positives` takes any number of runs per spec, but extra passing runs would lower the rate.
+
+**Acceptance.** The factory orchestrator accepted the three rules and the three readings on 2026-12-23, before any run of M3's benchmark, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** #428 makes the runs and the one repeat, and keeps both runs in its receipts. #374 reports the repeated pairs and the unanswered ones beside the figures. The scorer can't see a clean run, or a run of a spec that a case's entry omits, that it is never given, so running every spec is #428's job.
