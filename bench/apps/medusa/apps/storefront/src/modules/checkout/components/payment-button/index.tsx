@@ -238,7 +238,10 @@ const FakeCardPaymentButton = ({
         setErrorMessage(result?.error ?? null)
       })
       .catch((err) => {
-        setErrorMessage(err.message)
+        // A placed order rejects as well, with the redirect to its confirmation.
+        if (!err.digest?.startsWith("NEXT_REDIRECT")) {
+          setErrorMessage(err.message)
+        }
       })
       .finally(() => {
         setSubmitting(false)
