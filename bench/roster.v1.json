@@ -618,7 +618,8 @@
       ],
       "idea": "A form's error list is drawn in a gray too light to read on the page's white",
       "plant": [
-        "frontend/src/app/shared/components/list-errors.component.html"
+        "frontend/src/app/shared/components/list-errors.component.html",
+        "frontend/src/app/shared/components/list-errors.component.ts"
       ]
     },
     "conduit-benign-001": {
@@ -733,7 +734,9 @@
       "idea": "Log out moves from the bottom of the settings page to the header",
       "plant": [
         "frontend/src/app/core/layout/header.component.html",
-        "frontend/src/app/features/settings/settings.component.html"
+        "frontend/src/app/core/layout/header.component.ts",
+        "frontend/src/app/features/settings/settings.component.html",
+        "frontend/src/app/features/settings/settings.component.ts"
       ]
     },
     "medusa-bug-001": {

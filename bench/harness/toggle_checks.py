@@ -43,8 +43,10 @@ from playwright.sync_api import (
     APIResponse,
     Browser,
     Error,
+    Locator,
     Page,
     Playwright,
+    Response,
     Route,
     sync_playwright,
 )
@@ -89,7 +91,7 @@ def text(page: Page, selector: str) -> str:
     return " ".join(locator.inner_text().split())
 
 
-def answered(response: APIResponse, status: int, request: str) -> APIResponse:
+def answered[R: (APIResponse, Response)](response: R, status: int, request: str) -> R:
     """The response, once its status is the one that ``request`` should get."""
     if response.status != status:
         raise UnexpectedStateError(f"{request} returned {response.status}")
@@ -404,6 +406,107 @@ def page_behind_a_popular_tag(session: Session) -> Observation:
         return classify(address, "/tag/dragons", "/?tag=dragons")
 
 
+@check("conduit-bug-020")
+def comment_deletion_status(session: Session) -> Observation:
+    path = "/api/articles/testing-without-flakes/comments"
+    listed = answered(session.api.get(path), 200, "listing comments")
+    response = session.api.delete(
+        f"{path}/{listed.json()['comments'][0]['id']}",
+        headers={"authorization": f"Token {session.token('reader@conduit.test')}"},
+    )
+    left = session.probe("/test-api/comments/count?article=testing-without-flakes")
+    # A comment left behind is an error in either state.
+    return classify((response.status, left), (204, 0), (500, 0))
+
+
+@check("conduit-bug-021")
+def comments_after_deleting(session: Session) -> Observation:
+    with session.page("reader@conduit.test") as page:
+        # The deletion is answered here, so one that fails on the server (its own case)
+        # can't leave the comment on the page.
+        page.route(
+            "**/api/articles/testing-without-flakes/comments/*",
+            lambda route: route.fulfill(status=204),
+        )
+        page.goto("/article/testing-without-flakes")
+        with page.expect_response(lambda answer: answer.request.method == "DELETE"):
+            # By place, so a control of another kind is still found.
+            page.locator(".mod-options > *").click()
+        comments = page.locator(".comment-list app-article-comment")
+        # The comment goes at once, or never.
+        with suppress(PlaywrightTimeoutError):
+            comments.wait_for(state="detached", timeout=10_000)
+        return classify(comments.count(), 0, 1)
+
+
+@contextmanager
+def refused_sign_in(session: Session) -> Iterator[tuple[Page, list[str]]]:
+    """The page once a wrong password has been refused, and its uncaught errors."""
+    with session.page() as page:
+        errors: list[str] = []
+
+        def record(error: Error) -> None:
+            errors.append(error.name or "Error")
+
+        page.on("pageerror", record)
+        page.goto("/login")
+        page.locator("[name=email]").fill("reader@conduit.test")
+        page.locator("[name=password]").fill("open sesame")
+        with page.expect_response("**/api/users/login") as refusal:
+            page.locator("form button[type=submit]").click()
+        answered(refusal.value, 401, "a wrong password")
+        yield page, errors
+
+
+@check("conduit-bug-022")
+def errors_after_a_refused_sign_in(session: Session) -> Observation:
+    with refused_sign_in(session) as (page, errors):
+
+        def uncaught() -> list[str]:
+            page.evaluate("0")  # the page's events arrive during a call
+            return list(errors)
+
+        return classify(settled(uncaught), [], ["TypeError"])
+
+
+@check("conduit-bug-023")
+def page_after_a_refused_sign_in(session: Session) -> Observation:
+    with refused_sign_in(session) as (page, _):
+        sign_in = page.locator("nav.navbar").get_by_role("link", name="Sign in")
+
+        def shown() -> tuple[bool, str]:
+            offered = sign_in.count() == 1
+            return offered, urlsplit(page.url).path  # up to date after a call
+
+        return classify(settled(shown), (True, "/login"), (True, "/"))
+
+
+@contextmanager
+def refused_article(session: Session) -> Iterator[Locator]:
+    """The line in the editor's error list once an article with no title is refused."""
+    with session.page("jake@conduit.test") as page:
+        page.goto("/editor")
+        page.get_by_placeholder("What's this article about?").fill("A toggle check.")
+        page.get_by_placeholder("Write your article (in markdown)").fill("Body.")
+        with page.expect_response("**/api/articles") as refusal:
+            page.get_by_role("button", name="Publish Article").click()
+        answered(refusal.value, 422, "publishing with no title")
+        yield page.locator(".editor-page .error-messages li")
+
+
+@check("conduit-bug-024")
+def error_line_text(session: Session) -> Observation:
+    with refused_article(session) as line:
+        return classify(line.inner_text().strip(), "title can't be blank", "title")
+
+
+@check("conduit-bug-025")
+def error_line_color(session: Session) -> Observation:
+    with refused_article(session) as line:
+        color = line.evaluate("e => getComputedStyle(e).color")
+        return classify(color, "rgb(184, 92, 92)", "rgb(187, 187, 187)")
+
+
 @check("conduit-benign-001")
 def comment_button_label(session: Session) -> Observation:
     with session.page("reader@conduit.test") as page:
@@ -472,6 +575,29 @@ def popular_tag_label(session: Session) -> Observation:
         page.goto("/")
         label = text(page, ".sidebar .tag-list a").replace(" ", "")
         return classify(label, "dragons", "#dragons")
+
+
+@check("conduit-benign-007")
+def comment_delete_control(session: Session) -> Observation:
+    with session.page("reader@conduit.test") as page:
+        page.goto("/article/testing-without-flakes")
+        control = page.locator(".mod-options > *")
+        control.wait_for()
+        found = control.evaluate("e => [e.localName, e.textContent.trim()]")
+        return classify(found, ["i", ""], ["button", "Delete"])
+
+
+@check("conduit-benign-008")
+def log_out_place(session: Session) -> Observation:
+    with session.page("reader@conduit.test") as page:
+        page.goto("/settings")
+        page.locator(".settings-page form").wait_for()
+        page.locator('nav a[href="/profile/reader"]').wait_for()
+        control = page.locator("a, button", has_text=re.compile("[Ll]og ?out"))
+        places = [page.locator(p) for p in (".settings-page", "nav.navbar")]
+        # In both places or in neither is an error.
+        found = [place.locator(control).count() for place in places]
+        return classify(found, [1, 0], [0, 1])
 
 
 @check("medusa-smoke")
