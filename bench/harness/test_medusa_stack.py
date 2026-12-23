@@ -1,8 +1,9 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
-installs no Enterprise Edition package, and nothing but the gateway is reachable
-from the host or can reach out of the Compose network. The running stack is
-checked by bench/apps/medusa/verify.py, whose output is the evidence in the pull
-request that added it.
+installs no Enterprise Edition package, nothing but the gateway is reachable
+from the host or can reach out of the Compose network, and the storefront runs
+with no privilege and no volume. The running stack is checked by
+bench/apps/medusa/verify.py and verify_browser.py, whose output is the evidence
+in the pull requests that added them.
 
 Run: uv run pytest bench/harness/test_medusa_stack.py
 """
@@ -58,3 +59,16 @@ class NetworkTest(unittest.TestCase):
             self.assertNotIn("network_mode", service)
             if name != "gateway":
                 self.assertEqual(service.get("networks", ["default"]), ["default"])
+
+
+class LeastPrivilegeTest(unittest.TestCase):
+    def test_the_storefront_runs_unprivileged_and_keeps_nothing(self) -> None:
+        compose = strict_yaml.parse((APP / "compose.yaml").read_text())
+        storefront = cast("dict[str, Any]", compose)["services"]["storefront"]
+        self.assertEqual(storefront["user"], "node")
+        self.assertEqual(storefront["cap_drop"], ["ALL"])
+        self.assertNotIn("cap_add", storefront)
+        self.assertEqual(storefront["security_opt"], ["no-new-privileges:true"])
+        self.assertNotIn("privileged", storefront)
+        # A volume would carry Next.js's caches past a recreate, which is the full reset.
+        self.assertNotIn("volumes", storefront)
