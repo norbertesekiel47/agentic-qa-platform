@@ -1,8 +1,10 @@
 """Evidence (ADR-0026, Evidence, and its #50 B amendment): what a run keeps
 of each step, under `evidence/<seq>/` in the record it is given, of a heal's
 first look, under `heals/<key>/`, of a verified replay's look for each
-`model_verify` check, under `verified/assertion-<index>/`, and a strict
-replay's crop for a `pixel_diff` check that failed or whose baseline was
+`model_verify` check, under `verified/assertion-<index>/`, of an explore
+attempt's look for each evaluation of a bound `model_verify` check, under
+`verified/<check id>-<k>/` in the attempt's part, and a strict replay's
+crop for a `pixel_diff` check that failed or whose baseline was
 refused, under `pixel_diff/assertion-<index>/` (`save_crop`). Replay
 (`aqa_runner.executor`), exploring (#53), heal (`aqa_runner.heal`) and the
 verifier (`aqa_runner.verification`) all save it here.
@@ -20,9 +22,10 @@ verifier (`aqa_runner.verification`) all save it here.
   captures it, masked, and OCR-checked in a run that binds a secret
   (ADR-0034, ADR-0035). Replay asks for one at a step that drifted or
   failed in `aqa replay`, `aqa run` and `aqa heal <spec>`, heal at its
-  first look, and the verifier for each check it would ask about, whose
-  image, the `Shot`'s, is the one sent; explore, the bench pilot and a
-  completed step never do (ADR-0033's #251 and #256 amendments).
+  first look, and the verifier, in a verified replay or an explore attempt,
+  for each check it would ask about, whose image, the `Shot`'s, is the one
+  sent; explore's navigator and confirmation, the bench pilot and a
+  completed step never do (ADR-0033's #251, #256 and #370 amendments).
 - `before_screenshot.png`, only when its caller passes one in: the page as
   `held_screenshot` captured it ahead of the step, in the same way, held in
   memory until the step's outcome was known. With `--before-screenshots`,

@@ -33,10 +33,12 @@ class Replaying:
     for: one at each step that drifts or fails (#251), and with
     `before_screenshots`, the page as each step that fails found it (#314;
     `executor.RunSetup`); in a verified replay, the verifier each
-    `model_verify` check goes to (#256); and the spec root whose
+    `model_verify` check goes to (#256); the spec root whose
     `.compiled/baselines/` holds each `pixel_diff` check's baseline, which
     only `strict_replay` gives: explore's confirmation and the bench pilot
-    have no baselines place (#324)."""
+    have no baselines place (#324); and whether each `model_verify` check is
+    confirmed by its target's binding alone, with no verifier, which only
+    explore's confirmation asks for (#370)."""
 
     spec: Spec
     config: ProjectConfig
@@ -46,6 +48,7 @@ class Replaying:
     before_screenshots: bool = False
     verify: Verify | None = None
     spec_root: Path | None = None
+    binding_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,8 +80,9 @@ async def replay_run(
     the evidence of a step that drifts or fails (#251), and with
     `replaying.before_screenshots`, the "before" of a step that fails (#314);
     with each `model_verify` check handed to the verifier `replaying`
-    has, if any (#256); and with each `pixel_diff` check's baseline read
-    below `replaying.spec_root`, if it has one (#324).
+    has, if any (#256), or, with `replaying.binding_only`, confirmed by its
+    target's binding alone (#370); and with each `pixel_diff` check's
+    baseline read below `replaying.spec_root`, if it has one (#324).
     A failed reset raises `ResetFailedError` before `opening` is entered, so
     no browser starts before the reset passed. What replay raises reaches
     `opening`'s exit, so the caller can tell it before what it opened
@@ -101,6 +105,7 @@ async def replay_run(
                 replaying.before_screenshots,
                 replaying.verify,
                 replaying.spec_root,
+                replaying.binding_only,
             ),
             chromium=opened.chromium,
             proxy=opened.proxy,

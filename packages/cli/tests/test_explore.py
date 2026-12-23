@@ -394,16 +394,19 @@ def test_plan_only_plans_a_spec_with_a_visual_model_expectation(
     ]
 
 
-def test_exploring_a_spec_with_a_visual_model_expectation_exits_5_with_no_model(
-    tmp_path: Path, run: Run
+def test_exploring_a_spec_with_a_visual_model_expectation_needs_only_the_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, run: Run
 ) -> None:
+    # Explore checks such an expectation with the verifier (#370), so the
+    # spec is no spec error: with no key, the key is what stops it.
     spec = project(tmp_path / "qa", spec=JUDGED_SPEC)
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
 
     result, factory = run([str(spec)])
 
     assert result.exit_code == 5, result.output
-    assert "expect[1].visual: visual: model is a spec error" in result.stderr
-    assert "--plan-only" in result.stderr
+    assert "ANTHROPIC_API_KEY" in result.stderr
+    assert "visual: model is a spec error" not in result.stderr
     assert factory.built == []
     assert not (tmp_path / "qa" / ".aqa").exists()
 
