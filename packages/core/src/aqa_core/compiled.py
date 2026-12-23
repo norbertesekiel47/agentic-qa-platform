@@ -688,8 +688,9 @@ class PixelDiff(_Assertion):
 
 class ModelVerify(_Assertion):
     """A `visual: model` expectation judged by the verifier role on the page's
-    masked screenshot, with the target's element cited: only `aqa replay
-    --mode verified` evaluates one (ADR-0024's #256 amendment)."""
+    masked screenshot, with the target's element cited, in `aqa replay --mode
+    verified` and in an explore attempt, whose confirmation checks only its
+    target's binding (ADR-0024's #256 and #370 amendments)."""
 
     check: Literal["model_verify"]
     target: NonEmpty
@@ -715,8 +716,9 @@ Assertion = Annotated[
 # that its drift goes to a repair: a `not_visible` check's element may
 # rightly be gone. `model_verify` is in neither, by the maintainer's call:
 # its target isn't asserted for a heal patch, a subject contract doesn't
-# count it, and its drift goes to no repair, since only a verified replay,
-# which never heals, runs one (ADR-0024's #256 amendment).
+# count it, and its drift goes to no repair, since only a verified replay and
+# explore, neither of which heals, run one (ADR-0024's #256 and #370
+# amendments).
 TargetCheck = TextInTarget | NotVisible | VisibleUnoccluded | ContrastMin | PixelDiff
 PositiveCheck = TextInTarget | VisibleUnoccluded | ContrastMin | PixelDiff
 

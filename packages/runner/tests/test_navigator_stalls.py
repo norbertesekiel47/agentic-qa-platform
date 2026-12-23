@@ -255,7 +255,7 @@ def test_finish_on_a_page_that_never_answers_compiles_nothing(
         call = AssertCheck(check_id="a1", ref=ref(attempt, "button", "Save"))
         bound_now = await attempt.check(call)
         monkeypatch.setattr(BrowserSession, "visible_text", never)
-        finished = await capped(attempt.finish(Finish(steps=()), BY))
+        finished = await capped(attempt.finish(Finish(steps=()), lambda: BY))
         return [bound_now, finished.script, finished.text]
 
     assert on_app(app, tmp_path, scenario, budget=BUDGET, plan=READS_SAVE) == [

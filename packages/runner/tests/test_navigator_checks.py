@@ -425,7 +425,7 @@ def test_note_for_absence_binds_the_agents_element_where_it_was_seen(
         gone = await attempt.check(AssertCheck(check_id="a1", ref=None))
         own = ref(attempt, "link", "Sign in")
         await attempt.check(AssertCheck(check_id="a2", ref=own))
-        finished = await attempt.finish(Finish(steps=(1,)), BY)
+        finished = await attempt.finish(Finish(steps=(1,)), lambda: BY)
         targets = attempt.uses(LINK).targets
         return [unknown, wrong, note, gone, attempt.checks, targets, finished.text]
 
@@ -695,7 +695,7 @@ def test_finish_judges_every_check_as_the_confirmation_will(
         await clicked(attempt, "Next", "the page's Next link", "link")
         await attempt.check(AssertCheck(check_id="a2", ref=paragraph(attempt)))
         targets = attempt.uses(STATUS).targets
-        refused = told(await attempt.finish(Finish(steps=(1,)), BY))
+        refused = told(await attempt.finish(Finish(steps=(1,)), lambda: BY))
         judged = attempt.checks["a1"]
         # The first locator misses here; normal mode passes by a later one.
         normally = await evaluate(
@@ -711,7 +711,7 @@ def test_finish_judges_every_check_as_the_confirmation_will(
             ),
         )
         again = await attempt.check(AssertCheck(check_id="a1", ref=paragraph(attempt)))
-        finished = await attempt.finish(Finish(steps=(1,)), BY)
+        finished = await attempt.finish(Finish(steps=(1,)), lambda: BY)
         script = finished.script
         return [
             targets,
@@ -779,7 +779,7 @@ def test_finish_compiles_the_kept_path_and_every_bound_check(
         await saved(attempt)
         await attempt.observe()
         await attempt.check(AssertCheck(check_id="a1", ref=paragraph(attempt)))
-        return await attempt.finish(Finish(steps=(1, 2)), BY)
+        return await attempt.finish(Finish(steps=(1, 2)), lambda: BY)
 
     script, text = told(on_app(app, tmp_path, scenario, page="/page/shop", plan=SAVED))
 
@@ -835,13 +835,13 @@ def test_finish_judges_every_bound_check_not_only_the_first(
         await attempt.act(
             Click(ref=ref(attempt, "button", "Change"), meaning="the change button")
         )
-        refused = told(await attempt.finish(Finish(steps=(1,)), BY))
+        refused = told(await attempt.finish(Finish(steps=(1,)), lambda: BY))
         checks = attempt.checks
-        both = told(await attempt.finish(Finish(steps=(1, 7)), BY))
+        both = told(await attempt.finish(Finish(steps=(1, 7)), lambda: BY))
         await attempt.act(
             Click(ref=ref(attempt, "button", "Change the first"), meaning="the first")
         )
-        each = told(await attempt.finish(Finish(steps=(1, 2)), BY))
+        each = told(await attempt.finish(Finish(steps=(1, 2)), lambda: BY))
         return [bound_now, refused, checks, both, each]
 
     assert on_app(
@@ -883,11 +883,11 @@ def test_finish_refreshes_every_check_even_when_the_path_doesnt_compile(
     app: App, tmp_path: Path
 ) -> None:
     async def scenario(attempt: Attempt) -> list[object]:
-        unbound = told(await attempt.finish(Finish(steps=()), BY))
+        unbound = told(await attempt.finish(Finish(steps=()), lambda: BY))
         await attempt.check(AssertCheck(check_id="a1", ref=paragraph(attempt)))
         failing = attempt.checks
         await saved(attempt)
-        refused = told(await attempt.finish(Finish(steps=(1, 2, 7)), BY))
+        refused = told(await attempt.finish(Finish(steps=(1, 2, 7)), lambda: BY))
         return [unbound, failing, refused, attempt.checks]
 
     assert on_app(app, tmp_path, scenario, page="/page/shop", plan=SAVED) == [
@@ -908,7 +908,7 @@ def test_a_contracted_check_binds_its_part_and_finish_keeps_the_contract(
         banner, lower = favorite_buttons(attempt)
         refused = await attempt.check(AssertCheck(check_id="a1", ref=lower))
         bound_now = await attempt.check(AssertCheck(check_id="a1", ref=banner))
-        script, text = told(await attempt.finish(Finish(steps=()), BY))
+        script, text = told(await attempt.finish(Finish(steps=()), lambda: BY))
         targets = None if script is None else script.targets
         return [refused, bound_now, attempt.checks, text, targets]
 
@@ -984,7 +984,7 @@ def test_after_a_terminal_failure_no_tool_does_any_work(
         checked = set(calls)
         await attempt.check(AssertCheck(check_id="a2", ref=None))
         calls.clear()
-        control = await attempt.finish(Finish(steps=(1,)), BY)
+        control = await attempt.finish(Finish(steps=(1,)), lambda: BY)
         finished = set(calls)
         ended = await attempt.act(
             Fill(ref=ref(attempt, "button", "Sign in now"), meaning=button, text="x")
@@ -997,7 +997,7 @@ def test_after_a_terminal_failure_no_tool_does_any_work(
             await attempt.note(
                 NoteForAbsence(check_id="a2", ref=ref(attempt, "button", "Sign in now"))
             ),
-            told(await attempt.finish(Finish(steps=(1,)), BY)),
+            told(await attempt.finish(Finish(steps=(1,)), lambda: BY)),
         ]
         done = list(calls)
         async with attempt.session.observing_page() as page:
