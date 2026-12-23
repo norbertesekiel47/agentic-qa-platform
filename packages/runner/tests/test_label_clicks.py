@@ -7,15 +7,18 @@ browser session."""
 
 import asyncio
 import re
+from contextlib import suppress
 from typing import Final
 
 import pytest
 from aqa_core.compiled import Target
+from aqa_runner import browser_session
+from aqa_runner.binding import label_for_click
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import PolicyEventError
 from aqa_runner.locators import Resolved, Unresolved
 from aqa_runner.settling import Window
-from playwright.async_api import ElementHandle, Error
+from playwright.async_api import ElementHandle, Error, JSHandle
 
 from packages.runner.tests.label_fixtures import (
     BY_CARD,
@@ -405,6 +408,19 @@ def test_a_label_that_takes_the_pointer_alone_picks_its_control(
     }
 
 
+@pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)
+def test_an_inline_label_around_a_block_picks_its_control(option: Option) -> None:
+    # As component libraries write a card, with no layout of its own.
+    card = f'<div id="card" style="padding: 16px">{option.name}</div>'
+    html = option.page(around=f"<label>{option.control}{card}</label>")
+
+    async def scenario(session: BrowserSession) -> tuple[object, ...]:
+        await shown(session, html)
+        return await picked(session, by_id(option))
+
+    assert in_session(scenario) == (option.id, True, ["card", option.id])
+
+
 FORGED = """<button id="buy">Buy</button><script>
     const forge = (type, name, value) =>
         Object.defineProperty(type.prototype, name, {configurable: true, ...value});
@@ -454,6 +470,45 @@ def test_a_label_holding_a_frame_off_the_allowed_origins_is_refused() -> None:
         )
 
     assert in_session(scenario) == ("frame", True, False, [])
+
+
+# A frame off the allowed origins, loaded at the page's edge, and a page that
+# puts it in the option's label as the proof's listener is added.
+MOVES_A_FRAME_IN: Final = """<div style="position: fixed; right: 0; bottom: 0">
+<iframe id="other" src="data:text/html,<p>Frame</p>" width="20" height="20"></iframe>
+</div><script>
+    const add = window.addEventListener;
+    window.addEventListener = (type, listener, ...rest) => {
+        if (String(listener).includes("answer(true)")) {
+            document.querySelector("label[for=OPTION]").moveBefore(other, null);
+        }
+        return add.call(window, type, listener, ...rest);
+    };
+</script>"""
+
+
+@pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)
+def test_the_label_is_checked_once_the_page_has_seen_the_proof_start(
+    option: Option,
+) -> None:
+    html = option.page() + MOVES_A_FRAME_IN.replace("OPTION", option.id)
+
+    async def scenario(session: BrowserSession) -> tuple[str, bool, list[str]]:
+        await shown(session, html)
+        control = await control_of(session, option)
+        windows = len(session.windows())
+        with pytest.raises(PolicyEventError) as raised:
+            await session.click(control)
+        assert len(session.windows()) == windows
+        moved = await session.page.query_selector(f"css=[for={option.id}] > #other")
+        assert moved is not None
+        return (
+            raised.value.event.kind,
+            await control.evaluate(CHECKED),
+            await received(session),
+        )
+
+    assert in_session(scenario) == ("frame", False, [])
 
 
 REFUSES: Final = "the app refuses the choice"
@@ -542,6 +597,55 @@ def test_a_click_that_didnt_reach_the_control_raises(option: Option) -> None:
 
     unproven = "click: the click on the control's label didn't reach the control"
     assert in_session(scenario) == dict.fromkeys(pages, (unproven, False))
+
+
+def test_a_click_lets_go_of_the_label_and_the_listener(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pages = {
+        "proven": EXPRESS.page(),
+        "not proven": EXPRESS.page(
+            label=attributed(EXPRESS.label, 'onclick="event.preventDefault()"')
+        ),
+        "refused": EXPRESS.page() + MOVES_A_FRAME_IN.replace("OPTION", EXPRESS.id),
+    }
+    held: list[JSHandle] = []
+    listen = ElementHandle.evaluate_handle
+
+    async def labelled(control: ElementHandle) -> ElementHandle | None:
+        label = await label_for_click(control)
+        assert label is not None
+        held.append(label)
+        return label
+
+    async def listening(control: ElementHandle, script: str) -> JSHandle:
+        held.append(await listen(control, script))
+        return held[-1]
+
+    monkeypatch.setattr(browser_session, "label_for_click", labelled)
+    monkeypatch.setattr(ElementHandle, "evaluate_handle", listening)
+
+    async def scenario(session: BrowserSession) -> dict[str, list[bool]]:
+        found = {}
+        for why, html in pages.items():
+            await shown(session, html)
+            control = await control_of(session, EXPRESS)
+            held.clear()
+            with suppress(Error, PolicyEventError):
+                await session.click(control)
+            found[why] = [await gone(handle) for handle in held]
+        return found
+
+    assert in_session(scenario) == {why: [True, True] for why in pages}
+
+
+async def gone(handle: JSHandle) -> bool:
+    """Whether `handle` was let go of, while its document stays."""
+    try:
+        await handle.evaluate("() => 0")
+    except Error as error:
+        return "disposed" in error.message
+    return False
 
 
 def test_a_page_that_stops_answering_leaves_the_session_free() -> None:
