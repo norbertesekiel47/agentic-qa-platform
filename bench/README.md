@@ -2,6 +2,8 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa is its backend only until #417 adds the storefront, and it has no flags, specs or cases yet, so the commands below work on Conduit alone until #380.
+
 | Path | What | Policed by our gates |
 |---|---|---|
 | `apps/<app>/` | Vendored third-party apps, with our flag plumbing, `/test-api/*` routes and planted changes (see each app's README) | No: gitleaks only (ADR-0021) |

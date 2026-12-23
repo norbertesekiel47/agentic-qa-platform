@@ -178,3 +178,31 @@ This ADR's Decision holds the test-first modules at 100% line and branch "from t
 - **Consequences:**
   - CONSTRAINTS.md is unchanged here. #376 and #377 change it, each a gate-config change that needs the maintainer's approval of the floor's move.
   - #377 adds the weekly job and the local command, and TESTING.md §8's row for mutation testing.
+
+## Amendment (2026-12-23): the linear-time tests limit CPU time, not wall-clock time (#414)
+
+The #356 amendment moved `test_policy_linear.py`'s growth check to CPU time and left each child's deadline on the wall clock. On 2026-12-22 those deadlines failed factory gates on branches that didn't touch `.claude/`. At load averages of 40 to 60 on the 12-core Mac, two mixed Bash decisions ran out of their 10 seconds having used 3.5 and 3.8 s of CPU, and at 458 four children ran out of their 5 (LAB_NOTES 2026-12-22). A wall-clock deadline also counts the time a child waits for a core. The maintainer approved changing every one of the file's wall-clock limits to CPU time, with the same numbers (#414, 2026-12-23).
+
+Five limits change unit, and no number moves:
+
+| Limit | Applies to |
+|---|---|
+| 5 s | Every `LinearCommandTests` child: growth samples, whole-hook decisions and masking |
+| 5 s | Every `LinearPatternTests` child by default: growth samples and contract children |
+| 5 s | The Write-and-scan fixture, together with the five hooks it runs |
+| 10 s | Each of the two mixed long Bash decisions |
+| 10 s | Each hook the fixture runs: its four Writes and its `--scan` |
+
+Options for reading a child's CPU time: (a) `os.wait4` on the child's own pid; (b) `RLIMIT_CPU` as the limit; (c) `getrusage(RUSAGE_CHILDREN)` before and after. Chose (a). It returns one child's user and system time, with that of every process the child waited for, and no other child of the test process can change it. (b) counts each process alone, so the fixture's 5 seconds would measure a script that does almost nothing itself. (c) counts anything else reaped in between, and `subprocess` reaps abandoned children whenever it starts a new one.
+
+- **The limit.** One helper, `run_limited()`, runs every child, the fixture's hooks included. A child that uses more CPU time than its number fails with an `AssertionError` that gives the seconds used and the limit, so a slow guard and a hang read differently.
+- **What ends a runaway.** `os.wait4` reports only once the child has ended, so an endless matcher would spin until the stop below. Each child therefore starts under a soft `ulimit -t`, one second past its limit, and the kernel ends it there. That isn't a sixth limit: whatever reaches it is already over its own. It is soft because a hard limit is inherited, and the fixture's hooks couldn't then raise theirs to 11 seconds.
+- **The wall-clock stop.** `HANG_STOP`, 300 s, is the only wall-clock limit left in the file, and only ends a hang: the helper kills the child and raises `subprocess.TimeoutExpired`, as a deadline did. At a load of 458 on 12 cores a process gets about 1/38 of a core, so 3.8 s of CPU takes about 145 s, and 300 s is about twice that. It kills the child and not the child's own children, as the old deadlines did.
+- **Not the ceiling declined on 2026-12-08.** That was a new and tighter bound, such as about 2 seconds of CPU time, on one timed call at 100,000 repetitions, below the child deadline. It still isn't added. This is the deadline that answer kept, in another unit, and it is no stricter: only one thread of each child does any work (the fixture's also holds `run_limited()`'s sleeping timer), and they run their own children in turn, so one that ended within 5 s of wall-clock time had used at most 5 s of CPU.
+- **The proof.** #414's pull request plants a fault under each limit in a scratch copy: one that burns CPU past the number fails, and one that only waits past it passes. It ran on macOS. CI's Linux `guardrails` job runs the tests with no fault planted, so that Linux counts a child's own children is read from its source (`wait_task_zombie` in `kernel/exit.c` asks for `RUSAGE_BOTH`), not measured.
+
+Consequences:
+- A guard that waits without using CPU (on a slow subprocess, I/O or a lock) for longer than its old limit now passes, until the 300-second stop.
+- A pass no longer shows that a decision fits the hook's timeout in `.claude/settings.json`, 10 s of wall-clock time, on a busy machine. It shows only that the decision costs at most 10 s of CPU time. On a timeout the hook fails open, and the tool call goes ahead unchecked. On 2026-12-22 the two mixed decisions passed 10 s of wall-clock time having used 3.5 and 3.8 s of CPU, so a real hook that slow would have timed out. That risk is unchanged, and these tests no longer report it.
+- A process that the guard starts, doesn't wait for, and leaves holding its output past the old limit used to fail and now passes, and the 300-second stop doesn't notice it either. The old deadline covered reading the output until everything holding it had closed it, and `run_limited()` returns once the child itself ends. Nothing in the guard does that today: its only subprocesses are `git` calls that it waits for. `test_policy_paths.py`'s `test_long_commands_are_checked_quickly` still holds 11 long Bash decisions to 5 s of wall-clock time.
+- This supersedes five statements above, whose text is left as it was. In the #356 amendment: "The child deadlines still bound wall-clock time"; the "Sampling" bullet's "one that passes its deadline raises `subprocess.TimeoutExpired`", since a child over its limit now raises `AssertionError` and only the 300-second stop raises `TimeoutExpired`; the "Deadlines and results" bullet's deadlines; and the first consequence, where "the only absolute limit" is now one of CPU time. In the #86 amendment: PR C's account of the five-second children and the ten-second ones.

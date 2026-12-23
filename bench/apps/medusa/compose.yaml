@@ -1,0 +1,74 @@
+# Medusa benchmark app (ADR-0020). From this directory: docker compose up --build --wait
+# The store's API is served at http://127.0.0.1:4200, bound to loopback only.
+# Only the gateway has a route out of the Compose network, to publish that port.
+# Reset the app state: docker compose up -d --force-recreate --wait
+name: medusa-bench
+
+networks:
+  default:
+    internal: true
+  edge: {}
+
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: docker/postgres.Dockerfile
+      args:
+        # Public fixture password for the seeded customer (see README.md), not a secret.
+        MEDUSA_SEED_PASSWORD: medusa-bench-password
+        # Fixture password for a local, throwaway database; not a secret.
+        POSTGRES_PASSWORD: medusa-bench-postgres-fixture
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "medusa", "-d", "medusa"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      # Poll fast while starting, so a reset isn't gated on the 2 s interval.
+      start_period: 30s
+      start_interval: 250ms
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      # Fixture credentials for a local, throwaway app; not secrets.
+      DATABASE_URL: postgres://medusa:medusa-bench-postgres-fixture@postgres:5432/medusa?sslmode=disable
+      JWT_SECRET: medusa-bench-jwt-fixture
+      COOKIE_SECRET: medusa-bench-cookie-fixture
+      STORE_CORS: http://127.0.0.1:4200
+      ADMIN_CORS: http://127.0.0.1:4200
+      AUTH_CORS: http://127.0.0.1:4200
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      # Poll fast while starting, so a reset isn't gated on the 2 s interval.
+      start_period: 120s
+      start_interval: 250ms
+
+  gateway:
+    build:
+      context: .
+      dockerfile: docker/gateway.Dockerfile
+    networks: [default, edge]
+    ports:
+      - "127.0.0.1:4200:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/bench-media/tee-black-front.png"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      # Poll fast while starting, so a reset isn't gated on the 2 s interval.
+      start_period: 30s
+      start_interval: 250ms
