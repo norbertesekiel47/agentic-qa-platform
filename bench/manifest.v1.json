@@ -27,7 +27,8 @@
         { "spec": "publish-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
         { "spec": "follow-author", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
         { "spec": "retag-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
-        { "spec": "delete-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+        { "spec": "delete-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
+        { "spec": "delete-comment", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
       ]
     },
     "conduit-bug-003": {
