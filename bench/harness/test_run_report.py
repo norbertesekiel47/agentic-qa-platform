@@ -29,7 +29,15 @@ from scoring import FinishedRun, PairRuns, score
 from test_run_inputs import Bench
 
 SOURCE = Source("c" * 40, "t" * 40, False)
-PASSED = FinishedRun("alpha", "passed", frozenset(), frozenset(), True, False)
+PASSED = FinishedRun(
+    spec_id="alpha",
+    outcome="passed",
+    failed_expectations=frozenset(),
+    violated_invariants=frozenset(),
+    complete=True,
+    settled=True,
+    proposed=False,
+)
 START = Start(number=3, case="conduit-bug-001", spec="alpha", attempt=1)
 
 

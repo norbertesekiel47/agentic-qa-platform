@@ -42,7 +42,7 @@ from aqa_runner.chat_client import ChatClient, Reply
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import NO_SECRETS, Redactor
-from aqa_runner.run_record import COSTS, RunRecord
+from aqa_runner.run_record import COSTS, STEPS, RunRecord
 from aqa_runner.strict_replay import Replayed, StrictRun
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
@@ -103,7 +103,8 @@ class ScriptedClient:
 class End:
     """How a faked run ends: its outcome; whether its one check was violated and
     whether it proposes a heal; what each of its responses costs; the error it
-    raises instead, after those; and whether its record could be made."""
+    raises instead, after those; whether its record could be made; and what its
+    step journal holds, None when it wrote none."""
 
     outcome: str = "passed"
     violated: bool = False
@@ -111,11 +112,19 @@ class End:
     spends: tuple[str, ...] = ()
     error: BaseException | None = None
     recorded: bool = True
+    journal: str | None = None
 
 
 FOUND = End("expectation_violated", violated=True)
 HEALED = End("drift_consistent", proposed=True, spends=("0.02",))
 LOST = End("unreachable")
+
+
+def step(seq: int, settled: str | None) -> str:
+    """A line of a step journal: a completion, or an intent when `settled` is None."""
+    line: dict[str, object] = {"seq": seq, "action": {"url": PRIVATE}}
+    ended = {"state": "completed", "settled": settled}
+    return json.dumps(line | ({"state": "intent"} if settled is None else ended)) + "\n"
 
 
 class FakeRuns:
@@ -143,6 +152,8 @@ class FakeRuns:
         if not end.recorded:
             return Replayed("record_error", document, None, 0.5)
         record = RunRecord.create(strict.root).redacting(scan)
+        if end.journal is not None:
+            (record.path / STEPS).write_text(end.journal)
         spending = Spending(record, Decimal(1))
         healing = heal(spending)
         self.files.append(sorted(path.name for path in (self.out / "runs").iterdir()))
@@ -575,6 +586,43 @@ class ReceiptTests(RunTestCase):
         self.assertEqual(
             [each["cost_usd"] for each in first["calls"]], ["0.01", "0.02"]
         )
+
+
+class JournalTests(RunTestCase):
+    def test_a_run_is_judged_with_its_own_step_journal(self) -> None:
+        """A page still busy when settling gave up is no exact match."""
+        idle, busy = step(0, None) + step(0, "idle"), step(0, None) + step(0, "timeout")
+        for journal, settled in ((idle, True), (busy, False)):
+            with self.subTest(settled=settled):
+                self.fresh(f"settled-{settled}")
+                found = End("expectation_violated", violated=True, journal=journal)
+                self.runs.ends = {("", "alpha"): [End(journal=idle)]}
+                self.runs.ends["bug1", "alpha"] = [found]
+                _, shown = self.command("--case", BUG, "--spec", "alpha")
+                clean, planted = self.receipts()
+                self.assertEqual(
+                    (clean["settled"], planted["settled"]), (True, settled)
+                )
+                score = self.scored()[BUG, "alpha"]
+                self.assertEqual(
+                    (score["detected"], score["exact_match"]), (True, settled)
+                )
+                written = (self.out / "report.json").read_text()
+                self.assertNotIn("fake-sensitive", shown + written)
+
+    def test_a_journal_that_is_missing_or_cut_short_stops_nothing(self) -> None:
+        """A record that takes no more lines can leave half a line."""
+        for name, journal in (
+            ("none", None),
+            ("empty", ""),
+            ("cut", step(0, None)[:9]),
+        ):
+            with self.subTest(name):
+                self.fresh(name)
+                broken = End("record_error", journal=journal)
+                self.runs.ends = {("", "alpha"): [broken]}
+                code, report = self.ended("--case", BENIGN, "--spec", "alpha")
+                self.assertEqual((code, len(report["runs"])), (0, 3))
 
 
 class EndingTests(RunTestCase):

@@ -8,7 +8,7 @@ file holds."""
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import manifest
 from aqa_core.heal_patch import blob_sha
@@ -137,13 +137,13 @@ def rehearse(selection: Selection) -> None:
 
 
 def _pass(spec_id: str) -> FinishedRun:
-    nothing: frozenset[Any] = frozenset()
     return FinishedRun(
-        spec_id,
-        "passed",
-        failed_expectations=nothing,
-        violated_invariants=nothing,
+        spec_id=spec_id,
+        outcome="passed",
+        failed_expectations=frozenset(),
+        violated_invariants=frozenset(),
         complete=True,
+        settled=True,
         proposed=False,
     )
 

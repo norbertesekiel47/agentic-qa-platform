@@ -12,6 +12,7 @@ Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DI
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 import time
@@ -37,6 +38,7 @@ from aqa_runner.locator_generation import register_identity_engine
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import Redactor
+from aqa_runner.run_record import STEPS
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from manifest import Case
 from metrics import CleanRun
@@ -323,8 +325,22 @@ class Run:
 
 
 def _judged(replayed: Replayed, run: StrictRun) -> FinishedRun:
-    """What `replayed` showed. Only here is a run's document read."""
-    return finished_run(replayed.document, run.script)
+    """What `replayed` showed. Only here are a run's document and journal read."""
+    return finished_run(replayed.document, run.script, _journal(replayed.record))
+
+
+def _journal(record: Path | None) -> list[dict[str, object]]:
+    """Each line of the run's `steps.jsonl`: none without a record, or when the run
+    ended before its first step. A record that took no more lines can leave the
+    last one cut short, with no newline, which says nothing."""
+    if record is None:
+        return []
+    try:
+        text = (record / STEPS).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    *lines, _cut = text.split("\n")
+    return [json.loads(line) for line in lines]
 
 
 def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
