@@ -8,6 +8,7 @@ Real Chromium against the executor's fixture app, with a scripted model."""
 
 import hashlib
 import html
+import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -89,13 +90,17 @@ def captures(root: Path, run: int = -1) -> list[tuple[str, str, str | None]]:
     ]
 
 
-# Text the stamp's page draws, too large for OCR to misread: inside the
-# stamp, whose seal it takes the place of, and well below it.
+# Text the stamp's page draws into a canvas, so that only OCR reads it, and too
+# large to misread: inside the stamp, and well below it.
 def drawn(text: str, *, inside: bool) -> str:
-    style = "font:bold 32px sans-serif;color:#000"
+    canvas = f"""<canvas id="drawn" width="230" height="40"></canvas><script>
+        const pen = document.querySelector("#drawn").getContext("2d");
+        pen.font = "bold 32px sans-serif";
+        pen.fillText({json.dumps(text)}, 4, 30);
+    </script>"""
     if inside:
-        return STAMP.replace("Paid in full", f'<div style="{style}">{text}</div>')
-    return f'{STAMP}<p style="{style};position:absolute;left:40px;top:320px">{text}</p>'
+        return STAMP.replace("Paid in full", canvas)
+    return f'{STAMP}<div style="position:absolute;left:40px;top:320px">{canvas}</div>'
 
 
 @pytest.mark.usefixtures("secret")
