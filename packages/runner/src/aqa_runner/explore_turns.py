@@ -9,11 +9,14 @@ first tool call. Each priced response is on disk in `costs.jsonl` before
 the next call, and each request sent leaves `turns/<n>.json`, whatever came
 back, unless its cost line isn't on disk or the call is cancelled. The
 turns stop, as when they are all taken, once the navigator makes the same
-refused call `REPEATS` times in a row (ADR-0024's #232 amendment)."""
+refused call `REPEATS` times in a row (ADR-0024's #232 amendment). Before
+each turn's request, each probe the attempt's options await is read again,
+and one that offers none ends the turns (ADR-0025's #193 amendment)."""
 
 import hashlib
 import json
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final, TypedDict
@@ -112,6 +115,11 @@ class Turning:
     # request carries of a failed confirmation, and the turn records'
     # numbers, which go on across attempts. One attempt by default.
     attempts: Attempts = field(default_factory=lambda: Attempts(1, resets=False))
+    # Reads each probe the attempt's options await once more, joining what
+    # it offers to them, and gives why, in fixed words, one offers none
+    # (ADR-0025's #193 amendment): explore's. None outside explore, whose
+    # attempts await no probe.
+    reread: Callable[[], Awaitable[str | None]] | None = None
 
     @property
     def redactor(self) -> Redactor:
@@ -184,7 +192,7 @@ async def _taken(context: Turning, state: Turns) -> Turns | Stop | None:
     run was interrupted (an egress block or an infrastructure event), whose
     facts then decide how it ends."""
     attempt = context.attempt
-    if (stop := _spent(context, state)) is not None:
+    if (stop := _spent(context, state) or await _reread(context)) is not None:
         return stop
     messages, seen = await _request(context, state)
     unsaved = await _evidenced(context, seen)
@@ -238,6 +246,19 @@ def _spent(context: Turning, state: Turns) -> Stop | None:
     if context.spending.left <= 0:
         return Stop("gave_up", context.said("the spend budget ran out"))
     return None
+
+
+async def _reread(context: Turning) -> Stop | None:
+    """Read each probe the attempt's options await once more
+    (`Turning.reread`), unless the run was interrupted or the attempt has
+    ended: the stop a probe that offers none makes."""
+    attempt = context.attempt
+    if context.reread is None or not attempt.offered.awaiting:
+        return None
+    if attempt.interrupted() or attempt.ended:
+        return None
+    why = await context.reread()
+    return None if why is None else Stop("gave_up", context.said(why))
 
 
 async def _request(
