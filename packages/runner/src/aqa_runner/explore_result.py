@@ -410,7 +410,10 @@ def assertion_words(result: AssertionResult) -> str:
     """`result` in outcome words, as the navigator and the run's reasons read
     it: a `model_verify` check the verifier decided nothing of gives only its
     fixed reason, never what the verifier said (ADR-0024's #370
-    amendment)."""
+    amendment), and a `pixel_diff` check whose crop was taken says that this
+    is all it needs, for an attempt compares it with nothing (#369)."""
+    if result.outcome == "captured":
+        return "captured: its picture can be taken, which is all this check needs before finish"
     if result.outcome == "binding_unresolved":
         return f"binding_unresolved ({', '.join(result.misses)})"
     if result.outcome == "not_evaluated" and result.error is not None:
