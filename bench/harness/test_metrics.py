@@ -512,5 +512,70 @@ class OffTargetTest(unittest.TestCase):
             metrics.off_target([*self.PAIRS, again])
 
 
+class FlakeTest(unittest.TestCase):
+    STEADY = metrics.SpecReplays("conduit", "read-article", (True, True, True, True))
+    FLAKY = metrics.SpecReplays("conduit", "sign-in", (True, False, True, False))
+    BROKEN = metrics.SpecReplays("conduit", "sign-up", (False, False, False, False))
+
+    def test_a_flaky_spec_counts_its_failed_replays_and_itself(self) -> None:
+        flake = metrics.flake([self.STEADY, self.FLAKY])
+        self.assertEqual((flake.pooled.count, flake.pooled.total), (2, 8))
+        self.assertEqual((flake.incidence.count, flake.incidence.total), (1, 2))
+        self.assertEqual(flake.broken, ())
+
+    def test_a_broken_spec_leaves_both_totals_and_is_listed(self) -> None:
+        flake = metrics.flake([self.STEADY, self.BROKEN, self.FLAKY])
+        self.assertEqual((flake.pooled.count, flake.pooled.total), (2, 8))
+        self.assertEqual((flake.incidence.count, flake.incidence.total), (1, 2))
+        self.assertEqual(flake.broken, (self.BROKEN,))
+
+    def test_only_broken_specs_leave_totals_of_zero(self) -> None:
+        # Sorted by app, then by spec ID.
+        medusa = metrics.SpecReplays("medusa", "add-to-cart", (False,) * 4)
+        earlier = metrics.SpecReplays("conduit", "follow-author", (False,) * 4)
+        flake = metrics.flake([medusa, self.BROKEN, earlier])
+        self.assertEqual((flake.pooled.total, flake.pooled.upper), (0, None))
+        self.assertEqual((flake.incidence.total, flake.incidence.upper), (0, None))
+        self.assertEqual(flake.broken, (earlier, self.BROKEN, medusa))
+
+    def test_no_specs_give_totals_of_zero(self) -> None:
+        flake = metrics.flake([])
+        self.assertEqual((flake.pooled.total, flake.incidence.total), (0, 0))
+        self.assertEqual(flake.broken, ())
+
+    def test_both_rates_have_the_exact_bound_and_only_one_assumes(self) -> None:
+        # TESTING.md §5: 0/600 has the bound 0.50%, and 0/30 has 9.5%.
+        specs = [
+            metrics.SpecReplays("conduit", f"spec-{number}", (True,) * 20)
+            for number in range(30)
+        ]
+        flake = metrics.flake(specs)
+        self.assertEqual((flake.pooled.count, flake.pooled.total), (0, 600))
+        self.assertAlmostEqual(number(flake.pooled.upper), 0.004980, places=6)
+        self.assertEqual((flake.incidence.count, flake.incidence.total), (0, 30))
+        self.assertAlmostEqual(number(flake.incidence.upper), 0.095034, places=6)
+        for rate in (flake.pooled, flake.incidence):
+            self.assertEqual(
+                (rate.method, rate.sidedness, rate.level),
+                ("exact (Clopper-Pearson)", "one-sided upper", "95%"),
+            )
+        self.assertEqual(
+            flake.pooled.assumption, "replays are conditionally independent"
+        )
+        self.assertIsNone(flake.incidence.assumption)
+
+    def test_a_spec_given_twice_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"spec given twice.*conduit.*sign-in"):
+            metrics.flake([self.STEADY, self.FLAKY, self.FLAKY])
+        # Two apps may each have a spec with the same ID.
+        other = metrics.SpecReplays("medusa", "sign-in", (True, True, True, True))
+        self.assertEqual(metrics.flake([self.FLAKY, other]).incidence.total, 2)
+
+    def test_specs_with_different_numbers_of_replays_are_refused(self) -> None:
+        short = metrics.SpecReplays("conduit", "sign-up", (True, True, True))
+        with self.assertRaisesRegex(ValueError, r"sign-up.*3 replays.*4"):
+            metrics.flake([self.STEADY, self.FLAKY, short])
+
+
 if __name__ == "__main__":
     unittest.main()
