@@ -26,6 +26,7 @@ import freeze
 import langsmith
 import manifest
 import pilot_report
+import results
 import run
 import run_report
 import starts
@@ -127,6 +128,11 @@ class GuardTestCase(unittest.TestCase):
         self.assertNotIn("fake-", shown)
         return shown.removeprefix("error: ").strip()
 
+    def written(self, *folders: Path) -> tuple[Any, str]:
+        """The results file of the runs in `folders`, and its Markdown."""
+        path = results.write(self.root, folders)
+        return json.loads(path.read_text()), path.with_suffix(".md").read_text()
+
 
 class RunTests(GuardTestCase):
     def test_a_test_split_run_switches_its_own_cases_and_leaves_its_record(
@@ -167,7 +173,7 @@ class RunTests(GuardTestCase):
         self.assertFalse({"tst1", "tst2", "shp1"} & set(ups))
 
     def test_two_apps_share_a_commit_one_after_the_other(self) -> None:
-        first = self.ran()
+        first, folder = self.ran(), self.out
         self.assertIn(
             STARTS.as_posix(), self.repo.git("status", "--porcelain", "-uall")
         )
@@ -176,27 +182,43 @@ class RunTests(GuardTestCase):
         self.assertEqual(first["commit"], second["commit"])
         self.assertTrue(second["source_unchanged"])
         self.assertEqual(self.records(), ["v1.conduit.1.json", "v1.shop.1.json"])
+        found, _ = self.written(folder, self.out)
+        self.assertEqual(found["apps"]["given"], ["conduit", "shop"])
 
     def test_another_apps_record_can_appear_in_the_middle_of_a_run(self) -> None:
-        commit = self.repo.git("rev-parse", "HEAD").strip()
-        rival = starts.StartRecord(
-            app="conduit",
-            manifest="v1",
-            number=1,
-            commit=commit,
-            plan="sha256:" + "a" * 64,
-            reason=None,
-            started_at="2026-12-23T10:00:00Z",
-        )
+        self.ran()
+        (record,) = starts.records(self.root)
+        folder = self.out
+        (self.root / STARTS / record.name).unlink()
+        self.fresh("second")
 
         def appears(flag: str) -> None:
             if flag == "shp1":
-                starts.claim(self.root, rival)
+                starts.claim(self.root, record)
 
         self.docker.on_up = appears
         report = self.ran(app="shop")
         self.assertEqual((report["source_unchanged"], report["stops"]), (True, []))
-        self.assertIn(rival, starts.records(self.root))
+        self.assertIn(record, starts.records(self.root))
+        found, _ = self.written(folder, self.out)
+        self.assertEqual([each["app"] for each in found["starts"]], ["conduit", "shop"])
+
+    def test_a_results_file_shows_both_runs_of_an_app_and_the_reason(self) -> None:
+        self.ran()
+        self.fresh("again")
+        self.ran("--rerun-reason", REASON)
+        again = self.out
+        self.fresh("shop")
+        self.ran(app="shop")
+        found, text = self.written(again, self.out)
+        shown = [each.model_dump() for each in starts.records(self.root)]
+        self.assertEqual(found["starts"], shown)
+        self.assertEqual([each["reason"] for each in shown], [None, REASON, None])
+        self.assertEqual(found["runs"]["conduit"]["start"], 2)
+        rows = [line for line in text.splitlines() if line.startswith("| conduit | ")]
+        first, second = (line for line in rows if "Z | `" in line)
+        self.assertTrue(first.endswith("| no | none |"), first)
+        self.assertTrue(second.endswith("| yes | Power cut at 14\\:00 |"), second)
 
     def test_a_change_in_the_middle_of_a_run_still_stops_it(self) -> None:
         def edited(flag: str) -> None:
