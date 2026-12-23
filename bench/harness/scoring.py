@@ -186,14 +186,31 @@ class PairRuns:
 
 
 def score_pair(case: Case, pair: PairRuns) -> BugPair | BenignPair:
-    """One pair's score, by its last run."""
+    """One pair's score, by its last run. The run's outcome decides first, never
+    its verdicts alone: a run can violate a named invariant and end another way."""
     run = pair.runs[-1]
+    row = next(row for row in case.expected if row.spec == pair.spec_id)
     healed = run.outcome == DRIFT and run.proposed
     if case.kind == "benign":
-        return BenignPair(spec_id=pair.spec_id, healed=healed)
+        return BenignPair(spec_id=row.spec, healed=healed)
+    if row.verdict == DRIFT:
+        return BugPair(
+            spec_id=row.spec,
+            detected=False,
+            invariants_only=False,
+            exact_match=healed,
+        )
+    violated = run.outcome == VIOLATED
+    named = run.failed_expectations.intersection(row.expect)
+    detected = violated and bool(
+        named or run.violated_invariants.intersection(row.invariants)
+    )
     return BugPair(
-        spec_id=pair.spec_id,
-        detected=False,
-        invariants_only=False,
-        exact_match=healed,
+        spec_id=row.spec,
+        detected=detected,
+        invariants_only=detected and not named,
+        exact_match=violated
+        and run.complete
+        and run.failed_expectations == set(row.expect)
+        and run.violated_invariants == set(row.invariants),
     )
