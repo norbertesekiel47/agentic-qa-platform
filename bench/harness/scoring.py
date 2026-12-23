@@ -270,6 +270,8 @@ def score(
     """Every record of one app, from its cases and the runs made of its specs.
     `model_checked` is the ID of each spec with a `visual: model` expectation,
     which `aqa run` refuses, so its rows count only in the verified table."""
+    _refuse_cases(app, cases)
+    _refuse_pairs(cases, pairs, model_checked)
     given = {case.id: case for case in cases}
     bug_pairs: dict[tuple[str, str], BugPair] = {}
     benign_pairs: dict[tuple[str, str], BenignPair] = {}
@@ -325,6 +327,38 @@ def score(
         ),
         repeated=tuple(pair for pair in pairs if len(pair.runs) > 1),
     )
+
+
+def _refuse_cases(app: str, cases: Sequence[Case]) -> None:
+    seen: set[str] = set()
+    for case in cases:
+        if case.app != app:
+            raise ValueError(f"{case.id}: a case of another app")
+        if case.id in seen:
+            raise ValueError(f"{case.id}: a case given twice")
+        seen.add(case.id)
+
+
+def _refuse_pairs(
+    cases: Sequence[Case], pairs: Sequence[PairRuns], model_checked: Collection[str]
+) -> None:
+    """Refuse what no case or no figure has a place for, and a scored row with no
+    runs, which would otherwise leave its case's score unseen."""
+    given = {case.id for case in cases}
+    seen: set[tuple[str | None, str]] = set()
+    for pair in pairs:
+        where, spec = _named(pair.case_id), pair.spec_id
+        if pair.case_id is not None and pair.case_id not in given:
+            raise ValueError(f"{where}: runs of {spec}, but no such case was given")
+        if spec in model_checked:
+            raise ValueError(f"{where}: runs of {spec}, which a model checks")
+        if (pair.case_id, spec) in seen:
+            raise ValueError(f"{where}: {spec} has two pairs of runs")
+        seen.add((pair.case_id, spec))
+    for case in cases:
+        for row in case.expected:
+            if row.spec not in model_checked and (case.id, row.spec) not in seen:
+                raise ValueError(f"{case.id}: no runs of {row.spec}, a row it scores")
 
 
 def _clean_run(app: str, pair: PairRuns) -> CleanRun:
