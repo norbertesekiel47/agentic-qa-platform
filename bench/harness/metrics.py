@@ -12,7 +12,7 @@ import hashlib
 import math
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, Context, Decimal
 from statistics import NormalDist
 
@@ -421,3 +421,41 @@ def off_target(pairs: Sequence[UnscoredPair]) -> Count:
     """Findings on pairs a case's manifest entry omits."""
     _refuse_repeats(((pair.case_id, pair.spec_id) for pair in pairs), "pair")
     return Count(sum(pair.finding for pair in pairs), len(pairs))
+
+
+@dataclass(frozen=True)
+class Flake:
+    """How often a spec that can pass doesn't.
+
+    - `pooled`: failed replays out of all replays.
+    - `incidence`: specs with a failed replay out of all specs.
+    - `broken`: the specs no replay of which passed, by app and spec ID. Each is
+      a broken script, not a flaky one, so neither rate counts it.
+    """
+
+    pooled: Rate
+    incidence: Rate
+    broken: tuple[SpecReplays, ...]
+
+
+def flake(specs: Sequence[SpecReplays]) -> Flake:
+    _refuse_repeats(((spec.app, spec.spec_id) for spec in specs), "spec")
+    for spec in specs:
+        if len(spec.passed) != len(specs[0].passed):
+            raise ValueError(
+                f"{spec.app} {spec.spec_id} has {len(spec.passed)} replays, "
+                f"where the first spec has {len(specs[0].passed)}"
+            )
+    working = [spec for spec in specs if any(spec.passed)]
+    broken = [spec for spec in specs if not any(spec.passed)]
+    pooled = exact_upper(
+        sum(spec.passed.count(False) for spec in working),
+        sum(len(spec.passed) for spec in working),
+    )
+    return Flake(
+        pooled=replace(pooled, assumption="replays are conditionally independent"),
+        incidence=exact_upper(
+            sum(not all(spec.passed) for spec in working), len(working)
+        ),
+        broken=tuple(sorted(broken, key=lambda spec: (spec.app, spec.spec_id))),
+    )
