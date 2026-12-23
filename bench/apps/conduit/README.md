@@ -39,7 +39,7 @@ Probes are narrow and read-only: add one per question, in the same change as the
 
 ## Specs (`qa/`)
 
-The benchmark pilot specs (DATA_MODEL.md §6): `login`, `read-article`, `post-comment`, `favorite-article` and `publish-article`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023). Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`.
+The benchmark specs (DATA_MODEL.md §6): the five pilots, `login`, `read-article`, `post-comment`, `favorite-article` and `publish-article`, and M3's account flows, `register`, `update-settings` and `follow-author`. `login-model` and `update-settings-model` are twins: each is its spec with the look judged by a model (`visual: model`), so only `aqa replay --mode verified` runs them. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023). Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`.
 
 ## Seeded data
 

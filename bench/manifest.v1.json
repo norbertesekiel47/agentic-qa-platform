@@ -24,7 +24,8 @@
       "expected": [
         { "spec": "read-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
         { "spec": "favorite-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
-        { "spec": "publish-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+        { "spec": "publish-article", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
+        { "spec": "follow-author", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
       ]
     },
     "conduit-bug-003": {
@@ -60,7 +61,8 @@
       "flag": "f9ts",
       "summary": "The logo link is stretched over the navbar and covers the header's nav links",
       "expected": [
-        { "spec": "login", "verdict": "expectation_violated", "expect": [4] }
+        { "spec": "login", "verdict": "expectation_violated", "expect": [4] },
+        { "spec": "login-model", "verdict": "expectation_violated", "expect": [4] }
       ]
     },
     "conduit-benign-001": {
