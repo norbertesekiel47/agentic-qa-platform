@@ -12,7 +12,12 @@ path, twice on the "before" path, at scale 1: #171's own suite captures each
 8 times and covers scale 2. One case whose page shows the value itself also
 takes the "before" path with nothing filled, so both its captures are the
 live page's, and the OCR check withholds them (#328). Real Chromium,
-sandboxed, on the OS that runs it."""
+sandboxed, on the OS that runs it.
+
+The first two paths and #328's case run here; the heal's and the "before"
+path's cases run in `test_screenshot_paths_heal_and_before.py`, through this
+file's `evidence_shows_no_bound_value`. They are two files only because each of
+CI's shards takes whole files (ADR-0029's #425 amendment)."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
@@ -228,15 +233,15 @@ async def replayed(
     return result, pixels
 
 
-@pytest.mark.parametrize("name", list(CASES))
-@pytest.mark.parametrize("through", ["drifted", "failed", "heal", "before"])
-def test_no_saved_evidence_screenshot_shows_a_bound_value_whatever_the_page_does(
+def evidence_shows_no_bound_value(
     sites: Sites,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     through: Through,
     name: str,
 ) -> None:
+    """The body of the parametrized test, here and in
+    `test_screenshot_paths_heal_and_before.py`."""
     case = CASES[name]
     if case.unseen:
         unseen(monkeypatch)
@@ -274,6 +279,18 @@ def test_no_saved_evidence_screenshot_shows_a_bound_value_whatever_the_page_does
         assert [each.path is not None for each in shots] == [True] * len(shots), [
             each.withheld for each in shots
         ]
+
+
+@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("through", ["drifted", "failed"])
+def test_no_saved_evidence_screenshot_shows_a_bound_value_whatever_the_page_does(
+    sites: Sites,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    through: Through,
+    name: str,
+) -> None:
+    evidence_shows_no_bound_value(sites, tmp_path, monkeypatch, through, name)
 
 
 def test_a_before_screenshot_with_nothing_filled_saves_no_image_of_the_value(
