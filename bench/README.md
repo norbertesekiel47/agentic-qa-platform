@@ -128,7 +128,7 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out .scratch/<new dir> --case conduit-benign-001 --case conduit-benign-002 --spec post-comment --spec favorite-article
 ```
 
-That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0.60 USD (*Money*, below).
+That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0.60 USD (*Money*, below). Like `aqa run`, it reads the provider key from `ANTHROPIC_API_KEY` and each test secret from its `AQA_SECRET_<NAME>` variable, for Conduit `AQA_SECRET_TEST_PASSWORD` (apps/conduit/README.md has the fixture's password).
 
 - **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID or a variable, and never quotes a file or a value. It refuses:
   - no `ANTHROPIC_API_KEY`;
@@ -160,7 +160,7 @@ Everything it writes is under `--out`, but for the run records. Each file is JSO
 | `runs/NNNN.json` | As the run ends, before anything else starts | The receipt: the start mark's fields; what the scorer read of the run (`FinishedRun`'s fields), each null when it refused the run's document or journal; `seconds`; `calls`, each priced response; `repeats`, the number and outcome of the run it repeats; `switch_seconds`, how long the switch just before it took, checks included; and `digest`, the canonical hash of the rest |
 | `report.json` | At the end, or at a stop | The plan's fields; `runs`, every receipt; `unfinished`, the start mark and `calls` of a run that was under way at a stop; `pairs`, each with its run numbers and score; `scores`, the scorer's records after a completed full run; `spent_usd`; `completed`; `stops`; `source_unchanged`; `switched_back_seconds`; and `exit` |
 
-A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`, or `model_checked` for a switched case's row on a twin. Each entry in `stops` has `after_run`, the number of the last finished run (0 for none), and `why`: `interrupted`, `spend_limit`, `clean_unanswered`, `switch_failed`, `source_changed` or `unexpected`, which includes evidence that couldn't be written or that the scorer refused.
+A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`, or `model_checked` for a switched case's row on a twin. Each entry in `stops` has `after_run`, the number of the last finished run (0 for none), and `why`: `interrupted`, `spend_limit`, `clean_unanswered`, `switch_failed` (a failed image build included), `source_changed` or `unexpected`, which includes evidence that couldn't be written or that the scorer refused.
 
 **What resuming a stopped run relies on** (#430, not built yet):
 - `plan.json` holds everything that must match. A new admission can rebuild it and compare all of it but `max_usd`.
