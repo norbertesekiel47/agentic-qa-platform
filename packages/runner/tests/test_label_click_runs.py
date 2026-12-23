@@ -6,6 +6,7 @@ nothing proves fails its step. Real Chromium, scripted turns and no provider."""
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -281,6 +282,26 @@ def test_a_heal_uncovers_a_covered_label_and_then_picks_its_option(
     assert run.document["outcome"] == "drift_consistent"
     assert outcomes(run) == [(0, "completed"), (2, "completed"), (1, "completed")]
     assert picks(run.seen) == [f"/did/{option.id}"]
+
+
+def test_the_click_that_uncovers_may_go_through_a_label_too(tmp_path: Path) -> None:
+    dismiss = (
+        '<input class="visually-hidden" type="checkbox" id="dismiss" '
+        "onchange=\"document.querySelector('#overlay').remove()\">"
+        '<label class="choice" for="dismiss">Hide this</label>'
+    )
+    [button] = re.findall(r"<button.*</button>", DIALOG)
+
+    run = heal_of(
+        tmp_path,
+        EXPRESS,
+        uncovering("checkbox", "Hide this"),
+        html=PAGE + DIALOG.replace(button, dismiss),
+    )
+
+    assert run.document["outcome"] == "drift_consistent"
+    assert outcomes(run) == [(0, "completed"), (2, "completed"), (1, "completed")]
+    assert picks(run.seen) == [f"/did/{EXPRESS.id}"]
 
 
 @pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)
