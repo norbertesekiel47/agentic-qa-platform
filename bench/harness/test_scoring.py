@@ -40,7 +40,7 @@ from aqa_runner.replay_result import (
 )
 from aqa_runner.run_record import RunRecord
 from manifest import Case, Expected
-from metrics import BenignPair, BugPair
+from metrics import BenignPair, BugPair, UnscoredPair
 from scoring import (
     ANSWERED,
     UNANSWERED,
@@ -615,6 +615,72 @@ class ViolatedRowTest(unittest.TestCase):
         self.assertEqual(self.score(exact, VIOLATES), MISS)
         # A healed pass matches only the other kind of row.
         self.assertEqual(self.score(ending("drift_consistent"), VIOLATES), MISS)
+
+
+HEALED_ROW = (False, False, True)
+
+
+class EveryOutcomeTest(unittest.TestCase):
+    """Every outcome, on each kind of pair a case has."""
+
+    # On an `expectation_violated` row, on a bug's `drift_consistent` row, healed
+    # on a benign row, and the finding with no row, None when nothing answered.
+    SCORES: Mapping[
+        Outcome,
+        tuple[tuple[bool, bool, bool], tuple[bool, bool, bool], bool, bool | None],
+    ] = {
+        "passed": (MISS, MISS, False, False),
+        "drift_consistent": (MISS, HEALED_ROW, True, False),
+        "inconclusive": (MISS, MISS, False, False),
+        "expectation_violated": (EXACT, MISS, False, True),
+        "non_resumable": (MISS, MISS, False, False),
+        "no_sandbox": (MISS, MISS, False, None),
+        "reset_unsafe": (MISS, MISS, False, None),
+        "unreachable": (MISS, MISS, False, None),
+        "record_error": (MISS, MISS, False, None),
+        "no_response": (MISS, MISS, False, None),
+        "egress_blocked": (MISS, MISS, False, None),
+    }
+
+    def assert_scored(self, outcomes: tuple[Outcome, ...], by: Outcome) -> None:
+        violated, drifted, healed, finding = self.SCORES[by]
+        runs = pair(*outcomes)
+        self.assertEqual(score_pair(bug(VIOLATES), runs), BugPair("sign-in", *violated))
+        self.assertEqual(score_pair(bug(DRIFTS), runs), BugPair("sign-in", *drifted))
+        self.assertEqual(
+            score_pair(benign(DRIFTS), pair(*outcomes, case_id=BENIGN)),
+            BenignPair("sign-in", healed),
+        )
+        elsewhere = replace(VIOLATES, spec="read-article")
+        self.assertEqual(
+            score_pair(bug(elsewhere), runs),
+            None
+            if finding is None
+            else UnscoredPair("shop-bug-001", "shop", "sign-in", finding),
+        )
+
+    def test_each_outcome_scores_as_it_ended(self) -> None:
+        self.assertEqual(set(self.SCORES), set(EXIT_CODES))
+        for outcome in self.SCORES:
+            with self.subTest(outcome=outcome):
+                # Without an answer, both runs ended that way.
+                times = 1 if outcome in ANSWERED else 2
+                self.assert_scored((outcome,) * times, by=outcome)
+
+    def test_a_repeat_is_scored_and_not_the_run_it_repeats(self) -> None:
+        for first in UNANSWERED:
+            for repeat in EXIT_CODES:
+                with self.subTest(first=first, repeat=repeat):
+                    self.assert_scored((first, repeat), by=repeat)
+
+
+class ScorePairRefusalsTest(RefusalsCase):
+    def test_the_runs_of_another_case_or_of_the_clean_app_are_refused(self) -> None:
+        for case_id, named in ((BENIGN, BENIGN), (None, "the clean app")):
+            with self.subTest(case_id=case_id):
+                runs = pair("passed", case_id=case_id)
+                said = self.refusal(partial(score_pair, bug(VIOLATES), runs))
+                self.assertIn(f"shop-bug-001: given the runs of {named}", said)
 
 
 if __name__ == "__main__":
