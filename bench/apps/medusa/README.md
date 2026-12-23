@@ -2,28 +2,32 @@
 
 Medusa's starter store, vendored as the second benchmark app (ADR-0020). It is third-party code: `policy_guard.py` and fallow skip this directory, and gitleaks still scans it (ADR-0021).
 
-**The backend only, so far.** This directory holds the store's API, its database and a gateway. The storefront, and with it any page a browser can shop on, comes with #417. The benchmark commands (`flags.py`, `toggle.py`) don't work on Medusa until #380.
+A browser can shop here, at `http://127.0.0.1:4200`: this directory holds the store's pages, its API, its database and a gateway. **A page's address starts with a country code**, such as `/dk/store` or `/dk/products/t-shirt`, because a bare `/store` is the backend's. `/` shows the home page for Denmark, the default. The benchmark commands (`flags.py`, `toggle.py`) don't work on Medusa until #380.
 
 ## Run
 
 ```bash
 cd bench/apps/medusa
 docker compose up --build --wait     # first build takes a few minutes; later starts take seconds
-open http://127.0.0.1:4200/bench-media/tee-black-front.png           # bound to loopback only
+open http://127.0.0.1:4200           # bound to loopback only
 docker compose up -d --force-recreate --wait   # reset to the seeded state
 curl -X POST 'http://127.0.0.1:4200/test-api/reset?fixture=seed'   # the same reset in place
 docker compose down
 ```
 
-The whole app is served from one origin, the `gateway` service. nginx sends `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to the backend, serves the product photos at `/bench-media/`, and answers 404 to anything else. Postgres and the backend publish no port, and their network is `internal: true`, so their requests to outside hosts fail (*Verification*, below, says how far that was tested). Only the gateway joins a second network, to publish its port. Calls to `/store` need the publishable key (*Seeded data*, below) in an `x-publishable-api-key` header.
+The whole app is served from one origin, the `gateway` service. nginx sends `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to the backend, serves the product photos and the country flags at `/bench-media/`, and sends every other path to the storefront. Postgres, the backend and the storefront publish no port, and their network is `internal: true`, so their requests to outside hosts fail (*Verification*, below, says how far that was tested). Only the gateway joins a second network, to publish its port. Calls to `/store` need the publishable key (*Seeded data*, below) in an `x-publishable-api-key` header.
+
+The storefront runs as `node`, with no capability and no volume. It can write only `.next`, where Next.js keeps its caches, so recreating the stack empties them.
+
+**The storefront's image is tied to port 4200** (a note for #380). Next.js writes the backend's address, the store's own and the publishable key into the pages and scripts when the image is built, so another port or key needs another image. They are build arguments in `compose.yaml`.
 
 ### Differences from Conduit
 
 | Conduit | Medusa | Why |
 |---|---|---|
 | Upstream trees in `frontend/` and `backend/` | Upstream's root is this directory | It is one pnpm workspace with one lockfile, and the roster's plant paths are `apps/backend/…` and `apps/storefront/…` |
-| nginx serves the frontend | A separate `gateway` service | Medusa's storefront is a server of its own (#417) |
-| One network | `default` is `internal: true`, and the gateway also joins `edge` | Requests from the backend and Postgres to outside hosts fail, and the harness still finds the stack on `<project>_default` |
+| nginx serves the frontend | A separate `gateway` service | Medusa's storefront is a server of its own |
+| One network | `default` is `internal: true`, and the gateway also joins `edge` | Requests from the storefront, the backend and Postgres to outside hosts fail, and the harness still finds the stack on `<project>_default` |
 | The seed script runs in each build | A committed dump, `seed/fixture.sql` | Medusa's IDs and timestamps are random on each seed |
 | `restart backend` is the full reset | Recreating the stack is | The data lives in the Postgres container |
 
@@ -63,68 +67,107 @@ From upstream's seed: four products (T-shirt, sweatshirt, sweatpants, shorts) in
 
 ## The fake card
 
-`apps/backend/src/modules/fake-card/` is a payment provider with no network and no key. For #417:
+`apps/backend/src/modules/fake-card/` is a payment provider with no network and no key:
 
 - **Its ID is `pp_fake-card_fake-card`.** The dump links that ID to the region, so it can't change without a new dump.
 - **It reads `card_number` from the payment session's `data`:** `POST /store/payment-collections/<id>/payment-sessions` with `{"provider_id": "pp_fake-card_fake-card", "data": {"card_number": "4242 4242 4242 4242"}}`.
 - A number that ends in `0002`, spaces ignored, is declined at authorization: `POST /store/carts/<id>/complete` answers 400 and makes no order. Any other number is authorized. The decline's message holds a random session ID, so specs must not assert on its text.
+- **A decline uses up an order number,** though it leaves no order. After one decline on the seeded store, the next order is number 3.
+
+The storefront lists it as "Credit card" and shows one field, **Card number**, on the payment step:
+
+- **Continue to review** stays disabled while the field is empty, because the provider would authorize an empty number.
+- Continuing always starts a new payment session, so the number in the field is the one that is charged.
+- A declined card leaves the shopper on the review step, under upstream's own text: "Your payment was declined. Please try again or use a different payment method." It is the same every time, so specs can assert on it. **Edit** on the payment step corrects the card.
+- Any other failure still answers 5xx, as upstream's does.
 
 ## Provenance and licenses
 
 | What | Where it comes from | License |
 |---|---|---|
-| `apps/backend/`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `LICENSE` | [medusajs/dtc-starter](https://github.com/medusajs/dtc-starter) at `91f831eaf831dfc43bf80058d915dc97bf11ba0e` (2026-12-10), Medusa 2.23.2 | MIT (`LICENSE`) |
+| `apps/backend/`, `apps/storefront/`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.npmrc`, `LICENSE` | [medusajs/dtc-starter](https://github.com/medusajs/dtc-starter) at `91f831eaf831dfc43bf80058d915dc97bf11ba0e` (2026-12-10), Medusa 2.23.2 | MIT (`LICENSE`) |
 | `seed/fixture.sql` | Medusa's schema and the starter's seed text, plus our rows | MIT (`LICENSE`); our rows are this repository's Apache-2.0 |
-| `media/`, and the rest under *Our additions* | Ours, made for this benchmark | This repository's Apache-2.0 |
-| npm packages | Installed into the backend's image from the lockfile, never committed here | Each package's own |
+| `media/flags/4x3/` | The region's seven flags, from [flag-icons](https://github.com/lipis/flag-icons) 7.8.0's npm package | MIT (`media/flags/LICENSE`) |
+| The rest of `media/`, and of *Our additions* | Ours, made for this benchmark | This repository's Apache-2.0 |
+| npm packages | Installed into the backend's and the storefront's images from the lockfile, never committed here | Each package's own |
 
-- **Three proprietary packages are removed.** `@medusajs/medusa` depends on `@medusajs/audit`, `@medusajs/rbac` and `@medusajs/auth-oidc`, which carry the "Medusa Enterprise Edition License". The root `package.json` overrides each with `"-"`, which removes it, and the image's build fails if one of them, or that license's text, is installed (`docker/no-enterprise-packages.sh`).
-- **All but four of the `@medusajs/*` packages left declare MIT.** The image installs 76 of them, two (`icons` and `ui`) in two versions each, which makes 78 package versions: 74 declare MIT. The other four (`admin-bundler`, `admin-sdk`, `admin-shared` and `admin-vite-plugin`) declare no license and ship no license file. Their `package.json` names [medusajs/medusa](https://github.com/medusajs/medusa), Medusa's MIT-licensed monorepo. The lockfile lists a 77th package, `@medusajs/instantsearch-adapter` (MIT), which only the storefront uses.
+- **Three proprietary packages are removed.** `@medusajs/medusa` depends on `@medusajs/audit`, `@medusajs/rbac` and `@medusajs/auth-oidc`, which carry the "Medusa Enterprise Edition License". The root `package.json` overrides each with `"-"`, which removes it, and both images' builds fail if one of them, or that license's text, is installed (`docker/no-enterprise-packages.sh`).
+- **All but four of the `@medusajs/*` packages left declare MIT.** The backend's image installs 76 of them, two (`icons` and `ui`) in two versions each, which makes 78 package versions: 74 declare MIT. The other four (`admin-bundler`, `admin-sdk`, `admin-shared` and `admin-vite-plugin`) declare no license and ship no license file. Their `package.json` names [medusajs/medusa](https://github.com/medusajs/medusa), Medusa's MIT-licensed monorepo. The storefront's image installs six, all MIT: `eslint-plugin`, `icons`, `instantsearch-adapter`, `js-sdk`, `types` and `ui-preset`. Only `instantsearch-adapter` isn't in the backend's image.
 - **The starter's product photos aren't here.** The seed links to them on a public S3 bucket, with no license stated. Ours replace them under the same file names, drawn by `media/draw.py` and not traced or derived from them (ADR-0020's 2026-12-22 amendment).
 
 **Left out of the upstream tree:**
-- `apps/storefront/`: #417 imports it.
 - `.github/`: upstream CI, which never runs from a subdirectory.
 - `AGENTS.md` and `CLAUDE.md`: agents load nested instruction files, so upstream's would enter our sessions.
 - `README.md`: this file takes its place. `apps/backend/README.md` is upstream's.
 - `.gitignore`, `eslint.config.ts` and `turbo.json`: tooling for the whole workspace, which nothing here runs.
 
+Nothing is left out of `apps/storefront/`. Its 281 files held no agent instruction file.
+
 ## Changes to upstream files
 
 1. **`package.json`**: three `pnpm.overrides` remove the Enterprise Edition packages.
-2. **`pnpm-lock.yaml`**: regenerated with those overrides. It loses the three packages and two of their dependencies (`oauth4webapi` and `openid-client`), and gains the overrides and two `deprecated:` notices. Every other version is upstream's. It still holds the `apps/storefront` importer, so #417 needn't regenerate it.
+2. **`pnpm-lock.yaml`**: regenerated twice. Every version not named here is upstream's.
+   - With those overrides, it loses the three packages and two of their dependencies (`oauth4webapi` and `openid-client`), and gains the overrides and two `deprecated:` notices.
+   - With the storefront's Next.js 16.4.5, only the `next`, `@next/env` and `@next/swc-*` entries change. pnpm also moved three packages under `next` and its `postcss` to newer patches (`baseline-browser-mapping`, `caniuse-lite` and `nanoid`). They are back at upstream's versions, which pnpm accepts as frozen.
 3. **`apps/backend/medusa-config.ts`**: the payment module gets the fake card provider.
+
+In `apps/storefront/`:
+
+| File | Change | Why |
+|---|---|---|
+| `package.json` | `next` goes from 16.3.8 to 16.4.5 | On 2026-12-23, GitHub's advisory database listed two critical, one high and six medium advisories for 16.3.8, and none for 16.4.5 |
+| `next.config.js` | `prefetchInlining: false` | With it on, prefetches of the product, home and shipping pages answer 404 after a change to the cart (ADR-0020's 2026-12-23 amendment) |
+| `src/lib/config.ts`, `src/middleware.ts` | On the server, the backend's address is `MEDUSA_INTERNAL_BACKEND_URL` when it is set | The browser reaches the backend through the gateway, which the storefront's container doesn't |
+| `src/app/sitemap.ts` | Rendered on request | With `NEXT_PUBLIC_BASE_URL` set, `next build` renders it, which needs a running backend |
+| `src/modules/layout/components/country-select/index.tsx`, `src/modules/layout/components/language-select/index.tsx` | The flags come from `/bench-media/flags/4x3/` | They came from cdn.jsdelivr.net |
+| `src/modules/checkout/components/payment-wrapper/index.tsx` | Imports `@stripe/stripe-js/pure` | The plain import loads a script from js.stripe.com on every checkout, with or without a Stripe key |
+| `src/lib/constants.tsx` | Names the fake card provider "Credit card", and adds `isFakeCard()` | The payment step shows a provider's raw ID otherwise |
+| `src/modules/checkout/components/payment/index.tsx` | The card field, and a new payment session on every **Continue to review** | *The fake card*, above. The field sits outside the radio group, which would swallow the spaces typed in it |
+| `src/modules/checkout/components/payment-button/index.tsx` | A **Place order** button for the provider | *The fake card*, above |
 
 ## Our additions
 
 Inside the upstream tree, new files only:
 
+- **`apps/storefront/src/lib/data/fake-card.ts`**: places the order, and returns a decline as data. Every other failure is thrown.
 - **`apps/backend/src/api/test-api/`**: the test-only endpoint above.
 - **`apps/backend/src/modules/fake-card/`**: the fake card provider.
 
 Beside it:
 
 - **`compose.yaml`**, **`.dockerignore`** and this README.
-- **`docker/`**: the three images, nginx's configuration, the license check, and what builds and starts the pristine database.
+- **`docker/`**: the four images, nginx's configuration, the license check, and what builds and starts the pristine database.
 - **`seed/`**: the dump, and the script that made it with its two sets of additions.
-- **`media/`**: the ten photos and the script that draws them.
-- **`verify.py`**: the checks below.
+- **`media/`**: the ten photos, the script that draws them, and the seven flags.
+- **`verify.py`** and **`verify_browser.py`**: the checks below.
 
 ## Verification
 
-`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, and which services the host can reach.
+`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, and the storefront's privileges.
 
 ```bash
 python3 verify.py medusa-bench       # the Compose project's name
 ```
 
-- **Start:** three healthy services, one port on loopback, no welcome page, and the ten photos.
+- **Start:** four healthy services, one port on loopback, the storefront's home page at `/`, and the ten photos.
 - **Fake card:** a guest's checkout makes order number 2, and a declined card answers 4xx and makes no order.
 - **Reset:** after an order each time, two resets in place and two recreates give four byte-equal `pg_dump`s. An unknown fixture changes nothing. Ten resets in a row, two of them sent together, each leave the next store call working, and the backend never restarts.
-- **Seed:** the search index's price range, XL's price, the promotion on a cart, and the customer's sign-in, address and order.
-- **No way out:** the backend and Postgres reach the gateway, and their HTTP requests to two outside hosts fail.
+- **Seed**, each check on a freshly reset store: the search index's price range, XL's price, the promotion on a cart, and the customer's sign-in, address and order.
+- **No way out:** the storefront, the backend and Postgres reach the gateway, and their HTTP requests to two outside hosts fail. The host itself must reach both, or the check fails as unproven.
 
-DNS, IPv6 and `host.docker.internal` fail from both containers too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #417 has that test.
+`verify_browser.py` shops in the store with Playwright's Chromium, whose sandbox is on, so run it with the workspace's Python. It also places orders and recreates the containers. Name one or more checks to run only those:
+
+```bash
+uv run python bench/apps/medusa/verify_browser.py medusa-bench                      # from the repository's root
+uv run python bench/apps/medusa/verify_browser.py medusa-bench declined --screens .scratch/screens
+```
+
+- **`checkout`:** a guest goes from the side menu to the order's confirmation, with the T-shirt in XL. Every request goes to the stack's origin, and there is no console error, uncaught exception or answer of 400 and over.
+- **`declined`:** the declined card shows its message on the review step and makes no order, and the corrected card makes one.
+- **`reset`:** the customer's new order is gone after a reset in place, for a new browser context, and the next order is number 2 again.
+- **`failure`:** with the backend stopped, **Place order** answers 5xx and logs a console error. This also proves that the script sees both.
+
+DNS, IPv6 and `host.docker.internal` fail from the backend and Postgres too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #424 has that test.
 
 The running database's dump differs from `seed/fixture.sql` in two lines only: the customer's password hash, and how `pg_dump` prints one partial index's condition after a restore (`IDX_workflow_execution_updated_at_retention_time`). The index is the same.
 
@@ -138,9 +181,12 @@ The starter ships a Jest configuration and no test files. Run in the backend's c
 | `test:integration:http` | 1 | `No tests found, exiting with code 1` |
 | `test:integration:modules` | 1 | `No tests found, exiting with code 1` |
 
+The storefront ships no test script and no test file. On 2026-12-23, `docker compose run --rm --no-deps --user root storefront pnpm run test` exited 1 with `ERR_PNPM_NO_SCRIPT  Missing script: test`. pnpm needs root there: it is cached for root only, and the network has no way out to fetch it again.
+
 ## Updating upstream
 
 Export the same files at the new commit, then make the changes listed above again and restore our additions. After that:
-- Regenerate the lockfile from upstream's with pnpm 10.11.1 (`pnpm install --lockfile-only`), in a scratch copy that also holds upstream's `apps/storefront/package.json`.
+- Look up Next.js's advisories for the version that upstream pins: `gh api 'advisories?ecosystem=npm&affects=next@<version>'`.
+- Regenerate the lockfile from upstream's with pnpm 10.11.1 (`pnpm install --lockfile-only`), in a scratch copy.
 - Make the dump again if a migration or the seed changed. Every ID changes with it.
 - Re-run the checks above and `gitleaks dir .`.
