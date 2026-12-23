@@ -1,7 +1,8 @@
 """Tests for scoring.py: how a finished `aqa run` scores (TESTING.md §5, ADR-0015).
 
-Every document is what `replay_result.present` makes of a run built by hand, so
-what a run can and can't say is the runner's word. A refusal test may edit one.
+Every document is what `replay_result.present` makes of a run built by hand, and
+every step journal is what `RunRecord` wrote for it, so what a run can and can't
+say is the runner's word. A refusal test may edit one.
 Every expected score is a literal.
 
 Run: uv run pytest bench/harness/test_scoring.py
@@ -19,7 +20,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
 
-from aqa_core.compiled import Click, CompiledScript, Target
+from aqa_core.compiled import Click, CompiledScript, Press, Target
 from aqa_core.config import ProjectConfig
 from aqa_core.project import load_spec, parse_compiled
 from aqa_core.spec import InvariantName
@@ -38,7 +39,8 @@ from aqa_runner.replay_result import (
     Stoppage,
     present,
 )
-from aqa_runner.run_record import RunRecord
+from aqa_runner.run_record import STEPS, RunRecord
+from aqa_runner.settling import Settled
 from manifest import Case, Expected
 from metrics import (
     BenignCase,
@@ -89,15 +91,21 @@ class Went:
     - `checks`: the outcome of each check that didn't pass, by ID.
     - `click`: the click's outcome. No check is evaluated after one that didn't
       complete.
+    - `timed_out`: each step, by its seq, whose page was still busy when settling
+      gave up. The start URL's navigation is 0 and the click is 1.
     - `healed`: the click's target drifted, and heal bound it anew.
-    - `unresolved`: the click is a side effect whose intent has no completion.
+    - `inserted`: the click drifted, and heal inserted a step ahead of it, seq 2.
+    - `unresolved`: the click that failed is a side effect, so its intent stays
+      unresolved.
     - `returned`: false when replay raised, so there is no result to judge.
     """
 
     checks: Mapping[str, AssertionOutcome] = field(default_factory=dict)
     violated: tuple[InvariantName, ...] = ()
     click: StepOutcome = "completed"
+    timed_out: tuple[int, ...] = ()
     healed: bool = False
+    inserted: bool = False
     unresolved: bool = False
     returned: bool = True
     blocked: bool = False
@@ -110,13 +118,21 @@ HEALED = Went(healed=True)
 STOPPED = Went(click="drifted")
 
 
+def _step(went: Went, seq: int) -> StepResult:
+    if seq != 1 or went.click == "completed":
+        settled: Settled = "timeout" if seq in went.timed_out else "idle"
+        return StepResult(seq, "completed", settled=settled)
+    return StepResult(
+        seq, went.click, error=PAGE_TEXT if went.click == "failed" else None
+    )
+
+
 def _result(went: Went, compiled: CompiledScript) -> RunResult:
     stopped = went.click != "completed" or went.unreachable
-    error = PAGE_TEXT if went.click == "failed" else None
     return RunResult(
         "fake-run",
         "passed",
-        (StepResult(0, "completed"), StepResult(1, went.click, error=error)),
+        tuple(_step(went, seq) for seq in ((0, 2, 1) if went.inserted else (0, 1))),
         tuple(
             AssertionResult(check.id, "not_evaluated", stopped_at=1)
             if stopped
@@ -134,27 +150,52 @@ def _result(went: Went, compiled: CompiledScript) -> RunResult:
         EgressBlocks((), False),
         None,
         0,
-        repairs=(_healing(compiled),) if went.healed else (),
+        repairs=(_healing(went, compiled),) if went.healed or went.inserted else (),
     )
 
 
-def _healing(compiled: CompiledScript) -> Repaired:
-    """The repair that bound the click's target to another locator."""
+def _healing(went: Went, compiled: CompiledScript) -> Repaired:
+    """The repair that bound the click's target to another locator, or that
+    inserted a step ahead of the click."""
     click = compiled.steps[0]
     if not isinstance(click, Click):
         raise TypeError("the script's one step is a click")
-    semantic = compiled.targets[click.target].semantic
-    bound = Target.model_validate(
-        {"semantic": semantic, "locators": [{"role": "button", "name": PAGE_TEXT}]}
-    )
-    targets = {**compiled.targets, click.target: bound}
+    update: dict[str, object] = {}
+    if went.healed:
+        semantic = compiled.targets[click.target].semantic
+        bound = Target.model_validate(
+            {"semantic": semantic, "locators": [{"role": "button", "name": PAGE_TEXT}]}
+        )
+        update["targets"] = {**compiled.targets, click.target: bound}
+    if went.inserted:
+        press = Press(seq=2, action="press", key="Escape", side_effect=False)
+        update["steps"] = [press, click]
     return Repaired(
         StepAt(click),
         ("no match",),
         (),
-        compiled.model_copy(update={"targets": targets}),
+        compiled.model_copy(update=update),
         Basis(NO_SECRETS.redact(PAGE_TEXT)),
     )
+
+
+def _journalled(record: RunRecord, went: Went, steps: Sequence[StepResult]) -> None:
+    """Write `steps` in `record`'s step journal as the executor does: no line for a
+    step that drifted, and no completion for one that failed."""
+    for step in steps:
+        if step.outcome == "drifted":
+            continue
+        record.step_intent(
+            step.seq,
+            {"key": PAGE_TEXT},
+            side_effect=went.unresolved and step.seq == 1,
+            target_used=None,
+        )
+        if step.settled is not None:
+            record.step_completed(step.seq, locator_used=None, settled=step.settled)
+
+
+Journal = list[dict[str, Any]]
 
 
 def document(
@@ -163,7 +204,19 @@ def document(
     mode: Literal["run", "strict", "verified"] = "run",
 ) -> dict[str, object]:
     """The document of a run of `script(spec_id)` that went as `went` says."""
+    return _recorded(went, spec_id, mode)[0]
+
+
+def journal(went: Went = PASSED) -> Journal:
+    """The step journal of the same run, parsed."""
+    return _recorded(went, SPEC, "run")[1]
+
+
+def _recorded(
+    went: Went, spec_id: str, mode: Literal["run", "strict", "verified"]
+) -> tuple[dict[str, object], Journal]:
     compiled = script(spec_id)
+    result = _result(went, compiled) if went.returned else None
     with TemporaryDirectory() as folder:
         base = Path(folder)
         file = base / f"{spec_id}.spec.md"
@@ -173,14 +226,14 @@ def document(
             f"expect:\n{f'  - {PAGE_TEXT}\n' * 3}---\n"
         )
         record = RunRecord.create(base)
-        if went.unresolved:
-            record.step_intent(1, {}, side_effect=True, target_used=None)
-        return present(
+        # A run that raised here did so before its first step.
+        _journalled(record, went, result.steps if result else ())
+        presented = present(
             ReplayEnd(
                 record,
                 load_spec(file, ProjectConfig()),
                 compiled,
-                _result(went, compiled) if went.returned else None,
+                result,
                 EgressBlocks((), went.blocked),
                 (InfrastructureEvent("fake-host", 443, PAGE_TEXT),)
                 if went.unreachable
@@ -192,6 +245,9 @@ def document(
                 verified=() if mode == "verified" else None,
             )
         )
+        written = record.path / STEPS
+        lines = written.read_text().splitlines() if written.exists() else []
+        return presented, [json.loads(line) for line in lines]
 
 
 def entries(made: dict[str, object]) -> list[dict[str, Any]]:
@@ -200,7 +256,8 @@ def entries(made: dict[str, object]) -> list[dict[str, Any]]:
 
 
 def ended(went: Went = PASSED, spec_id: str = SPEC) -> FinishedRun:
-    return finished_run(document(went, spec_id), script(spec_id))
+    made, lines = _recorded(went, spec_id, "run")
+    return finished_run(made, script(spec_id), lines)
 
 
 # A run that ends each way. Wherever the runner can judge something and still end
@@ -301,6 +358,7 @@ class FinishedRunTest(unittest.TestCase):
                 failed_expectations=frozenset(),
                 violated_invariants=frozenset(),
                 complete=True,
+                settled=True,
                 proposed=False,
             ),
         )
@@ -349,6 +407,44 @@ class FinishedRunTest(unittest.TestCase):
         self.assertEqual([each["verdict"] for each in steps], ["inconclusive"])
         self.assertTrue(ended(went).complete)
 
+    def test_a_run_is_settled_when_no_step_left_a_busy_page(self) -> None:
+        for went, seqs in (
+            (Went(), (0, 1)),
+            (Went(checks={"a1": "failed"}), (0, 1)),
+            # The completion of a step heal bound anew, or inserted, counts too.
+            (Went(healed=True, checks={"a1": "failed"}), (0, 1)),
+            (Went(inserted=True, checks={"a1": "failed"}), (0, 2, 1)),
+            (HEALED, (0, 1)),
+        ):
+            with self.subTest(went=went):
+                self.assertTrue(ended(went).settled)
+            for timed_out in (*((seq,) for seq in seqs), seqs):
+                with self.subTest(went=went, timed_out=timed_out):
+                    run = ended(replace(went, timed_out=timed_out))
+                    self.assertFalse(run.settled)
+                    # Nothing else about the run changes.
+                    self.assertEqual(replace(run, settled=True), ended(went))
+                    self.assertTrue(run.complete)
+
+    def test_a_run_that_stopped_is_settled_by_the_steps_it_completed(self) -> None:
+        for went, lines in (
+            # A step that drifted has no line, and one that failed has an intent.
+            (STOPPED, ["intent", "completed"]),
+            (Went(click="failed"), ["intent", "completed", "intent"]),
+            (ENDINGS["non_resumable"], ["intent", "completed", "intent"]),
+            # A blocked run has a journal and no verdict.
+            (Went(blocked=True), ["intent", "completed"] * 2),
+        ):
+            with self.subTest(went=went):
+                self.assertEqual([line["state"] for line in journal(went)], lines)
+                run = ended(went)
+                self.assertEqual((run.complete, run.settled), (False, True))
+                self.assertFalse(ended(replace(went, timed_out=(0,))).settled)
+        # And one that never reached a page has no line at all.
+        self.assertEqual(journal(ENDINGS["no_sandbox"]), [])
+        never = ending("no_sandbox")
+        self.assertEqual((never.complete, never.settled), (False, True))
+
     def test_a_healed_pass_has_a_proposal_and_nothing_else_does(self) -> None:
         healed = ended(HEALED)
         self.assertEqual((healed.outcome, healed.proposed), ("drift_consistent", True))
@@ -360,7 +456,7 @@ class FinishedRunTest(unittest.TestCase):
     def test_a_saved_document_reads_the_same(self) -> None:
         went = Went(checks={"a2": "failed"}, violated=("http_5xx",))
         saved = json.loads(json.dumps(document(went)))
-        self.assertEqual(finished_run(saved, script()), ended(went))
+        self.assertEqual(finished_run(saved, script(), journal(went)), ended(went))
 
     def test_a_run_keeps_no_page_text(self) -> None:
         for went in (
@@ -370,6 +466,7 @@ class FinishedRunTest(unittest.TestCase):
         ):
             with self.subTest(went=went):
                 self.assertIn(PAGE_TEXT, json.dumps(document(went)))
+                self.assertIn(PAGE_TEXT, json.dumps(journal(went)))
                 self.assertNotIn(PAGE_TEXT, repr(ended(went)))
 
 
@@ -394,11 +491,13 @@ class DocumentRefusalsTest(RefusalsCase):
                 self.assertEqual((made["mode"], made["outcome"]), (mode, "passed"))
                 # So only its mode is wrong.
                 made.setdefault("heal_proposal", None)
-                said = self.refusal(partial(finished_run, made, script()))
+                said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn("sign-in: the document's mode", said)
 
     def test_a_document_of_another_spec_is_refused(self) -> None:
-        said = self.refusal(lambda: finished_run(document(), script("read-article")))
+        said = self.refusal(
+            lambda: finished_run(document(), script("read-article"), journal())
+        )
         self.assertIn("read-article: the document's spec_id", said)
 
     def test_a_check_the_script_does_not_have_is_refused(self) -> None:
@@ -406,7 +505,7 @@ class DocumentRefusalsTest(RefusalsCase):
             with self.subTest(verdict=verdict):
                 made = document()
                 entries(made)[3] |= {"assertion": PAGE_TEXT, "verdict": verdict}
-                said = self.refusal(partial(finished_run, made, script()))
+                said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn("sign-in: verdicts.3", said)
 
     def test_a_document_that_lacks_what_is_read_is_refused(self) -> None:
@@ -414,34 +513,113 @@ class DocumentRefusalsTest(RefusalsCase):
             with self.subTest(name=name):
                 made = document()
                 del made[name]
-                said = self.refusal(partial(finished_run, made, script()))
+                said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn(f"sign-in: the document's {name}", said)
         for name in ("verdict", "assertion"):
             with self.subTest(entry=name):
                 made = document()
                 del entries(made)[2][name]
-                said = self.refusal(partial(finished_run, made, script()))
+                said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn("sign-in: the document's verdicts.2", said)
 
     def test_a_value_the_runner_never_writes_is_refused_and_not_quoted(self) -> None:
         for name in ("mode", "spec_id", "outcome", "verdicts"):
             with self.subTest(name=name):
                 made = document() | {name: PAGE_TEXT}
-                said = self.refusal(partial(finished_run, made, script()))
+                said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn(f"sign-in: the document's {name}", said)
         for place, name in ((2, "verdict"), (2, "assertion"), (6, "invariant")):
             with self.subTest(entry=name):
                 made = document()
                 self.assertIn(name, entries(made)[place])
                 entries(made)[place][name] = PAGE_TEXT
-                said = self.refusal(partial(finished_run, made, script()))
+                said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn(f"verdicts.{place}", said)
 
     def test_a_verdict_on_two_things_at_once_is_refused(self) -> None:
         made = document()
         entries(made)[2]["invariant"] = "http_5xx"
-        said = self.refusal(lambda: finished_run(made, script()))
+        said = self.refusal(lambda: finished_run(made, script(), journal()))
         self.assertIn("sign-in: the document's verdicts.2", said)
+
+
+class JournalRefusalsTest(RefusalsCase):
+    def refused(self, went: Went, lines: Sequence[Mapping[str, object]]) -> str:
+        return self.refusal(partial(finished_run, document(went), script(), lines))
+
+    def test_a_line_that_lacks_what_is_read_is_refused(self) -> None:
+        # Line 0 is the navigation's intent and line 3 the click's completion.
+        for place, name in (
+            (0, "seq"),
+            (0, "state"),
+            (3, "seq"),
+            (3, "state"),
+            (3, "settled"),
+        ):
+            with self.subTest(place=place, name=name):
+                lines = journal()
+                del lines[place][name]
+                said = self.refused(PASSED, lines)
+                self.assertIn(f"sign-in: the journal's lines.{place}", said)
+
+    def test_a_line_the_runner_never_writes_is_refused_and_not_quoted(self) -> None:
+        for place, name, value in (
+            (0, "seq", PAGE_TEXT),
+            (0, "state", PAGE_TEXT),
+            (3, "settled", PAGE_TEXT),
+            (3, "settled", None),
+            # A page that settled before its step was dispatched.
+            (2, "settled", "idle"),
+        ):
+            with self.subTest(place=place, name=name, value=value):
+                lines = journal()
+                lines[place][name] = value
+                said = self.refused(PASSED, lines)
+                self.assertIn(f"sign-in: the journal's lines.{place}", said)
+        # A line that the caller didn't parse.
+        unparsed = [*journal(), cast(dict[str, Any], json.dumps({"seq": PAGE_TEXT}))]
+        self.assertIn("lines.4", self.refused(PASSED, unparsed))
+
+    def test_a_step_that_completed_needs_its_completion(self) -> None:
+        def without(went: Went, seq: int) -> Journal:
+            return [
+                line
+                for line in journal(went)
+                if (line["seq"], line["state"]) != (seq, "completed")
+            ]
+
+        failed: Mapping[str, AssertionOutcome] = {"a1": "failed"}
+        for went, seq, verdict in (
+            (PASSED, 0, 0),
+            (PASSED, 1, 1),
+            (HEALED, 1, 1),
+            # Its verdict is `inconclusive`, and the checks ran, so it completed.
+            (Went(healed=True, checks=failed), 1, 1),
+            (Went(inserted=True, checks=failed), 2, 1),
+            (Went(checks=failed), 1, 1),
+            # No check ran, and the step before the one that stopped passed.
+            (STOPPED, 0, 0),
+        ):
+            with self.subTest(went=went, seq=seq):
+                said = self.refused(went, without(went, seq))
+                self.assertIn(f"sign-in: verdicts.{verdict} is on a step", said)
+        self.assertIn("verdicts.0", self.refused(PASSED, []))
+
+    def test_a_completion_the_document_has_no_step_for_is_refused(self) -> None:
+        busy = Went(inserted=True, timed_out=(2,))
+        for went in (PASSED, STOPPED):
+            with self.subTest(went=went):
+                said = self.refused(went, journal(busy))
+                self.assertIn("sign-in: the journal's lines.3 completes", said)
+
+    def test_a_step_completed_twice_is_refused(self) -> None:
+        # The journals of a run and its repeat, read as one.
+        lines = [*journal(Went(timed_out=(0,))), *journal()]
+        said = self.refused(PASSED, lines)
+        self.assertIn("sign-in: the journal's lines.5 completes", said)
+        # Without verdicts too.
+        said = self.refused(Went(blocked=True), lines)
+        self.assertIn("sign-in: the journal's lines.5 completes", said)
 
 
 class PairRunsTest(RefusalsCase):
@@ -508,6 +686,11 @@ class DriftRowTest(unittest.TestCase):
                 ),
             ),
         )
+
+    def test_a_page_that_never_settled_changes_neither(self) -> None:
+        busy = ended(replace(HEALED, timed_out=(1,)))
+        self.assertFalse(busy.settled)
+        self.assertEqual(self.score(busy), self.score(ending("drift_consistent")))
 
     def test_a_match_needs_both_the_outcome_and_the_proposal(self) -> None:
         for run in (
@@ -613,6 +796,22 @@ class ViolatedRowTest(unittest.TestCase):
                 ("http_5xx",),
                 BY_INVARIANT,
             ),
+        )
+
+    def test_a_page_that_never_settled_detects_but_never_matches(self) -> None:
+        named = Went(checks={"a1": "failed"})
+        healed = replace(named, healed=True)
+        inserted = replace(named, inserted=True)
+        invariant = Went(violated=("http_5xx",))
+        self.assert_scores(
+            (named, (1,), (), EXACT),
+            (replace(named, timed_out=(0,)), (1,), (), CAUGHT),
+            (replace(named, timed_out=(1,)), (1,), (), CAUGHT),
+            (replace(healed, timed_out=(1,)), (1,), (), CAUGHT),
+            (inserted, (1,), (), EXACT),
+            (replace(inserted, timed_out=(2,)), (1,), (), CAUGHT),
+            (invariant, (), ("http_5xx",), BY_INVARIANT_EXACTLY),
+            (replace(invariant, timed_out=(1,)), (), ("http_5xx",), BY_INVARIANT),
         )
 
     def test_a_healed_step_does_not_prevent_an_exact_match(self) -> None:
@@ -784,12 +983,25 @@ class ScoreTest(RefusalsCase):
     def test_a_clean_run_is_a_finding_by_its_outcome_and_not_by_its_checks(
         self,
     ) -> None:
-        # The click completed with its intent unresolved, so the checks ran.
-        run = ended(Went(unresolved=True, checks={"a1": "failed"}))
-        self.assertEqual(run.outcome, "non_resumable")
-        self.assertEqual(run.failed_expectations, {1})
+        failed = ending("expectation_violated")
+        self.assertEqual(failed.failed_expectations, {1})
+        run = replace(failed, outcome="non_resumable")
         scores = self.score([], PairRuns(None, (run,)))
         self.assertEqual(scores.clean, (CleanRun("shop", "sign-in", False),))
+
+    def test_a_page_that_never_settled_leaves_a_finding_a_finding(self) -> None:
+        went = replace(ENDINGS["expectation_violated"], timed_out=(1,))
+        busy = ended(went)
+        self.assertFalse(busy.settled)
+        scores = self.score([], PairRuns(None, (busy,)))
+        self.assertEqual(scores.clean, (CleanRun("shop", "sign-in", True),))
+        elsewhere = ended(went, "read-article")
+        scores = self.score(
+            [bug(VIOLATES)], pair("passed"), PairRuns(CASE, (elsewhere,))
+        )
+        self.assertEqual(
+            scores.unscored, (UnscoredPair(CASE, "shop", "read-article", True),)
+        )
 
     def test_no_answer_on_the_clean_app_stops_every_figure(self) -> None:
         for none in UNANSWERED:
