@@ -1,8 +1,9 @@
 """Explore, strict replay and heal pick a radio or checkbox that is hidden
 under its own label (#409; ADR-0025's #409 amendment): a script explored on the
 fixture page names the control and replays through its label with one intent and
-one pick, a heal rebinds to such a control or uncovers its label, and a click
-nothing proves fails its step. Real Chromium, scripted turns and no provider."""
+one pick, a heal rebinds to such a control or uncovers its label, a click a heal
+inserts never goes through one, and a click nothing proves fails its step. Real
+Chromium, scripted turns and no provider."""
 
 import asyncio
 import json
@@ -18,11 +19,13 @@ from aqa_core.compiled import Click as CompiledClick
 from aqa_core.config import ProjectConfig
 from aqa_core.schema import AriaRole
 from aqa_runner.executor import replay
+from aqa_runner.heal import Healing
 from aqa_runner.healer import UNCOVER_INSTRUCTIONS
 from aqa_runner.locator_generation import register_identity_engine
 from aqa_runner.navigator import AssertCheck, Click, Finish
 from aqa_runner.navigator_tools import Attempt, Finished
 from aqa_runner.redaction import NO_SECRETS
+from aqa_runner.repairs import Drift, Offer
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from playwright.async_api import async_playwright
 
@@ -30,6 +33,8 @@ from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests.drift_fixtures import order_spec
 from packages.runner.tests.heal_fixtures import (
     BLOB,
+    NO_POINT,
+    NO_TOOL,
     Healed,
     healed,
     outcomes,
@@ -285,7 +290,199 @@ def test_a_heal_uncovers_a_covered_label_and_then_picks_its_option(
     assert picks(run.seen) == [f"/did/{option.id}"]
 
 
-def test_the_click_that_uncovers_may_go_through_a_label_too(tmp_path: Path) -> None:
+# The newsletter's own control, hidden, and its label.
+HIDDEN: Final = '<input class="visually-hidden" type="checkbox" id="subscribe">'
+HIDDEN_BUTTON: Final = (
+    '<button class="visually-hidden" type="button" role="checkbox" '
+    'aria-checked="false" id="subscribe"></button>'
+)
+WORDS: Final = '<label class="choice" id="words" for="subscribe">Subscribe</label>'
+STRONG: Final = WORDS.replace(">Subscribe<", '><strong id="strong">Subscribe</strong><')
+WRAPPING: Final = f'<label class="choice" id="words">{HIDDEN}Subscribe</label>'
+# Outside a details, Chromium passes a summary's click on to the label's control.
+SUMMARY: Final = WORDS.replace(
+    "</label>",
+    '<summary id="more" style="position: absolute; right: 4px; top: 14px; '
+    'width: 40px">more</summary></label>',
+)
+LATER: Final = '<button type="button" onclick="aside()">Later</button>'
+# What sends the newsletter's request: a click on its control, or one on the
+# card around its label, which also gets the click the label sends its control.
+ON_CONTROL: Final = "subscribe.addEventListener('click', subscribed);"
+ON_CARD: Final = (
+    "card.addEventListener('click', (event) => "
+    "{ if (event.target !== subscribe) subscribed(); });"
+)
+
+
+def newsletter(choice: str, sends: str = ON_CONTROL) -> str:
+    """The options page under a dialog that holds `choice`. Its button moves the
+    dialog into a corner, and so does what `sends` a request each time."""
+    return (
+        f'{PAGE}<div id="overlay" style="position: fixed; inset: 0; '
+        'background: white"><div role="dialog" aria-label="Newsletter" '
+        f'style="position: relative">{choice}</div></div><script>'
+        "const aside = () => { Object.assign(overlay.style, "
+        "{inset: 'auto 0 0 auto', width: '340px', height: '110px'}); };"
+        "const subscribed = () => { fetch('/did/subscribe'); aside(); };"
+        f"{sends}</script>"
+    )
+
+
+def carded(inside: str) -> str:
+    return f'<div id="card" style="position: relative; width: 320px">{inside}</div>'
+
+
+def then_clicking(css: str) -> CompiledScript:
+    """The script that picks the express option, then clicks what `css` finds,
+    as a side effect."""
+    picking = script(EXPRESS)
+    clicked = Target.model_validate(
+        {"semantic": "what the spec clicks next", "locators": [{"css": css}]}
+    )
+    click = CompiledClick(
+        seq=2,
+        action="click",
+        target="next",
+        side_effect=True,
+        side_effect_basis="no positive evidence that the step changes nothing",
+    )
+    return picking.model_copy(
+        update={
+            "targets": {**picking.targets, "next": clicked},
+            "steps": (*picking.steps, click),
+        }
+    )
+
+
+def refused_then_later(
+    tmp_path: Path, pick: tuple[str, str], why: str, *, css: str, html: str
+) -> None:
+    """Check that the heal refuses `pick` with `why`, then uncovers the option
+    with the button "Later", on `html`, whose newsletter a committed side-effect
+    step picks by clicking what `css` finds: the app gets that request once,
+    from that step."""
+    run = healed(
+        tmp_path,
+        uncovering(*pick),
+        uncovering("button", "Later"),
+        script=then_clicking(css),
+        spec_at=options_spec_at,
+        html=html,
+    )
+
+    assert picks(run.seen) == ["/did/express", "/did/subscribe"]
+    assert f"<results>\n{why}\n</results>" in run.requests()[1]
+    assert run.document["outcome"] == "drift_consistent"
+    assert outcomes(run) == [(seq, "completed") for seq in (0, 3, 1, 2)]
+
+
+def no_action_on(tag: str, tool: str = "uncover") -> str:
+    """What the healer is told of a pick no action can use."""
+    return (
+        f"{tool} did not run: the element a heal clicks to uncover {MEANING}: "
+        f"no locator of the grammar finds the {tag} element alone for an action"
+    )
+
+
+@pytest.mark.parametrize(
+    ("css", "html"),
+    [
+        pytest.param("#words", newsletter(HIDDEN + WORDS + LATER), id="its-label"),
+        pytest.param("#strong", newsletter(HIDDEN + STRONG + LATER), id="in-its-label"),
+        pytest.param(
+            "#card",
+            newsletter(carded(HIDDEN + WORDS) + LATER),
+            id="a-card-around-both",
+        ),
+        pytest.param(
+            "#card",
+            newsletter(carded(HIDDEN + WORDS) + LATER, ON_CARD),
+            id="a-card-with-its-own-handler",
+        ),
+        pytest.param(
+            "#card",
+            newsletter(HIDDEN + carded(WORDS) + LATER, ON_CARD),
+            id="a-card-around-its-label-only",
+        ),
+        pytest.param(
+            "#card",
+            newsletter(
+                '<ul style="margin: 0; padding: 0; width: 320px"><li id="card" '
+                f'style="position: relative">{HIDDEN}{WORDS}</li></ul>{LATER}'
+            ),
+            id="a-list-item-around-both",
+        ),
+        pytest.param(
+            "#card",
+            newsletter(carded(WRAPPING) + LATER),
+            id="a-card-around-a-wrapping-label",
+        ),
+    ],
+)
+def test_a_hidden_control_is_no_pick_whatever_the_script_clicks(
+    tmp_path: Path, css: str, html: str
+) -> None:
+    refused_then_later(
+        tmp_path,
+        ("checkbox", "Subscribe"),
+        no_action_on("input"),
+        css=css,
+        html=html,
+    )
+
+
+def test_a_hidden_control_is_no_pick_when_the_script_clicks_its_labels_summary(
+    tmp_path: Path,
+) -> None:
+    refused_then_later(
+        tmp_path,
+        ("checkbox", "Subscribe more"),
+        no_action_on("input"),
+        css="#more",
+        html=newsletter(HIDDEN + SUMMARY + LATER),
+    )
+
+
+def test_a_hidden_button_with_the_role_is_no_pick_either(tmp_path: Path) -> None:
+    refused_then_later(
+        tmp_path,
+        ("checkbox", "Subscribe"),
+        no_action_on("button"),
+        css="#words",
+        html=newsletter(HIDDEN_BUTTON + WORDS + LATER),
+    )
+
+
+@pytest.mark.parametrize(
+    ("choice", "pick"),
+    [
+        pytest.param(HIDDEN + WORDS, ("generic", "Subscribe"), id="the-label"),
+        pytest.param(HIDDEN + STRONG, ("strong", "Subscribe"), id="in-the-label"),
+        # Chromium gives this click to the button alone, and it is refused too.
+        pytest.param(
+            HIDDEN + WORDS.replace(">Subscribe<", ">Subscribe <button>?</button><"),
+            ("button", "?"),
+            id="a-button-in-the-label",
+        ),
+    ],
+)
+def test_a_label_of_a_control_the_script_clicks_is_no_pick(
+    tmp_path: Path, choice: str, pick: tuple[str, str]
+) -> None:
+    refused_then_later(
+        tmp_path,
+        pick,
+        "uncover did not run: this element is a label, or in one, whose control a "
+        "target of the script already finds",
+        css="#subscribe",
+        html=newsletter(choice + LATER),
+    )
+
+
+def test_a_heal_uncovers_with_a_visible_label_and_never_its_hidden_control(
+    tmp_path: Path,
+) -> None:
     dismiss = (
         '<input class="visually-hidden" type="checkbox" id="dismiss" '
         "onchange=\"document.querySelector('#overlay').remove()\">"
@@ -297,140 +494,105 @@ def test_the_click_that_uncovers_may_go_through_a_label_too(tmp_path: Path) -> N
         tmp_path,
         EXPRESS,
         uncovering("checkbox", "Hide this"),
+        uncovering("generic", "Hide this"),
         html=PAGE + DIALOG.replace(button, dismiss),
     )
 
+    assert f"<results>\n{no_action_on('input')}\n</results>" in run.requests()[1]
     assert run.document["outcome"] == "drift_consistent"
     assert outcomes(run) == [(0, "completed"), (2, "completed"), (1, "completed")]
     assert picks(run.seen) == [f"/did/{EXPRESS.id}"]
 
 
-# The newsletter's own control, hidden or shown, and its label.
-HIDDEN: Final = '<input class="visually-hidden" type="checkbox" id="subscribe">'
-HIDDEN_BUTTON: Final = (
-    '<button class="visually-hidden" type="button" role="checkbox" '
-    'aria-checked="false" id="subscribe"></button>'
-)
-SHOWN: Final = '<input type="checkbox" id="subscribe">'
-WORDS: Final = '<label class="choice" id="words" for="subscribe">Subscribe</label>'
-STRONG: Final = WORDS.replace(">Subscribe<", '><strong id="strong">Subscribe</strong><')
-LATER: Final = '<button type="button" onclick="aside()">Later</button>'
-
-
-def newsletter(choice: str) -> str:
-    """The options page under a dialog that holds `choice`. Its button moves the
-    dialog into a corner, and so does a click on the newsletter's control, which
-    sends a request each time."""
-    return (
-        f'{PAGE}<div id="overlay" style="position: fixed; inset: 0; '
-        'background: white"><div role="dialog" aria-label="Newsletter" '
-        f'style="position: relative">{choice}</div></div><script>'
-        "const aside = () => { Object.assign(overlay.style, "
-        "{inset: 'auto 0 0 auto', width: '340px', height: '110px'}); };"
-        "subscribe.addEventListener('click', () => "
-        "{ fetch('/did/subscribe'); aside(); });</script>"
-    )
-
-
-def then_subscribing(css: str) -> CompiledScript:
-    """The script that picks the express option, then clicks what `css` finds in
-    the newsletter's dialog, as a side effect."""
-    picking = script(EXPRESS)
-    subscribing = Target.model_validate(
-        {"semantic": "the newsletter choice", "locators": [{"css": css}]}
-    )
-    click = CompiledClick(
-        seq=2,
-        action="click",
-        target="newsletter",
-        side_effect=True,
-        side_effect_basis="network: GET /did/subscribe",
-    )
-    return picking.model_copy(
-        update={
-            "targets": {**picking.targets, "newsletter": subscribing},
-            "steps": (*picking.steps, click),
-        }
-    )
-
-
-SAME_PRESS: Final = (
-    "uncover did not run: through a label, a click on this element presses the "
-    "same control as a click on one a target of the script finds"
-)
-
-
-@pytest.mark.parametrize(
-    ("choice", "css", "pick"),
-    [
-        pytest.param(
-            HIDDEN + WORDS, "#words", ("checkbox", "Subscribe"), id="its-label"
-        ),
-        pytest.param(
-            HIDDEN_BUTTON + WORDS,
-            "#words",
-            ("checkbox", "Subscribe"),
-            id="a-buttons-label",
-        ),
-        pytest.param(
-            HIDDEN + STRONG, "#strong", ("checkbox", "Subscribe"), id="in-its-label"
-        ),
-        pytest.param(
-            HIDDEN + WORDS, "#subscribe", ("generic", "Subscribe"), id="its-control"
-        ),
-        pytest.param(
-            HIDDEN + STRONG,
-            "#subscribe",
-            ("strong", "Subscribe"),
-            id="its-control-from-inside",
-        ),
-        pytest.param(
-            HIDDEN + STRONG,
-            "#words",
-            ("strong", "Subscribe"),
-            id="the-label-around-it",
-        ),
-        pytest.param(
-            SHOWN + WORDS, "#words", ("checkbox", "Subscribe"), id="a-shown-control"
-        ),
-    ],
-)
-def test_a_pick_that_presses_a_committed_targets_control_is_refused(
-    tmp_path: Path, choice: str, css: str, pick: tuple[str, str]
-) -> None:
-    run = healed(
-        tmp_path,
-        uncovering(*pick),
-        uncovering("button", "Later"),
-        script=then_subscribing(css),
-        spec_at=options_spec_at,
-        html=newsletter(choice + LATER),
-    )
-
-    # The committed side effect reaches the app once, from its own step.
-    assert picks(run.seen) == ["/did/express", "/did/subscribe"]
-    assert f"<results>\n{SAME_PRESS}\n</results>" in run.requests()[1]
-    assert run.document["outcome"] == "drift_consistent"
-    assert outcomes(run) == [(seq, "completed") for seq in (0, 3, 1, 2)]
-
-
-def test_a_button_in_a_committed_controls_label_may_still_uncover(
+def test_a_drawers_closing_label_uncovers_a_step_before_its_opening_label(
     tmp_path: Path,
 ) -> None:
-    # Chromium gives such a click to the button alone.
-    inside = WORDS.replace(">Subscribe<", f">Subscribe {LATER}<")
+    # Both are labels of one hidden checkbox, which neither click names.
+    drawer = (
+        '<input class="visually-hidden" type="checkbox" id="drawer" checked>'
+        '<label class="choice" id="opens" for="drawer">Menu</label>'
+        '<div id="overlay" role="dialog" aria-label="Menu" style="position: fixed; '
+        'inset: 0; background: white"><label class="choice" for="drawer">'
+        "Close the menu</label></div>"
+        "<style>#drawer:not(:checked) ~ #overlay { display: none }</style>"
+    )
 
     run = healed(
         tmp_path,
-        uncovering("button", "Later"),
-        script=then_subscribing("#subscribe"),
+        uncovering("generic", "Close the menu"),
+        script=then_clicking("#opens"),
         spec_at=options_spec_at,
-        html=newsletter(HIDDEN + inside),
+        html=PAGE + drawer,
     )
 
-    assert picks(run.seen) == ["/did/express", "/did/subscribe"]
     assert run.document["outcome"] == "drift_consistent"
     assert outcomes(run) == [(seq, "completed") for seq in (0, 3, 1, 2)]
+    assert picks(run.seen) == [f"/did/{EXPRESS.id}"]
+
+
+def changing_once_healed(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    """Have the page run `script` once each repair has made its offer, before
+    replay goes on with it."""
+    repair = Healing.repair
+
+    async def then_changed(healing: Healing, drift: Drift) -> Offer:
+        offer = await repair(healing, drift)
+        await drift.session.page.evaluate(script)
+        return offer
+
+    monkeypatch.setattr(Healing, "repair", then_changed)
+
+
+# A shown checkbox that closes the dialog, and its label.
+CLOSE: Final = (
+    '<input type="checkbox" id="shut" onchange="aside()">'
+    '<label class="choice" for="shut">Close</label>'
+)
+
+
+def test_an_inserted_click_never_goes_through_a_label_at_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changing_once_healed(monkeypatch, "shut.className = 'visually-hidden'")
+
+    run = healed(
+        tmp_path,
+        uncovering("checkbox", "Close"),
+        NO_TOOL,
+        script=then_clicking("#words"),
+        spec_at=options_spec_at,
+        html=newsletter(HIDDEN + WORDS + CLOSE.replace("aside()", "subscribed()")),
+    )
+
+    assert outcomes(run) == [(0, "completed"), (3, "drifted")]
+    assert picks(run.seen) == []
+    assert run.document["outcome"] == "inconclusive"
+
+
+def test_an_inserted_click_is_never_rebound_to_a_hidden_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The checkbox the heal picked is another one by the time replay looks.
+    changing_once_healed(
+        monkeypatch,
+        "for (const e of document.querySelectorAll('#shut, [for=shut]')) e.remove()",
+    )
+
+    run = healed(
+        tmp_path,
+        uncovering("checkbox", "Close"),
+        rebinding("checkbox", "Subscribe"),
+        NO_TOOL,
+        NO_POINT,
+        script=then_clicking("#words"),
+        spec_at=options_spec_at,
+        html=newsletter(HIDDEN + WORDS + CLOSE),
+    )
+
+    assert outcomes(run) == [(0, "completed"), (3, "drifted")]
+    assert picks(run.seen) == []
+    told = no_action_on("input", "rebind")
+    assert f"<results>\n{told}\n</results>" in run.requests()[2]
 
 
 @pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)

@@ -694,3 +694,18 @@ def test_a_control_disabled_since_it_was_found_is_never_clicked(
         return await found.element.evaluate(CHECKED), await received(session)
 
     assert in_session(scenario) == (False, [])
+
+
+@pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)
+def test_a_click_made_for_an_action_never_goes_through_the_label(
+    option: Option,
+) -> None:
+    async def scenario(session: BrowserSession) -> tuple[bool, list[str]]:
+        session.limit_waits(action_seconds=0.5, navigation_seconds=30)
+        await shown(session, PAGE)
+        control = await control_of(session, option)
+        with pytest.raises(Error):
+            await session.click(control, "action")
+        return await control.evaluate(CHECKED), await received(session)
+
+    assert in_session(scenario) == (False, [])
