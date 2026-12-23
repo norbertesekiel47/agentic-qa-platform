@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import traceback
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from pathlib import Path
@@ -40,13 +40,24 @@ from aqa_runner.replay_result import (
 )
 from aqa_runner.run_record import RunRecord
 from manifest import Case, Expected
-from metrics import BenignPair, BugPair, UnscoredPair
+from metrics import (
+    BenignCase,
+    BenignPair,
+    BugCase,
+    BugPair,
+    CleanRun,
+    Count,
+    UnscoredPair,
+    off_target,
+)
 from scoring import (
     ANSWERED,
     UNANSWERED,
     FinishedRun,
     PairRuns,
+    Scores,
     finished_run,
+    score,
     score_pair,
 )
 from test_pilot_results import script as pilot_script
@@ -681,6 +692,163 @@ class ScorePairRefusalsTest(RefusalsCase):
                 runs = pair("passed", case_id=case_id)
                 said = self.refusal(partial(score_pair, bug(VIOLATES), runs))
                 self.assertIn(f"shop-bug-001: given the runs of {named}", said)
+
+
+def on(spec_id: str, row: Expected) -> Expected:
+    return replace(row, spec=spec_id)
+
+
+class ScoreTest(RefusalsCase):
+    def score(
+        self,
+        cases: Sequence[Case],
+        *pairs: PairRuns,
+        model_checked: Collection[str] = (),
+    ) -> Scores:
+        return score("shop", cases, pairs, model_checked=model_checked)
+
+    def test_every_record_keeps_the_order_it_was_given_in(self) -> None:
+        second = bug(VIOLATES, on("read-article", DRIFTS), case_id="shop-bug-002")
+        scores = self.score(
+            [second, benign(DRIFTS), bug(VIOLATES)],
+            pair("passed", case_id=None),
+            pair("passed", spec_id="read-article"),
+            pair("expectation_violated"),
+            pair("drift_consistent", case_id=BENIGN),
+            pair("drift_consistent", case_id="shop-bug-002", spec_id="read-article"),
+            pair("inconclusive", case_id="shop-bug-002"),
+            pair("expectation_violated", case_id=BENIGN, spec_id="read-article"),
+            pair("expectation_violated", case_id=None, spec_id="read-article"),
+        )
+        self.assertEqual(
+            scores,
+            Scores(
+                bugs=(
+                    BugCase(
+                        "shop-bug-002",
+                        "shop",
+                        "functional",
+                        (
+                            BugPair("sign-in", *MISS),
+                            BugPair("read-article", *HEALED_ROW),
+                        ),
+                    ),
+                    BugCase(
+                        "shop-bug-001",
+                        "shop",
+                        "functional",
+                        (BugPair("sign-in", *EXACT),),
+                    ),
+                ),
+                benign=(
+                    BenignCase(
+                        "shop-benign-001", "shop", (BenignPair("sign-in", True),)
+                    ),
+                ),
+                unscored=(
+                    UnscoredPair("shop-bug-001", "shop", "read-article", False),
+                    UnscoredPair("shop-benign-001", "shop", "read-article", True),
+                ),
+                unanswered=(),
+                clean=(
+                    CleanRun("shop", "sign-in", False),
+                    CleanRun("shop", "read-article", True),
+                ),
+                model_checked=(),
+                repeated=(),
+            ),
+        )
+
+    def test_each_outcome_on_the_clean_app(self) -> None:
+        for outcome, finding in (
+            ("passed", False),
+            ("drift_consistent", False),
+            ("inconclusive", False),
+            ("expectation_violated", True),
+            ("non_resumable", False),
+        ):
+            for first in (None, *UNANSWERED):
+                with self.subTest(outcome=outcome, first=first):
+                    outcomes = [each for each in (first, outcome) if each is not None]
+                    runs = pair(*outcomes, case_id=None)
+                    scores = self.score([], runs)
+                    self.assertEqual(
+                        scores.clean, (CleanRun("shop", "sign-in", finding),)
+                    )
+                    self.assertEqual(scores.repeated, (runs,) if first else ())
+
+    def test_no_answer_on_the_clean_app_stops_every_figure(self) -> None:
+        for none in UNANSWERED:
+            with self.subTest(outcome=none):
+                runs = pair(none, "egress_blocked", case_id=None)
+                said = self.refusal(partial(self.score, [], runs))
+                self.assertIn("sign-in: no answer on the clean app", said)
+                self.assertIn(f"{none}, then egress_blocked", said)
+
+    def test_a_bug_needs_the_category_its_record_has(self) -> None:
+        case = replace(bug(VIOLATES), category=None)
+        said = self.refusal(partial(self.score, [case], pair("passed")))
+        self.assertIn("shop-bug-001: a bug with no category", said)
+
+    def test_a_scored_row_with_no_answer_is_a_miss_and_stays(self) -> None:
+        for none in UNANSWERED:
+            with self.subTest(outcome=none):
+                on_bug = pair(none, none)
+                on_benign = pair(none, none, case_id=BENIGN)
+                scores = self.score([bug(VIOLATES), benign(DRIFTS)], on_bug, on_benign)
+                self.assertEqual(scores.bugs[0].pairs, (BugPair("sign-in", *MISS),))
+                self.assertEqual(
+                    scores.benign[0].pairs, (BenignPair("sign-in", False),)
+                )
+                self.assertEqual(scores.unscored, ())
+                self.assertEqual(scores.unanswered, ())
+                self.assertEqual(scores.repeated, (on_bug, on_benign))
+
+    def test_a_pair_with_no_row_and_no_answer_is_listed_apart(self) -> None:
+        for none in UNANSWERED:
+            with self.subTest(outcome=none):
+                lost = pair(none, none, spec_id="read-article")
+                regained = pair(none, "expectation_violated", spec_id="publish-article")
+                scores = self.score(
+                    [bug(VIOLATES)],
+                    pair("expectation_violated"),
+                    lost,
+                    regained,
+                    pair("passed", spec_id="post-comment"),
+                )
+                self.assertEqual(scores.unanswered, (("shop-bug-001", "read-article"),))
+                self.assertEqual(scores.repeated, (lost, regained))
+                self.assertEqual(
+                    [each.spec_id for each in scores.unscored],
+                    ["publish-article", "post-comment"],
+                )
+                # One finding on the two pairs that gave an answer: the third is in
+                # neither the count nor the total.
+                self.assertEqual(off_target(scores.unscored), Count(1, 2))
+
+    def test_a_model_checked_row_is_listed_and_neither_scored_nor_unscored(
+        self,
+    ) -> None:
+        scores = self.score(
+            [
+                bug(on("sign-in-model", VIOLATES), VIOLATES),
+                benign(DRIFTS, on("sign-in-model", DRIFTS)),
+            ],
+            pair("expectation_violated"),
+            pair("drift_consistent", case_id=BENIGN),
+            model_checked={"sign-in-model", "read-article-model"},
+        )
+        self.assertEqual(scores.bugs[0].pairs, (BugPair("sign-in", *EXACT),))
+        self.assertEqual(scores.benign[0].pairs, (BenignPair("sign-in", True),))
+        self.assertEqual(scores.unscored, ())
+        self.assertEqual(scores.unanswered, ())
+        self.assertEqual(
+            scores.model_checked,
+            (
+                ("shop-bug-001", "sign-in-model"),
+                ("shop-benign-001", "sign-in-model"),
+            ),
+        )
 
 
 if __name__ == "__main__":
