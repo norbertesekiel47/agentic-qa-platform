@@ -368,5 +368,54 @@ class MedianCostTest(unittest.TestCase):
                 metrics.median_cost([Decimal("0.01"), Decimal(bad)], seed=1)
 
 
+class DetectionTest(unittest.TestCase):
+    CASES = (
+        # Detected in one pair among misses, so not exact.
+        bug("conduit-bug-001", MISSED, CAUGHT, MISSED),
+        # Detected, but the failures weren't exactly the named ones.
+        bug("conduit-bug-002", CAUGHT_WITH_EXTRAS),
+        # Detected, with its `drift_consistent` row healed: exact in every pair.
+        bug("conduit-bug-003", CAUGHT, HEALED_ROW),
+        # Missed, though its `drift_consistent` row matched.
+        bug("conduit-bug-004", MISSED, HEALED_ROW),
+        # Detected by an invariant in one spec and an expectation in the other.
+        bug("conduit-bug-005", INVARIANT_ALONE, CAUGHT),
+        # Detected by an invariant alone, and missed in another spec.
+        bug("conduit-bug-006", INVARIANT_ALONE, MISSED),
+        # Missed outright.
+        bug("conduit-bug-007", MISSED),
+    )
+
+    def test_a_bug_is_detected_by_any_pair(self) -> None:
+        # 001, 002, 003, 005 and 006.
+        rate = metrics.detection(self.CASES).detected
+        self.assertEqual((rate.count, rate.total), (5, 7))
+        self.assertEqual(rate, metrics.wilson(5, 7))
+
+    def test_a_bug_is_exact_when_every_pair_is(self) -> None:
+        # 003 and 005.
+        rate = metrics.detection(self.CASES).exact
+        self.assertEqual((rate.count, rate.total), (2, 7))
+        self.assertEqual(rate, metrics.wilson(2, 7))
+
+    def test_a_detection_rests_on_invariants_when_every_detected_pair_does(
+        self,
+    ) -> None:
+        # 006 alone, of the five detected.
+        self.assertEqual(
+            metrics.detection(self.CASES).invariants_only, metrics.Count(1, 5)
+        )
+
+    def test_no_cases_give_totals_of_zero(self) -> None:
+        nothing = metrics.detection([])
+        self.assertEqual((nothing.detected.total, nothing.detected.point), (0, None))
+        self.assertEqual((nothing.exact.total, nothing.exact.point), (0, None))
+        self.assertEqual(nothing.invariants_only, metrics.Count(0, 0))
+
+    def test_a_case_given_twice_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"case given twice.*conduit-bug-007"):
+            metrics.detection([*self.CASES, bug("conduit-bug-007", CAUGHT)])
+
+
 if __name__ == "__main__":
     unittest.main()
