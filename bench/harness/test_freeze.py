@@ -26,11 +26,11 @@ from test_run_inputs import Bench
 HARNESS = manifest.REPO_ROOT / "bench" / "harness"
 TEST_CASE = "conduit-bug-003"
 # A harness whose checks import one helper at the top, and that one another only
-# inside a function.
+# inside a function, which imports the first again.
 FILES = {
     "toggle_checks.py": "import json\n\nimport first\n",
     "first.py": "def wait():\n    from second import QUIET\n\n    return QUIET\n",
-    "second.py": "QUIET = 1\n",
+    "second.py": "import first\n\nQUIET = 1\n",
     "toggle.py": "import flags\n",
     "checks.Dockerfile": "# COPY nothing.txt \\\nFROM scratch\nCOPY pins.txt /tmp/pins.txt\n",
     "pins.txt": "playwright==1.63.0\n",

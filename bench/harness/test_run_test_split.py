@@ -300,6 +300,18 @@ class RefusalTests(GuardTestCase):
         self.repo.commit()
         self.ran()
 
+    def test_a_hash_file_that_is_not_text(self) -> None:
+        for name in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            with self.subTest(name.name):
+                path = self.root / name
+                right = path.read_bytes()
+                path.write_bytes(b"\xfffake-hash")
+                self.repo.commit()
+                self.assertEqual(self.refused(), "--split test: UnicodeDecodeError")
+                path.write_bytes(right)
+        self.repo.commit()
+        self.ran()
+
     def test_a_test_cases_spec_that_was_edited_after_the_freeze(self) -> None:
         spec = self.bench.qa() / "alpha.spec.md"
         text = spec.read_text()

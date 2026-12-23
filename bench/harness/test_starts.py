@@ -142,6 +142,7 @@ class SourceTests(StartsTestCase):
             "another schema version": dumped(schema_version=2),
             "a number that is a boolean": dumped(number=True),
             "a time that never was": dumped(started_at="2026-13-23T10:00:00Z"),
+            "a time that has another name": dumped(started_at="2026-12-23T24:00:00Z"),
             "a time in another zone": dumped(started_at="0001-01-01T00:00:00+23:59"),
             "a reason with a line break": dumped(reason="a\nb"),
             "not JSON": written("fake"),

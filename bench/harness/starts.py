@@ -177,14 +177,13 @@ def _is_start(root: Path, change: str, commit: str) -> bool:
 
 @contextmanager
 def refusing() -> Iterator[None]:
-    """Our own refusals, named by the option that asked for the guard."""
+    """Name each refusal by the option that asked for the guard."""
     try:
         yield
     except ValueError as error:
         # A subclass, such as a UnicodeDecodeError, isn't ours and can quote a file.
-        if type(error) is not ValueError:
-            raise
-        raise ValueError(f"--split test: {error}") from None
+        shown = str(error) if type(error) is ValueError else type(error).__name__
+        raise ValueError(f"--split test: {shown}") from None
 
 
 def guard(root: Path, app: str, reason: str | None) -> tuple[StartRecord, ...]:
