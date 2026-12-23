@@ -283,7 +283,7 @@ def score_pair(
             spec_id=row.spec,
             detected=False,
             invariants_only=False,
-            exact_match=healed,
+            exact_match=healed and run.settled,
         )
     named = run.failed_expectations.intersection(row.expect)
     detected = violated and bool(
