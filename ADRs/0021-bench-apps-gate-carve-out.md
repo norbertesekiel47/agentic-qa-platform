@@ -34,3 +34,12 @@ Option 3:
 - **An upstream update that moves a reviewed finding changes its line number, so CI fails until someone re-reviews it.** That is intended.
 - policy_guard's per-edit shell check matches content, not paths. So writing suppression markers into `bench/apps/` through a shell heredoc is still refused; use the Edit/Write tools there.
 - ADR-0018's "`bench/**`" becomes `bench/apps/**` (amended).
+
+## Amendment (2026-12-22): the carve-out covers `bench/apps/medusa/` (#379)
+
+ADR-0020's second app is now under `bench/apps/`, so this decision covers it as written, with no change to a gate or to `.gitleaksignore`. What the gates say about it:
+
+- **`policy_guard.py --scan`** on a copy of the import outside `bench/apps/` (the 37 files from `medusajs/dtc-starter` @ `91f831e`) reports no finding, and none with our additions. With a planted `@ts-ignore` in the same copy it reports that line and exits 1. So the carve-out hides no policy_guard finding here today. It is for the bugs that #384 to #388 plant.
+- **fallow 3.30.0** does have findings, which `.fallowrc.json`'s `bench/apps/**` pattern hides. On a standalone copy of `bench/apps/medusa` at 1e3dd006, with no packages installed, `fallow dead-code` reports 50 issues: 19 unused files, 16 unused dependencies, 8 unused exports, 4 unlisted dependencies and 3 unused overrides. `fallow health` reports 4 functions above its complexity thresholds, all in upstream's files, and `fallow dupes` reports no clone. Not every issue is real: Medusa loads some files by path, so fallow counts `medusa-config.ts` as unused.
+- **gitleaks 8.30.1** reports no finding in the import, the committed dump or the rest of the branch's commits, so Medusa adds no `.gitleaksignore` entry.
+- **gitleaks skips `pnpm-lock.yaml`:** its default configuration ignores that file name, and it scans 0 bytes of it. Scanned under another name, the same 689 KB also give no finding. Someone who updates the lockfile has to look for a leaked token, such as one in a registry URL, by hand.
