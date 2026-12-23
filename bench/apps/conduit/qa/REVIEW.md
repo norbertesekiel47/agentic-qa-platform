@@ -149,3 +149,33 @@ The rules above hold for these too, and the page patterns are on the path, with 
 
 ### Evidence for the feeds and articles
 On the clean app, a Playwright 1.63.0 walk through `page-through-articles`, `retag-article` and `delete-article` (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **42 of 42 checks held**, 18 expectation checks and 24 invariant checks. For `page-through-articles` expectation 2, both page numbers' boxes were wholly inside the 1280×800 viewport with no scrolling, at y 701 to 743. The SHA, the date and the script are in the pull request that added these sections.
+
+## Specs added in M3: comments and a refused sign-in
+The rules above hold for these too, and the page patterns are on the path.
+
+### `delete-comment`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | reader's comment "Deterministic data helped us most." is no longer shown under the article | `not_visible` for the comment, scoped to the comment list, `div.comment-list`, which stays on the page with no height once it is empty | The same check with no scope: it passes on any other page |
+| 1 | The comment is deleted on the server: the article has exactly 0 comments | `probe_equals` `comment_count` = 0 (1 seeded) | Expectation 0 again: the page drops the comment without reading the list back |
+
+### `failed-sign-in`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The sign-in page is still shown | `url_matches` `^/login$` (path) | `text_visible` "Sign in": the header shows it on every page to a signed-out visitor |
+| 1 | The page shows the message "credentials invalid" | `text_visible` "credentials invalid": nothing else on the page says it | "credentials" alone: it names the field, not what is wrong. `network_seen` of the 401: it shows the refusal, not that the visitor was told |
+| 2 | The header has a "Sign up" link, so the visitor is still signed out | `text_in_target` "Sign up" on the header nav | `text_visible` "Sign in": the heading and the button show it too |
+| 3 | *(visual: deterministic)* The "credentials invalid" message is readable, at 3:1 or more | `contrast_min` 3 on the error message | Expectation 1 again: text on the page can be unreadable. `visible_unoccluded`: it passes whatever the color |
+
+### `failed-sign-in-model`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The sign-in page is still shown | `url_matches` `^/login$` (path) | `text_visible` "Sign in": the header shows it on every page to a signed-out visitor |
+| 1 | The page shows the message "credentials invalid" | `text_visible` "credentials invalid": nothing else on the page says it | "credentials" alone: it names the field, not what is wrong. `network_seen` of the 401: it shows the refusal, not that the visitor was told |
+| 2 | The header has a "Sign up" link, so the visitor is still signed out | `text_in_target` "Sign up" on the header nav | `text_visible` "Sign in": the heading and the button show it too |
+| 3 | *(visual: model)* The "credentials invalid" message is readable, at 3:1 or more | `model_verify` on the error message | Expectation 1 again: text on the page can be unreadable |
+
+### Evidence for the comments and the refused sign-in
+On the clean app, a Playwright 1.63.0 walk through `delete-comment` and `failed-sign-in` (a throwaway script, not committed) evaluated each expectation above with its listed check, and every invariant the spec runs under. It ran twice: **26 of 26 checks held**, 12 expectation checks and 14 invariant checks. `failed-sign-in` runs without `console_errors`, and the one error the browser logged in it was the refused sign-in's 401. For its expectation 3, the runner's own contrast code measured the message at 4.446:1, `rgb(184, 92, 92)` on white, 16 px bold. "Testing without flakes" showed reader one delete control. The SHA, the date and the script are in the pull request that added these sections.
+
+The twin takes its spec's steps, so this walk covers its expectations 0 to 2. No `model_verify` check has run on its expectation 3.
