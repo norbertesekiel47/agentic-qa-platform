@@ -125,6 +125,8 @@ In `apps/storefront/`:
 | `src/modules/checkout/components/payment/index.tsx` | The card field, and a new payment session on every **Continue to review** | *The fake card*, above. The field sits outside the radio group, which would swallow the spaces typed in it |
 | `src/modules/checkout/components/payment-button/index.tsx` | A **Place order** button for the provider | *The fake card*, above |
 
+**One console error stays on the clean app** (a note for #384). Every account page, the sign-in page included, links to `/customer-service`, a page the starter doesn't have. Next.js prefetches the link, so each of those pages logs a 404. A spec that signs in has to allow for it, or the link has to go first. The path from the store list to the order's confirmation logs nothing.
+
 ## Our additions
 
 Inside the upstream tree, new files only:
