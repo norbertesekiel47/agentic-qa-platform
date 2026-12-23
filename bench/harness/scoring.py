@@ -19,7 +19,7 @@ from aqa_core.compiled import CompiledScript
 from aqa_core.spec import InvariantName
 from aqa_runner.replay_result import Outcome, Verdict
 from manifest import DRIFT, VIOLATED, Case
-from metrics import BenignPair, BugPair
+from metrics import BenignPair, BugPair, UnscoredPair
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 # The endings that are the tool's own answer. A run that has one is never repeated.
@@ -154,6 +154,10 @@ def finished_run(document: Mapping[str, object], script: CompiledScript) -> Fini
     )
 
 
+def _named(case_id: str | None) -> str:
+    return "the clean app" if case_id is None else case_id
+
+
 @dataclass(frozen=True)
 class PairRuns:
     """The runs of one spec, in the order they ran, with one case switched on, or
@@ -168,7 +172,7 @@ class PairRuns:
     runs: tuple[FinishedRun, ...]
 
     def __post_init__(self) -> None:
-        where = "the clean app" if self.case_id is None else self.case_id
+        where = _named(self.case_id)
         specs = sorted({run.spec_id for run in self.runs})
         if len(specs) > 1:
             raise ValueError(f"{where}: runs of {' and '.join(specs)} are no pair")
@@ -185,12 +189,27 @@ class PairRuns:
         return self.runs[0].spec_id
 
 
-def score_pair(case: Case, pair: PairRuns) -> BugPair | BenignPair:
-    """One pair's score, by its last run. The run's outcome decides first, never
-    its verdicts alone: a run can violate a named invariant and end another way."""
+def score_pair(
+    case: Case, pair: PairRuns
+) -> BugPair | BenignPair | UnscoredPair | None:
+    """One pair's score, by its last run. None says only that the case has no row
+    for the spec and neither run gave an answer. On a row, no answer is a miss.
+
+    The run's outcome decides first, never its verdicts alone: a run can violate
+    a named invariant and still end another way.
+    """
+    if pair.case_id != case.id:
+        raise ValueError(f"{case.id}: given the runs of {_named(pair.case_id)}")
     run = pair.runs[-1]
-    row = next(row for row in case.expected if row.spec == pair.spec_id)
+    violated = run.outcome == VIOLATED
     healed = run.outcome == DRIFT and run.proposed
+    row = next((row for row in case.expected if row.spec == pair.spec_id), None)
+    if row is None:
+        if not run.answered:
+            return None
+        return UnscoredPair(
+            case_id=case.id, app=case.app, spec_id=pair.spec_id, finding=violated
+        )
     if case.kind == "benign":
         return BenignPair(spec_id=row.spec, healed=healed)
     if row.verdict == DRIFT:
@@ -200,7 +219,6 @@ def score_pair(case: Case, pair: PairRuns) -> BugPair | BenignPair:
             invariants_only=False,
             exact_match=healed,
         )
-    violated = run.outcome == VIOLATED
     named = run.failed_expectations.intersection(row.expect)
     detected = violated and bool(
         named or run.violated_invariants.intersection(row.invariants)
