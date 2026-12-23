@@ -15,9 +15,10 @@ import { ArticleListConfig } from '../models/article-list-config.model';
 import { Article } from '../models/article.model';
 import { ArticlePreviewComponent } from './article-preview.component';
 import { NgClass } from '@angular/common';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { LoadingState } from '../../../core/models/loading-state.model';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { benchFlag } from '../../../bench/flags';
 
 @Component({
   selector: 'app-article-list',
@@ -27,8 +28,26 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
     }
 
     @if (loading() === LoadingState.LOADED) {
+      @if (pagesAboveArticles) {
+        <nav>
+          <ul class="pagination">
+            @for (pageNumber of totalPages(); track pageNumber) {
+              <li class="page-item" [ngClass]="{ active: pageNumber === page() }">
+                <a
+                  class="page-link"
+                  [href]="pageAddress(pageNumber)"
+                  (click)="$event.preventDefault(); setPageTo(pageNumber)"
+                >
+                  {{ pageNumber }}
+                </a>
+              </li>
+            }
+          </ul>
+        </nav>
+      }
+
       @for (article of results(); track article.slug) {
-        <app-article-preview [articleInput]="article" />
+        <app-article-preview [articleInput]="article" [style]="$last && page() > 1 ? lastArticleStyle : null" />
       } @empty {
         <div class="article-preview empty-feed-message">
           @if (isFollowingFeed) {
@@ -40,17 +59,19 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
         </div>
       }
 
-      <nav>
-        <ul class="pagination">
-          @for (pageNumber of totalPages(); track pageNumber) {
-            <li class="page-item" [ngClass]="{ active: pageNumber === page() }">
-              <button class="page-link" (click)="setPageTo(pageNumber)">
-                {{ pageNumber }}
-              </button>
-            </li>
-          }
-        </ul>
-      </nav>
+      @if (!pagesAboveArticles) {
+        <nav>
+          <ul class="pagination">
+            @for (pageNumber of totalPages(); track pageNumber) {
+              <li class="page-item" [ngClass]="{ active: pageNumber === page() }">
+                <button class="page-link" (click)="setPageTo(pageNumber)">
+                  {{ pageNumber }}
+                </button>
+              </li>
+            }
+          </ul>
+        </nav>
+      }
     }
   `,
   imports: [ArticlePreviewComponent, NgClass, RouterLink],
@@ -69,6 +90,15 @@ export class ArticleListComponent implements OnChanges {
   loading = signal(LoadingState.NOT_LOADED);
   LoadingState = LoadingState;
   destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
+
+  // conduit-bug-014 (ADR-0022 flag): from page 2 on, the last article is stretched down to fill
+  // a short page, opaque and above the page buttons, so it covers them (they stay in the DOM).
+  readonly lastArticleStyle = benchFlag('y2i4')
+    ? 'display: block; position: relative; z-index: 3; margin-bottom: -4rem; padding-bottom: 4rem; background: #fff;'
+    : null;
+  // conduit-benign-005 (ADR-0022 flag): the page buttons move above the articles and become links.
+  readonly pagesAboveArticles = benchFlag('tc3j');
 
   @Input() limit!: number;
   @Input() config!: ArticleListConfig;
@@ -106,6 +136,12 @@ export class ArticleListComponent implements OnChanges {
       this.pageChange.emit(pageNumber);
       this.runQuery();
     }
+  }
+
+  /** The current address, at another page of the list. */
+  pageAddress(pageNumber: number): string {
+    const queryParams = { page: pageNumber > 1 ? pageNumber : null };
+    return this.router.createUrlTree([], { queryParams, queryParamsHandling: 'merge' }).toString();
   }
 
   runQuery() {
