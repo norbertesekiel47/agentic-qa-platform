@@ -1,0 +1,325 @@
+"""Tests for how toggle_checks.py reports a check, and for Medusa's session, in a
+real Chromium against a small local server (ADR-0023). The cases' own checks
+need their app, so only toggle.py runs those.
+
+Run: uv run pytest bench/harness/test_toggle_checks.py
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from collections.abc import Callable
+from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import manifest
+import medusa_session
+import toggle_checks
+from aqa_core import strict_yaml
+from medusa_session import MedusaSession
+from playwright.sync_api import expect
+from toggle_checks import Observation, Session, classify
+
+HEADERS = {"authorization": "Token fake-login-token"}
+STORE = """<!doctype html><title>Store</title><div data-testid=products-list></div><script>
+fetch("/store/search", {method: "POST", body: "{}"}).then((r) => r.json()).then((titles) => {
+  document.querySelector("div").innerHTML =
+    titles.map((t) => `<a href="#"><p data-testid=product-title>${t}</p></a>`).join("")
+})</script>"""
+# As the store's product page does, it adds the size to its address once it has loaded.
+PRODUCT = """<!doctype html><title>Product</title><form><p data-testid=product-price>€10.00</p>
+<button type=button data-testid=option-button>XL</button></form><script>
+history.replaceState(null, "", "?v_id=variant_1")
+fetch("/slow").then(() => { document.body.dataset.arrived = "yes" })
+document.querySelector("button").onclick = () => {
+  document.querySelector("p").textContent = "€12.00"
+}</script>"""
+STALLED = "<!doctype html><title>Stalled</title><script>fetch('/never')</script>"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Store
+
+    def answer(self, status: int, body: str = "", kind: str = "text/html") -> None:
+        self.send_response(status)
+        self.send_header("content-type", f"{kind}; charset=utf-8")
+        self.send_header("content-length", str(len(body.encode())))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self) -> None:
+        path = self.path.partition("?")[0]
+        self.server.asked.append((self.headers["host"], path))
+        if path == "/never":
+            self.server.closing.wait()
+            return
+        if path == "/slow":
+            time.sleep(1.5)
+        pages = {"/dk/store": STORE, "/dk/products/t-shirt": PRODUCT}
+        self.answer(200, (pages | self.server.pages).get(path, ""))
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["content-length"] or 0))
+        self.server.keys.append(self.headers["x-publishable-api-key"])
+        if self.path == "/store/search":
+            self.answer(200, json.dumps(self.server.titles), "application/json")
+        else:
+            self.answer(self.server.reset_status)
+
+    def log_message(self, *_: object) -> None:
+        """Quiet: the tests read what the server recorded."""
+
+
+class Store(ThreadingHTTPServer):
+    """An app that resets, and the few pages these tests read."""
+
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.asked: list[tuple[str, str]] = []
+        self.keys: list[str | None] = []
+        self.closing = threading.Event()
+        self.reset_status = 204
+        self.titles = [f"Medusa {n}" for n in ("Shorts", "Sweatpants", "Sweatshirt")]
+        self.titles.append("Medusa T-Shirt")
+        self.pages: dict[str, str] = {"/stalled": STALLED}
+
+
+def closed_port() -> int:
+    """A port of this machine that nothing listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+        return port
+
+
+class ChecksTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = Store()
+        self.addCleanup(self.store.server_close)
+        serving = threading.Thread(target=self.store.serve_forever, daemon=True)
+        serving.start()
+        self.addCleanup(self.store.shutdown)
+        self.addCleanup(self.store.closing.set)
+        # MedusaSession sets the limit of `expect` for the whole process.
+        self.addCleanup(expect.set_options, timeout=None)
+        # Nothing listens at the origin itself, as in the checks' container.
+        self.origin = f"http://127.0.0.1:{closed_port()}"
+        # The store under another name, as the gateway is to the checks' container.
+        self.address = f"http://localhost:{self.store.server_port}"
+
+    def run_checks(
+        self, app: str, *names: str, **checks: Callable[[Any], Observation]
+    ) -> list[dict[str, str]]:
+        """The result lines of `checks`, then of the registered `names`."""
+        environment = {"BENCH_FIXTURE_PASSWORD": "fake-fixture-pw"}
+        if app == "medusa":
+            environment["BENCH_APP_ORIGIN"] = self.origin
+        out = io.StringIO()
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(toggle_checks, "BASE", self.address),
+            patch.dict(toggle_checks.CHECKS, checks),
+            redirect_stdout(out),
+        ):
+            self.assertEqual(toggle_checks.main([*checks, *names]), 0)
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+
+class ErrorLineTest(ChecksTestCase):
+    def test_a_request_that_cant_connect_leaves_its_token_out(self) -> None:
+        """Playwright's error lists the request's headers below its first line."""
+        nowhere = f"127.0.0.1:{closed_port()}"
+
+        def signed_in(session: Session | MedusaSession) -> Observation:
+            session.api.get(f"http://{nowhere}/api/user", headers=HEADERS)
+            return Observation("clean", "")
+
+        for app in ("conduit", "medusa"):
+            with self.subTest(app=app):
+                (line,) = self.run_checks(app, signed_in=signed_in)
+                self.assertNotIn("fake-login-token", json.dumps(line))
+                error = f"Error: APIRequestContext.get: connect ECONNREFUSED {nowhere}"
+                self.assertEqual(line, {"case": "signed_in", "error": error})
+
+    def test_a_failed_expectation_is_an_error_and_the_next_check_runs(self) -> None:
+        def missing(session: Session | MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/dk/store")
+                expect(page.locator("#missing")).to_be_visible(timeout=200)
+            return Observation("clean", "")
+
+        def fine(_session: Session | MedusaSession) -> Observation:
+            return Observation("clean", "'fine'")
+
+        for app in ("conduit", "medusa"):
+            with self.subTest(app=app):
+                lines = self.run_checks(app, missing=missing, fine=fine)
+                error = "AssertionError: Locator expected to be visible"
+                failed = {"case": "missing", "error": error}
+                after = {"case": "fine", "state": "clean", "detail": "'fine'"}
+                self.assertEqual(lines, [failed, after])
+
+    def test_a_long_line_is_cut_at_500_characters(self) -> None:
+        def long(_session: Session) -> Observation:
+            raise AssertionError("x" * 600)
+
+        (line,) = self.run_checks("conduit", long=long)
+        self.assertEqual(line["error"], f"AssertionError: {'x' * 484}")
+
+
+class MedusaSessionTest(ChecksTestCase):
+    def test_the_page_is_at_the_stacks_origin(self) -> None:
+        def origin(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/dk/store")
+                session.settle(page)
+                zone = "Intl.DateTimeFormat().resolvedOptions().timeZone"
+                facts = f"[location.origin, isSecureContext, innerWidth, innerHeight, {zone}]"
+                seen = page.evaluate(facts)
+            return classify(seen, [self.origin, True, 1280, 800, "UTC"], None)
+
+        (line,) = self.run_checks("medusa", origin=origin)
+        self.assertEqual(line.get("state"), "clean", line)
+        # The browser's calls name the origin, though the connection went to the store.
+        host = self.origin.removeprefix("http://")
+        self.assertEqual({asked for asked, _ in self.store.asked}, {host})
+
+    def test_the_api_goes_to_the_store_with_the_publishable_key(self) -> None:
+        def call(session: MedusaSession) -> Observation:
+            session.api.get("/store/regions")
+            return Observation("clean", "")
+
+        self.run_checks("medusa", call=call)
+        host = self.address.removeprefix("http://")
+        self.assertEqual(self.store.asked, [(host, "/store/regions")])
+        self.assertEqual(self.store.keys, [medusa_session.KEY])
+        app = manifest.REPO_ROOT / manifest.APPS / "medusa"
+        compose: Any = strict_yaml.parse((app / "compose.yaml").read_text())
+        built = compose["services"]["storefront"]["build"]["args"]
+        self.assertEqual(
+            medusa_session.KEY, built["NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY"]
+        )
+
+    def test_a_check_waits_for_a_slow_request(self) -> None:
+        def arrived(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.open_product(page, "t-shirt")
+                found = page.evaluate("document.body.dataset.arrived ?? null")
+            return classify(found, "yes", None)
+
+        (line,) = self.run_checks("medusa", arrived=arrived)
+        self.assertEqual(line, {"case": "arrived", "state": "clean", "detail": "'yes'"})
+
+    def test_a_request_never_answered_is_an_error_not_a_state(self) -> None:
+        def settles(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/stalled")
+                session.settle(page)
+            return Observation("planted", "")
+
+        def opens(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.open_product(page, "no-size-in-its-address")
+            return Observation("planted", "")
+
+        with patch.object(medusa_session, "PATIENCE_MS", 1500):
+            stalled, sizeless = self.run_checks("medusa", settles=settles, opens=opens)
+        error = "NotSettledError: the page is still loading after 1.5 s: ['/never']"
+        self.assertEqual(stalled, {"case": "settles", "error": error})
+        self.assertEqual(set(sizeless), {"case", "error"})
+        self.assertRegex(sizeless["error"], r"^TimeoutError: .*1500ms exceeded")
+
+    def test_a_reset_that_fails_is_an_error(self) -> None:
+        def unreached(_session: MedusaSession) -> Observation:
+            return Observation("clean", "")
+
+        self.store.reset_status = 500
+        (line,) = self.run_checks("medusa", unreached=unreached)
+        error = "StoreError: reset returned 500"
+        self.assertEqual(line, {"case": "unreached", "error": error})
+
+
+class SmokeTest(ChecksTestCase):
+    def smoke(self) -> dict[str, str]:
+        (line,) = self.run_checks("medusa", "medusa-smoke")
+        return line
+
+    def test_it_passes_on_a_store_that_works(self) -> None:
+        line = self.smoke()
+        self.assertEqual(line.get("state"), "clean", line)
+        self.assertRegex(line["detail"], rf"\d+ requests, all to {self.origin}$")
+
+    def test_each_part_must_hold(self) -> None:
+        elsewhere = f"<img src='{self.address}/bench-media/tee.png'>"
+        for pages, titles, error in (
+            ({}, [*self.store.titles[:3], "Medusa Cap"], "StoreError: the store lists"),
+            ({}, [], "AssertionError: Locator expected to have count '4'"),
+            (
+                {"/dk/products/t-shirt": PRODUCT.replace("€12.00", "€10.00")},
+                self.store.titles,
+                "AssertionError: Locator expected to have text",
+            ),
+            (
+                {"/dk/products/t-shirt": PRODUCT + elsewhere},
+                self.store.titles,
+                "StoreError: requests to other origins: ['http://localhost:",
+            ),
+        ):
+            with (
+                self.subTest(error=error),
+                patch.object(medusa_session, "PATIENCE_MS", 3000),
+                patch.object(self.store, "titles", titles),
+                patch.object(self.store, "pages", pages),
+            ):
+                line = self.smoke()
+                self.assertTrue(line.get("error", "").startswith(error), line)
+
+    def test_the_browser_itself_must_call_the_search(self) -> None:
+        titles = "".join(
+            f"<a><p data-testid=product-title>{t}" for t in self.store.titles
+        )
+        self.store.pages["/dk/store"] = f"<div data-testid=products-list>{titles}</div>"
+        error = "StoreError: the browser sent no POST /store/search"
+        self.assertEqual(self.smoke(), {"case": "medusa-smoke", "error": error})
+
+
+class ImportTest(unittest.TestCase):
+    """toggle_checks.py runs as __main__, so a module of its own that imported it
+    back would load a second copy, whose checks are lost."""
+
+    def run_python(self, *args: str) -> str:
+        harness = Path(toggle_checks.__file__).parent
+        done = subprocess.run(
+            [sys.executable, *args],
+            cwd=harness,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout
+
+    def test_the_session_module_doesnt_import_the_checks(self) -> None:
+        code = "import sys, medusa_session; print('toggle_checks' in sys.modules)"
+        self.assertEqual(self.run_python("-c", code), "False\n")
+
+    def test_the_list_holds_both_apps_checks(self) -> None:
+        listed = json.loads(self.run_python("toggle_checks.py", "--list"))
+        self.assertIn("conduit-bug-001", listed)
+        self.assertIn("medusa-smoke", listed)
+
+
+if __name__ == "__main__":
+    unittest.main()
