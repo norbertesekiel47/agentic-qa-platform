@@ -6,6 +6,7 @@ import { map, distinctUntilChanged, tap, shareReplay, catchError } from 'rxjs/op
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { User } from '../user.model';
 import { Router } from '@angular/router';
+import { benchFlag } from '../../../bench/flags';
 
 export type AuthState = 'authenticated' | 'unauthenticated' | 'unavailable' | 'loading';
 
@@ -158,7 +159,10 @@ export class UserService {
   update(user: Partial<User>): Observable<{ user: User }> {
     return this.http.put<{ user: User }>('/user', { user }).pipe(
       tap(({ user }) => {
-        this.currentUserSubject.next(user);
+        // conduit-bug-010 (ADR-0022 flag): the cached user takes over every saved field but the
+        // username, so the header keeps the old one.
+        const cached = this.getCurrentUserSync();
+        this.currentUserSubject.next(benchFlag('8gnt') && cached ? { ...user, username: cached.username } : user);
       }),
     );
   }

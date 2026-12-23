@@ -1,13 +1,21 @@
-# The pilot's project config (DATA_MODEL §9). This directory is its spec root.
+# Conduit's project config (DATA_MODEL §9). This directory is its spec root.
 base_url: "http://127.0.0.1:4100"   # the local stack (compose.yaml); `aqa explore --url` overrides it
 secrets:
-  TEST_PASSWORD: { origins: [ start ], field: password }   # the seeded accounts' shared password (README.md)
+  TEST_PASSWORD: { origins: [ start ], field: password }   # the seeded accounts' shared password (README.md), and the one `register` signs up with
 # Where these expectations' subjects bind (DATA_MODEL §9, ADR-0025): the article page
 # renders the author meta and the favorite button twice (REVIEW.md:62), so each part
-# names the one element inside the banner that may bind.
+# names the one element inside the banner that may bind. The profile page shows the
+# username and the picture in the site's header too, so each part names the one inside the
+# profile's own header.
 subjects:
   - { spec: read-article, expect: 1, region: div.banner, part: a.author, leaf: true }        # REVIEW.md:29
   - { spec: read-article, expect: 2, region: div.banner, part: span.date, leaf: true }       # REVIEW.md:30
   - { spec: publish-article, expect: 3, region: div.banner, part: a.author, leaf: true }     # REVIEW.md:56
   - { spec: favorite-article, expect: 0, region: div.banner, part: "app-favorite-button > button" }  # REVIEW.md:47
   - { spec: favorite-article, expect: 1, region: div.banner, part: span.counter, leaf: true }  # REVIEW.md:48
+  - { spec: update-settings, expect: 1, region: div.user-info, part: h4, leaf: true }  # REVIEW.md, `update-settings` 1
+  - { spec: update-settings, expect: 2, region: div.user-info, part: p, leaf: true }  # REVIEW.md, `update-settings` 2
+  - { spec: update-settings, expect: 4, region: div.user-info, part: div.user-picture }  # REVIEW.md, `update-settings` 4
+  - { spec: update-settings-model, expect: 1, region: div.user-info, part: h4, leaf: true }  # REVIEW.md, `update-settings-model` 1
+  - { spec: update-settings-model, expect: 2, region: div.user-info, part: p, leaf: true }  # REVIEW.md, `update-settings-model` 2
+  - { spec: update-settings-model, expect: 4, region: div.user-info, part: div.user-picture }  # REVIEW.md, `update-settings-model` 4

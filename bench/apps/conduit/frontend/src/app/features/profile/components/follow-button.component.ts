@@ -16,6 +16,7 @@ import { UserService } from '../../../core/auth/services/user.service';
 import { Profile } from '../models/profile.model';
 import { NgClass } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { benchFlag } from '../../../bench/flags';
 
 @Component({
   selector: 'app-follow-button',
@@ -31,7 +32,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
     >
       <i class="ion-plus-round"></i>
       &nbsp;
-      {{ profile.following ? 'Unfollow' : 'Follow' }} {{ profile.username }}
+      {{ profile.following ? 'Unfollow' : 'Follow' }} {{ namePrefix }}{{ profile.username }}
     </button>
   `,
   imports: [NgClass],
@@ -41,6 +42,8 @@ export class FollowButtonComponent {
   @Input() profile!: Profile;
   @Output() toggle = new EventEmitter<Profile>();
   isSubmitting = signal(false);
+  // conduit-benign-004 (ADR-0022 flag): the button names the author with an @ in front.
+  readonly namePrefix = benchFlag('nwc2') ? '@' : '';
   destroyRef = inject(DestroyRef);
 
   constructor(

@@ -131,3 +131,43 @@ This settles whether the factory's builder agents may run the benchmark's Docker
 - **Evidence** (`docker compose config` in `bench/apps/conduit` with this amendment's compose.yaml, Compose v5.5.1, 2026-12-11). `COMPOSE_PROJECT_NAME=other CONDUIT_BENCH_PROJECT=conduit-b` gives `name: other`, so the environment's `COMPOSE_PROJECT_NAME` outranks the interpolated name. `CONDUIT_BENCH_PROJECT=Bad.Name` gives `name: badname` with no error, so Compose normalises an invalid name silently, and the network the harness derived would be wrong. A copy of compose.yaml beside a `.env` holding `CONDUIT_BENCH_PORT=4199` publishes `"4199"` when the process environment doesn't set the port, and `"4110"` when it sets 4110. Unpinned, either would split the stack Compose drives from the network the toggle checks join and the origin the pilot admits.
 - **Consequence.** This updates "One case at a time per stack": one case at a time per stack still, and stacks on different projects and ports now run side by side, each with its own network, containers and images (`<project>-backend`, `<project>-frontend`). Choosing a project and port per factory job is separate work. With the variables unset, every command, network and origin is what it was. bench/README.md's "Two stacks side by side" has the usage, and #368's pull request cites the live two-stack run.
 - **Approval.** The maintainer delegated this amendment's decisions to the factory orchestrator on 2026-12-11, and the orchestrator approved them as written.
+
+## Amendment (2026-12-23): twins are listed only under their roster cases, and the profile picture gets a plain block (#381)
+
+The first authoring batch raised two questions that #366's decisions leave open: which cases list a twin spec, and what element a check of the profile picture's look can compare.
+
+### Twin specs
+
+A twin is a `visual: model` copy of a spec, written for the dev split's visual cases and run only with `aqa replay --mode verified`, whose results go in a table of their own (ADR-0007's 2026-12-10 amendment, D4). Strict replay, `aqa run` and `aqa heal` refuse such a spec. A twin runs its original's flow, so most cases that show in the original show in the twin too, and DATA_MODEL §8 asked for one entry per spec a case shows in without mentioning twins.
+
+- **Options.**
+  - (a) Read §8 literally: list a twin under every case that shows in it.
+  - (b) List a twin only under the cases the roster's `twin_specs` gives it, and count its entry with the others.
+  - (c) List it as in (b), and count its entry only in the verified table.
+  - *Chosen: (c).* A twin spec (`visual: model`) is listed only under the cases that the roster's `twin_specs` gives it, never under another case that shows in the spec it copies, and its entry counts only in the verified table: detection, the exact-match rate and heal accuracy leave it out.
+- **Effect on the figures**, by ADR-0015's 2026-12-10 definitions (D3). These are the best figures each option would allow, worked out from the roster. They aren't results.
+  - *The rule raises both figures below, on both splits.* A strict run never produces a twin's entry, so a case that lists one can't match exactly, and a benign case that lists one can't have every entry healed.
+
+    | Best figure possible | (a) | (c) |
+    |---|---|---|
+    | Exact-match rate, test split | 35 of 40 | 40 of 40 |
+    | Heal accuracy, test split | 13 of 14 | 14 of 14 |
+    | Exact-match rate, dev split | 16 of 20 | 20 of 20 |
+    | Heal accuracy, dev split | 5 of 6 | 6 of 6 |
+
+    Under (a) the five test bugs are conduit-bug-008, 009 and 010, which show in `update-settings`, and conduit-bug-022 and 023, which target `failed-sign-in`, whose twin #383 writes. The four dev bugs are the twins' own cases, conduit-bug-005, 012 and 025, and conduit-bug-024, which targets `failed-sign-in` too. The benign cases are conduit-benign-003 in the test split and conduit-benign-008 in dev. Under (b) only the twins' own three can't match, so dev's exact-match rate could reach 17 of 20 and the rest is as under (c).
+  - *Headline detection doesn't change:* one detected entry is enough, and each of these cases has one that a strict run can produce.
+  - *Nothing is hidden by it.* The same faults are still scored in the original specs, which the strict figures cover in full.
+- **Who applies it.** #259 and #374 when they score and count, #383 when it writes its twin, and #393 when it builds the verified table. No code enforces it. A scorer that forgets it goes wrong on dev cases only, since no test-split case lists a twin.
+- **Acceptance.** The factory's orchestrator accepted this rule on 2026-12-23, before any benchmark run. It did so under the maintainer's permission of the same day to accept, for the rest of M3, rules on how a figure is counted where D1 to D11 (#366) leave it open, which ADR-0015's 2026-12-23 amendment records (#373). The maintainer is told of the rule and hasn't reviewed it.
+
+### The profile picture's block
+
+`update-settings` expects the profile page's picture to look right, which a `pixel_diff` proves. `pixel_diff` refuses a crop whose size isn't the baseline's (DATA_MODEL §7), and the run then ends without a verdict.
+
+- **Options.**
+  - (a) The picture itself. A picture drawn at another size is what the check is for, and it would end the check with no verdict.
+  - (b) The block that exists, `div.user-info`. Its height follows the bio, so another change on the page could end the check too, and it holds the username, the bio and a button, whose changes are other expectations' business.
+  - (c) A plain `div.user-picture` around the picture alone.
+  - *Chosen: (c).* It follows `div.comment-list` (ADR-0023): no text, CSS rule, route, flag or data. At 1280 px it measures 920 by 116, and stays that size when the picture is drawn at twice its width.
+- **It changes the clean app's markup and nothing a visitor sees.** Screenshots of the profile page at 390 and 1440 px, with and without the block, are pixel for pixel the same (#381's pull request).

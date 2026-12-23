@@ -13,6 +13,13 @@ export default definePrivateEventHandler(async (event, {auth}) => {
         throw new HttpException(404, {errors: {profile: ['not found']}});
     }
 
+    if (benchFlag('m9y1')) {
+        // conduit-bug-011 (ADR-0022 flag): the answer doesn't wait for the save, and Prisma runs
+        // a query only once it is awaited, so the follow is never saved.
+        void usePrisma().user.update({where: {username}, data: {followedBy: {connect: {id: auth.id}}}});
+        return {profile: profileMapper({...user, followedBy: [{id: auth.id}]}, auth.id)};
+    }
+
     const profile = await usePrisma().user.update({
         where: {
             username,
