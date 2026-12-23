@@ -180,5 +180,64 @@ class WilsonTest(unittest.TestCase):
                 metrics.wilson(count, total)
 
 
+class ExactUpperTest(unittest.TestCase):
+    def test_the_bound_matches_the_references(self) -> None:
+        # The bound is the U for which P(X <= count) is 0.05.
+        references = [
+            # (1 - U)^n = 0.05, so U = 1 - 0.05^(1/n). TESTING.md §5 says 0.50% for
+            # 0/600 and 9.5% for 0/30, and ADR-0015 says 13.9% for 0/20.
+            (0, 600, 0.004980, 6),
+            (0, 30, 0.095034, 6),
+            (0, 20, 0.139108, 6),
+            # NIST/SEMATECH e-Handbook of Statistical Methods, §7.2.4.1: 0.401029 is
+            # the upper end of a two-sided 90% interval, which is this bound.
+            (4, 20, 0.40103, 5),
+            # Fleiss, Levin and Paik (2003), pages 22-23, as cited in the PASS manual,
+            # chapter 115, Example 2: 23/25 has the one-sided lower bound
+            # 0.92 - 0.15104, so 2/25 has the upper bound 0.08 + 0.15104.
+            (2, 25, 0.23104, 5),
+            # (1 - U)^30 + 30 * U * (1 - U)^29 = (1 - U)^29 * (1 + 29 * U)
+            # = 0.0094175 * 5.309284 = 0.0500
+            (1, 30, 0.148596, 6),
+            # P(X <= n - 1) = 1 - U^n, so U = 0.95^(1/2000). The binomial
+            # coefficients on the way are too big for a float from a total of 1,030.
+            (1999, 2000, 0.999974, 6),
+        ]
+        for count, total, upper, places in references:
+            with self.subTest(count=count, total=total):
+                rate = metrics.exact_upper(count, total)
+                self.assertAlmostEqual(number(rate.upper), upper, places=places)
+
+    def test_all_counted_has_an_upper_bound_of_exactly_one(self) -> None:
+        self.assertEqual(metrics.exact_upper(20, 20).upper, 1.0)
+
+    def test_the_rate_says_what_it_is(self) -> None:
+        rate = metrics.exact_upper(4, 20)
+        self.assertEqual((rate.count, rate.total, rate.point), (4, 20, 0.2))
+        self.assertIsNone(rate.lower)
+        self.assertEqual(
+            (rate.method, rate.sidedness, rate.level),
+            ("exact (Clopper-Pearson)", "one-sided upper", "95%"),
+        )
+        self.assertIsNone(rate.assumption)
+
+    def test_a_total_of_zero_gives_no_numbers_and_keeps_the_words(self) -> None:
+        rate = metrics.exact_upper(0, 0)
+        self.assertEqual((rate.count, rate.total), (0, 0))
+        self.assertEqual((rate.point, rate.lower, rate.upper), (None, None, None))
+        self.assertEqual(
+            (rate.method, rate.sidedness, rate.level),
+            ("exact (Clopper-Pearson)", "one-sided upper", "95%"),
+        )
+
+    def test_a_count_outside_its_total_is_refused(self) -> None:
+        for count, total in ((-1, 20), (21, 20), (1, 0)):
+            with (
+                self.subTest(count=count, total=total),
+                self.assertRaisesRegex(ValueError, f"{count} of {total}"),
+            ):
+                metrics.exact_upper(count, total)
+
+
 if __name__ == "__main__":
     unittest.main()
