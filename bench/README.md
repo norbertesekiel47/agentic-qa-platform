@@ -2,6 +2,8 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa is its backend only until #417 adds the storefront, and it has no flags, specs or cases yet, so the commands below work on Conduit alone until #380.
+
 | Path | What | Policed by our gates |
 |---|---|---|
 | `apps/<app>/` | Vendored third-party apps, with our flag plumbing, `/test-api/*` routes and planted changes (see each app's README) | No: gitleaks only (ADR-0021) |
@@ -92,6 +94,8 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **An element's look** is proved by `pixel_diff`, which explore compiles once #369 lands. Four bugs need it: conduit-bug-012, medusa-bug-005, medusa-bug-032 and medusa-bug-033. The check targets an element whose size the bug leaves alone, such as the block around it, because a changed size ends the check without a verdict.
 
 ### What the results must say
+
+`harness/metrics.py` is where every figure is computed, with its interval, by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere (#375).
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
