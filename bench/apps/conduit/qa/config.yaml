@@ -6,9 +6,10 @@ secrets:
 # renders the author meta and the favorite button twice (REVIEW.md:62), so each part
 # names the one element inside the banner that may bind. The profile page shows the
 # username and the picture in the site's header too, so each part names the one inside the
-# profile's own header. The home page shows a tag under Popular Tags, on its
-# feed's tab and on the article's card, so for `retag-article` the part is the list of
-# articles, which the page holds once however many articles it lists.
+# profile's own header. The home page shows a tag under Popular Tags, on its feed's tab
+# and on each card that has it, and each card has a title and a description, so for
+# `retag-article` the part is the list of articles: the page holds one, however many
+# articles it lists.
 subjects:
   - { spec: read-article, expect: 1, region: div.banner, part: a.author, leaf: true }        # REVIEW.md:29
   - { spec: read-article, expect: 2, region: div.banner, part: span.date, leaf: true }       # REVIEW.md:30
