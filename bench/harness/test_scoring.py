@@ -13,7 +13,7 @@ import json
 import traceback
 import unittest
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,7 +39,16 @@ from aqa_runner.replay_result import (
     present,
 )
 from aqa_runner.run_record import RunRecord
-from scoring import ANSWERED, UNANSWERED, FinishedRun, PairRuns, finished_run
+from manifest import Case, Expected
+from metrics import BenignPair, BugPair
+from scoring import (
+    ANSWERED,
+    UNANSWERED,
+    FinishedRun,
+    PairRuns,
+    finished_run,
+    score_pair,
+)
 from test_pilot_results import script as pilot_script
 
 SPEC = "sign-in"
@@ -199,6 +208,7 @@ ENDINGS: Mapping[Outcome, Went] = {
     "egress_blocked": Went(blocked=True, violated=("http_5xx",)),
 }
 CASE = "shop-bug-001"
+BENIGN = "shop-benign-001"
 
 
 @cache
@@ -211,6 +221,27 @@ def pair(
 ) -> PairRuns:
     """The runs of one spec with one case switched on, by how each ended."""
     return PairRuns(case_id, tuple(ending(each, spec_id) for each in outcomes))
+
+
+DRIFTS = Expected(SPEC, "drift_consistent", (), ())
+
+
+def bug(*rows: Expected, case_id: str = CASE) -> Case:
+    return Case(
+        id=case_id,
+        app="shop",
+        kind="bug",
+        category="functional",
+        split="dev",
+        family="shop-family",
+        flag="ab12",
+        summary=PAGE_TEXT,
+        expected=rows,
+    )
+
+
+def benign(*rows: Expected, case_id: str = BENIGN) -> Case:
+    return replace(bug(*rows, case_id=case_id), kind="benign", category=None)
 
 
 class OutcomesTest(unittest.TestCase):
@@ -433,6 +464,46 @@ class PairRunsTest(RefusalsCase):
         runs = (ending("no_response"), ending("passed", "read-article"))
         said = self.refusal(lambda: PairRuns(CASE, runs))
         self.assertIn("shop-bug-001: runs of read-article and sign-in", said)
+
+
+class DriftRowTest(unittest.TestCase):
+    """A `drift_consistent` row, on a benign case and on a bug."""
+
+    def score(self, run: FinishedRun) -> tuple[object, object]:
+        return (
+            score_pair(benign(DRIFTS), PairRuns(BENIGN, (run,))),
+            score_pair(bug(DRIFTS), PairRuns(CASE, (run,))),
+        )
+
+    def test_a_plain_pass_on_a_drift_consistent_row_is_a_mismatch(self) -> None:
+        self.assertEqual(
+            self.score(ending("passed")),
+            (
+                BenignPair("sign-in", healed=False),
+                BugPair(
+                    "sign-in", detected=False, invariants_only=False, exact_match=False
+                ),
+            ),
+        )
+
+    def test_a_healed_pass_on_the_same_row_is_a_match(self) -> None:
+        self.assertEqual(
+            self.score(ending("drift_consistent")),
+            (
+                BenignPair("sign-in", healed=True),
+                BugPair(
+                    "sign-in", detected=False, invariants_only=False, exact_match=True
+                ),
+            ),
+        )
+
+    def test_a_match_needs_both_the_outcome_and_the_proposal(self) -> None:
+        for run in (
+            replace(ending("drift_consistent"), proposed=False),
+            replace(ending("passed"), proposed=True),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(self.score(run), self.score(ending("passed")))
 
 
 if __name__ == "__main__":
