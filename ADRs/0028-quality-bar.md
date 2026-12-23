@@ -159,3 +159,22 @@ The maintainer's answers (2026-12-08):
 1. **The floor is approved.** `factory/bin/job approve-floor` recorded the approval of `policy_guard --diff`'s finding for `.claude/hooks/test_policy_linear.py`. It holds only while the branch's change to that file stays exactly as approved.
 2. **This amendment is accepted, with no CPU-time ceiling.** The review suggested a loose ceiling at 100,000 repetitions, such as about 2 seconds of CPU time. It isn't added. A guard pattern that is slow but still linear stays caught only at the child deadline, as the consequences above say.
 3. **The efficiency-core evidence is accepted as it stands.** The one passing `taskpolicy -b` run came before the load window. The run inside the window was starved and stopped. The run after it timed out at the unchanged 5- and 10-second whole-hook deadlines, in tests this change doesn't touch. #356's pull request has all three.
+
+## Amendment (2026-12-10): mutation testing, and when it and the per-module coverage gate are due (#366, D9)
+
+This ADR's Decision holds the test-first modules at 100% line and branch "from the first one", and CONSTRAINTS.md's Planned table dates that per-module gate and mutation testing ("Chosen then") "M3, before the first benchmark numbers". This settles mutation testing for #377, and when each is due. Neither exists today: no mutation job or per-module gate runs.
+
+- **Tool** (#366): mutmut or cosmic-ray. Neither is verified on Python 3.14 yet. Chosen (the maintainer, 2026-12-10, #366): mutmut if it runs on Python 3.14, and cosmic-ray otherwise. #377 checks first.
+- **Scope** (#366): TESTING.md §2's modules plus #259's scoring and #373's metrics. Accepted as recommended.
+- **Threshold** (#366): the first measured score, held as a floor. Accepted as recommended; no score is stated before #377 measures one.
+- **Where it runs.**
+  - Options (#366): a weekly CI job and a local command, or local only.
+  - Chosen: both, a weekly CI job and a local command.
+- **When.**
+  - Options (#366): "before the first benchmark numbers" means before #392's dev numbers, or before #397's test-split numbers.
+  - Chosen: mutation testing is due before #397, and the 100%-per-module coverage gate (#376) lands before #392.
+- **Why** (#366): the per-module gate is cheap, so it comes before #392. #366 gives no further reason for the other choices.
+- **CONSTRAINTS.md's Planned rows, read under D9.** "M3, before the first benchmark numbers" means before #392's dev numbers for the row "Coverage of each test-first module", and before #397's test-split numbers for the row "Mutation testing".
+- **Consequences:**
+  - CONSTRAINTS.md is unchanged here. #376 and #377 change it, each a gate-config change that needs the maintainer's approval of the floor's move.
+  - #377 adds the weekly job and the local command, and TESTING.md §8's row for mutation testing.
