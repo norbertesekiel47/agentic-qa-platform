@@ -145,7 +145,10 @@ class Shopper:
         # The page repeats its price in a bar for narrow screens, which stays hidden.
         price = self.page.locator("form").get_by_test_id("product-price")
         expect(price).to_have_text("€10.00")
+        # The page adds the size to its address. Next.js sometimes loads the page anew for that,
+        # and a click during that load is lost.
         self.page.wait_for_url("**?v_id=*")
+        self.log.settle(self.page)
         first_size = self.page.url
         self.on("option-button").get_by_text("XL", exact=True).click()
         expect(price).to_have_text("€12.00")
@@ -245,7 +248,10 @@ class Session:
         for width in (390, 1440):
             page.set_viewport_size({"width": width, "height": 900})
             element.scroll_into_view_if_needed()
-            page.screenshot(path=self.screens / f"{name}-{width}.png", full_page=True)
+            # The field's label slides above the number; disabled, that transition is finished.
+            page.screenshot(
+                path=self.screens / f"{name}-{width}.png", full_page=True, animations="disabled"
+            )
         page.set_viewport_size(size)
 
 
