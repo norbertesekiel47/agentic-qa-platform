@@ -474,5 +474,22 @@ class HealAccuracyTest(unittest.TestCase):
             metrics.heal_accuracy([*self.CASES, benign("conduit-benign-001", False)])
 
 
+class FalsePositivesTest(unittest.TestCase):
+    def test_each_run_with_a_finding_counts(self) -> None:
+        runs = [
+            metrics.CleanRun("conduit", "sign-in", finding=False),
+            # The same spec again: each run is its own unit.
+            metrics.CleanRun("conduit", "sign-in", finding=True),
+            metrics.CleanRun("conduit", "read-article", finding=False),
+            metrics.CleanRun("medusa", "sign-in", finding=False),
+        ]
+        rate = metrics.false_positives(runs)
+        self.assertEqual((rate.count, rate.total), (1, 4))
+        self.assertEqual(rate, metrics.wilson(1, 4))
+
+    def test_no_runs_give_a_total_of_zero(self) -> None:
+        self.assertEqual(metrics.false_positives([]), metrics.wilson(0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
