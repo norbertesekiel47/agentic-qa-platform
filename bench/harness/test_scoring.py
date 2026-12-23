@@ -224,6 +224,7 @@ def pair(
 
 
 DRIFTS = Expected(SPEC, "drift_consistent", (), ())
+VIOLATES = Expected(SPEC, "expectation_violated", (1,), ("http_5xx",))
 
 
 def bug(*rows: Expected, case_id: str = CASE) -> Case:
@@ -504,6 +505,116 @@ class DriftRowTest(unittest.TestCase):
         ):
             with self.subTest(run=run):
                 self.assertEqual(self.score(run), self.score(ending("passed")))
+
+
+# What a bug's pair scored: detected, invariants_only, exact_match.
+MISS = (False, False, False)
+EXACT = (True, False, True)
+CAUGHT = (True, False, False)
+BY_INVARIANT = (True, True, False)
+BY_INVARIANT_EXACTLY = (True, True, True)
+
+
+class ViolatedRowTest(unittest.TestCase):
+    """An `expectation_violated` row."""
+
+    def score(self, run: FinishedRun, row: Expected) -> tuple[bool, bool, bool]:
+        scored = score_pair(bug(row), PairRuns(CASE, (run,)))
+        if not isinstance(scored, BugPair):
+            raise TypeError("a bug's row scores a bug's pair")
+        self.assertEqual(scored.spec_id, "sign-in")
+        return scored.detected, scored.invariants_only, scored.exact_match
+
+    def assert_scores(
+        self,
+        *cases: tuple[
+            Went, tuple[int, ...], tuple[InvariantName, ...], tuple[bool, bool, bool]
+        ],
+    ) -> None:
+        for went, expect, invariants, scored in cases:
+            with self.subTest(went=went, expect=expect, invariants=invariants):
+                run = ended(went)
+                self.assertEqual(run.outcome, "expectation_violated")
+                row = replace(VIOLATES, expect=expect, invariants=invariants)
+                self.assertEqual(self.score(run, row), scored)
+
+    def test_exactly_the_named_items_failing_is_an_exact_match(self) -> None:
+        both = Went(checks={"a1": "failed"}, violated=("http_5xx",))
+        self.assert_scores(
+            (Went(checks={"a1": "failed"}), (1,), (), EXACT),
+            # Two checks on one expectation, and either one fails it.
+            (Went(checks={"a2": "failed"}), (1,), (), EXACT),
+            (Went(checks={"a1": "failed", "a2": "failed"}), (1,), (), EXACT),
+            (Went(checks={"a0": "failed", "a1": "failed"}), (0, 1), (), EXACT),
+            (both, (1,), ("http_5xx",), EXACT),
+            (Went(violated=("http_5xx",)), (), ("http_5xx",), BY_INVARIANT_EXACTLY),
+        )
+
+    def test_a_bug_is_missed_when_only_unnamed_items_failed(self) -> None:
+        self.assert_scores(
+            (Went(checks={"a0": "failed"}), (1,), (), MISS),
+            (Went(violated=("js_exceptions",)), (1,), ("http_5xx",), MISS),
+            # A check on expectation 2 whose ID is the invariant the row names.
+            (Went(checks={"http_5xx": "failed"}), (), ("http_5xx",), MISS),
+        )
+
+    def test_one_named_item_is_enough_to_detect_a_bug(self) -> None:
+        self.assert_scores(
+            (Went(checks={"a1": "failed"}), (0, 1), (), CAUGHT),
+            (Went(checks={"a1": "failed"}), (1,), ("http_5xx",), CAUGHT),
+            (Went(violated=("http_5xx",)), (1,), ("http_5xx",), BY_INVARIANT),
+        )
+
+    def test_an_unnamed_failure_beside_a_named_one_is_no_exact_match(self) -> None:
+        self.assert_scores(
+            (Went(checks={"a0": "failed", "a1": "failed"}), (1,), (), CAUGHT),
+            (
+                Went(checks={"a1": "failed"}, violated=("js_exceptions",)),
+                (1,),
+                (),
+                CAUGHT,
+            ),
+            (
+                Went(violated=("http_5xx", "js_exceptions")),
+                (),
+                ("http_5xx",),
+                BY_INVARIANT,
+            ),
+            # No named expectation failed, so the named invariant caught it alone.
+            (
+                Went(checks={"a0": "failed"}, violated=("http_5xx",)),
+                (1,),
+                ("http_5xx",),
+                BY_INVARIANT,
+            ),
+        )
+
+    def test_a_run_that_left_a_check_open_detects_but_never_matches(self) -> None:
+        self.assert_scores(
+            (Went(checks={"a0": "check_timed_out", "a1": "failed"}), (1,), (), CAUGHT),
+            # The click stopped the run, so no check ran.
+            (
+                Went(click="drifted", violated=("http_5xx",)),
+                (),
+                ("http_5xx",),
+                BY_INVARIANT,
+            ),
+        )
+
+    def test_a_healed_step_does_not_prevent_an_exact_match(self) -> None:
+        self.assert_scores(
+            (Went(healed=True, checks={"a1": "failed"}), (1,), (), EXACT),
+        )
+
+    def test_a_run_that_ended_another_way_detects_nothing(self) -> None:
+        # The verdicts name the row's invariant, and the outcome outranks them.
+        run = ending("non_resumable")
+        self.assertEqual(run.violated_invariants, {"http_5xx"})
+        self.assertEqual(self.score(run, VIOLATES), MISS)
+        exact = replace(ending("expectation_violated"), outcome="non_resumable")
+        self.assertEqual(self.score(exact, VIOLATES), MISS)
+        # A healed pass matches only the other kind of row.
+        self.assertEqual(self.score(ending("drift_consistent"), VIOLATES), MISS)
 
 
 if __name__ == "__main__":
