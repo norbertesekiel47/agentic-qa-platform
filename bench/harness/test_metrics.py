@@ -577,5 +577,78 @@ class FlakeTest(unittest.TestCase):
             metrics.flake([self.STEADY, self.FLAKY, short])
 
 
+class ByAppTest(unittest.TestCase):
+    """Every figure for each app, from records given in no order."""
+
+    BUGS = (
+        bug("medusa-bug-001", CAUGHT, app="medusa"),
+        bug("conduit-bug-001", CAUGHT, app="conduit"),
+        bug("medusa-bug-002", MISSED, app="medusa", category="visual"),
+    )
+
+    def test_detection_per_app_with_the_apps_sorted(self) -> None:
+        figures = metrics.by_app(self.BUGS, metrics.detection)
+        self.assertEqual(list(figures), ["conduit", "medusa"])
+        self.assertEqual(figures["conduit"].detected, metrics.wilson(1, 1))
+        self.assertEqual(figures["medusa"].detected, metrics.wilson(1, 2))
+
+    def test_detection_per_app_and_category(self) -> None:
+        figures = metrics.by_app(
+            self.BUGS,
+            lambda cases: metrics.detection_by_category(
+                cases, ["functional", "visual"]
+            ),
+        )
+        self.assertEqual(figures["conduit"]["visual"].detected, metrics.wilson(0, 0))
+        self.assertEqual(figures["medusa"]["visual"].detected, metrics.wilson(0, 1))
+        self.assertEqual(figures["medusa"]["functional"].detected, metrics.wilson(1, 1))
+
+    def test_heal_accuracy_per_app(self) -> None:
+        changes = [
+            benign("medusa-benign-001", False, app="medusa"),
+            benign("conduit-benign-001", True, app="conduit"),
+        ]
+        self.assertEqual(
+            metrics.by_app(changes, metrics.heal_accuracy),
+            {"conduit": metrics.wilson(1, 1), "medusa": metrics.wilson(0, 1)},
+        )
+
+    def test_false_positives_per_app(self) -> None:
+        runs = [
+            metrics.CleanRun("medusa", "checkout", finding=False),
+            metrics.CleanRun("conduit", "sign-in", finding=True),
+            metrics.CleanRun("medusa", "checkout", finding=False),
+        ]
+        self.assertEqual(
+            metrics.by_app(runs, metrics.false_positives),
+            {"conduit": metrics.wilson(1, 1), "medusa": metrics.wilson(0, 2)},
+        )
+
+    def test_off_target_findings_per_app(self) -> None:
+        pairs = [
+            metrics.UnscoredPair("medusa-bug-001", "medusa", "checkout", finding=True),
+            metrics.UnscoredPair(
+                "conduit-bug-001", "conduit", "sign-in", finding=False
+            ),
+        ]
+        self.assertEqual(
+            metrics.by_app(pairs, metrics.off_target),
+            {"conduit": metrics.Count(0, 1), "medusa": metrics.Count(1, 1)},
+        )
+
+    def test_flake_per_app(self) -> None:
+        broken = metrics.SpecReplays("medusa", "checkout", (False, False))
+        flaky = metrics.SpecReplays("conduit", "sign-in", (True, False))
+        figures = metrics.by_app([broken, flaky], metrics.flake)
+        self.assertEqual(list(figures), ["conduit", "medusa"])
+        self.assertEqual(figures["conduit"].incidence, metrics.exact_upper(1, 1))
+        self.assertEqual(figures["conduit"].broken, ())
+        self.assertEqual(figures["medusa"].incidence, metrics.exact_upper(0, 0))
+        self.assertEqual(figures["medusa"].broken, (broken,))
+
+    def test_no_records_give_no_apps(self) -> None:
+        self.assertEqual(metrics.by_app([], metrics.false_positives), {})
+
+
 if __name__ == "__main__":
     unittest.main()
