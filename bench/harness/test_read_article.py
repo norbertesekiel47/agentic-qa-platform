@@ -490,7 +490,11 @@ class ProofTests(unittest.TestCase):
         self.root = self.base / "repo"
         for part in ("bench/apps/conduit/qa", "bench/harness/fixtures"):
             shutil.copytree(ROOT / part, self.root / part)
-        shutil.copy(ROOT / "bench/manifest.v1.json", self.root / "bench")
+        # Only DEV's cases: the tests below list the cases a report must hold, and
+        # later batches add dev cases of their own to the committed manifest.
+        listed = json.loads((ROOT / "bench/manifest.v1.json").read_text())
+        listed["cases"] = {case: listed["cases"][case] for case in DEV}
+        (self.root / "bench/manifest.v1.json").write_text(json.dumps(listed))
         self.git("init", "-q")
         self.commit()
         stack_environment(self)

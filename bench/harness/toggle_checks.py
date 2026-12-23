@@ -22,10 +22,12 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Browser, Error, Page, Playwright, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from polling import NotSettledError, settled
 
 CLEAN = "clean"
@@ -181,6 +183,100 @@ def header_links_covered(session: Session) -> Observation:
         return classify(covered, [False, False, False], [True, True, True])
 
 
+@check("conduit-bug-006")
+def registration_status(session: Session) -> Observation:
+    # As the sign-up form sends it: no bio and no picture.
+    user = {
+        "username": "toggle",
+        "email": "toggle@conduit.test",
+        "password": session.password,
+    }
+    response = session.api.post("/api/users", data={"user": user})
+    return classify(response.status, 201, 500)
+
+
+@check("conduit-bug-007")
+def page_after_signing_up(session: Session) -> Observation:
+    # The registration is answered here, so one that fails on the server (its own
+    # case) can't leave the visitor on the form.
+    user = {"username": "reader", "email": "reader@conduit.test"}
+    user |= {"token": session.token("reader@conduit.test")}
+    with session.page() as page:
+        page.route(
+            "**/api/users", lambda route: route.fulfill(status=201, json={"user": user})
+        )
+        page.goto("/register")
+        page.locator("[name=username]").fill("toggle")
+        page.locator("[name=email]").fill("toggle@conduit.test")
+        page.locator("[name=password]").fill(session.password)
+        page.locator("form button[type=submit]").click()
+        # The header shows the new user in either state. The home page follows at
+        # once, or never.
+        page.locator('nav a[href="/profile/reader"]').wait_for()
+        with suppress(PlaywrightTimeoutError):
+            page.wait_for_url(f"{BASE}/", timeout=10_000)
+        return classify(urlsplit(page.url).path, "/", "/register")
+
+
+@check("conduit-bug-008")
+def bio_after_saving(session: Session) -> Observation:
+    headers = {"authorization": f"Token {session.token('jake@conduit.test')}"}
+    body = {"user": {"bio": "Toggle check."}}
+    session.api.put("/api/user", headers=headers, data=body)
+    saved = session.api.get("/api/user", headers=headers).json()["user"]["bio"]
+    return classify(saved, "Toggle check.", "I write about dragons and training.")
+
+
+@check("conduit-bug-009")
+def errors_after_saving_settings(session: Session) -> Observation:
+    with session.page("reader@conduit.test") as page:
+        errors: list[str] = []
+
+        def record(error: Error) -> None:
+            errors.append(error.name or "Error")
+
+        page.on("pageerror", record)
+        page.goto("/settings")
+        page.locator(".settings-page button[type=submit]").click()
+        # The profile page is reached in either state.
+        page.wait_for_url(f"{BASE}/profile/reader")
+        page.locator(".user-info h4").wait_for()
+        page.wait_for_load_state("networkidle")
+        return classify(errors, [], ["TypeError"])
+
+
+@check("conduit-bug-010")
+def header_after_renaming(session: Session) -> Observation:
+    with session.page("reader@conduit.test") as page:
+        page.goto("/settings")
+        page.locator("[name=username]").fill("toggle")
+        page.locator(".settings-page button[type=submit]").click()
+        page.wait_for_url(f"{BASE}/profile/toggle")
+        page.locator(".user-info h4").wait_for()
+        name = text(page, 'nav a[href^="/profile/"]')
+        return classify(name, "toggle", "reader")
+
+
+@check("conduit-bug-011")
+def follow_saved(session: Session) -> Observation:
+    headers = {"authorization": f"Token {session.token('reader@conduit.test')}"}
+    answer = session.api.post("/api/profiles/anna/follow", headers=headers)
+    saved = session.api.get("/api/profiles/anna", headers=headers)
+    following = [r.json()["profile"]["following"] for r in (answer, saved)]
+    return classify(following, [True, True], [True, False])
+
+
+@check("conduit-bug-012")
+def picture_proportions(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/profile/anna")
+        # The box as drawn: offsetWidth leaves out a transform.
+        size = page.locator(".user-info .user-img").evaluate(
+            "e => { const r = e.getBoundingClientRect(); return [r.width, r.height]; }"
+        )
+        return classify([round(n) for n in size], [100, 100], [200, 100])
+
+
 @check("conduit-benign-001")
 def comment_button_label(session: Session) -> Observation:
     with session.page("reader@conduit.test") as page:
@@ -201,6 +297,22 @@ def favorites_count_placement(session: Session) -> Observation:
             ("Favorite Article (0)", None),
             ("Favorite Article", "0 favorites"),
         )
+
+
+@check("conduit-benign-003")
+def settings_button_label(session: Session) -> Observation:
+    with session.page("reader@conduit.test") as page:
+        page.goto("/settings")
+        label = text(page, ".settings-page button[type=submit]")
+        return classify(label, "Update Settings", "Save Changes")
+
+
+@check("conduit-benign-004")
+def follow_button_label(session: Session) -> Observation:
+    with session.page() as page:
+        page.goto("/profile/anna")
+        label = text(page, "app-follow-button button")
+        return classify(label, "Follow anna", "Follow @anna")
 
 
 def observe(session: Session, case_id: str) -> Observation:

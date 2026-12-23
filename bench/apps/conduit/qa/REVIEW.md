@@ -1,6 +1,6 @@
-# Dry compile-rules review: Conduit pilot specs
+# Dry compile-rules review: Conduit specs
 
-The dry review for M0 (ADR-0023). The compiler doesn't exist until M1, so this table records, for every expectation, the check(s) from DATA_MODEL §7 that **establish** it, and the weaker proxy it must not compile to. At M1, `aqa explore` must compile every spec here, and its compiled assertions are compared with this table. Any disagreement is an M1 finding about the spec or the compiler.
+The dry review (ADR-0023) of the five pilot specs, written for M0, and of the specs M3 adds, whose sections follow *Evidence*. The compiler didn't exist until M1, so these tables record, for every expectation, the check(s) from DATA_MODEL §7 that **establish** it, and the weaker proxy it must not compile to. `aqa explore` must compile every spec here, and its compiled assertions are compared with its table. Any disagreement is a finding about the spec or the compiler.
 
 This file holds no ground truth: which case breaks which expectation lives only in `bench/manifest.v1.json`.
 
@@ -73,3 +73,52 @@ Because the script was never committed, these counts can't be re-run from the re
 - The walk-through's check (a card with that text that also contained "reader") implies the new one, so this evidence still covers it.
 
 `read-article` expectation 6 got its current check after a review showed that the old one (`text_visible` "to add comments on this article") still passes when the "Sign in" and "sign up" links are gone. A walk through that spec's steps (Playwright 1.63.0) found the prompt's whole sentence, with both links inside it, on the clean app and under each of the 7 flags: **8 of 8**. The SHA, the date and the script are in the pull request that changed this check.
+
+## Specs added in M3: account flows
+The rules above hold for these too. The page patterns are on the path, with its query where one is given.
+
+### `register`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The home page is shown after signing up | `url_matches` `^/$` (path) | A "Global Feed" heading: signed-out visitors see it too |
+| 1 | A "Your Feed" tab is shown | `text_visible` "Your Feed" (only signed-in users see it) | — |
+| 2 | The header has a "casey" link | `text_in_target` on the header nav | `text_visible` "casey" anywhere on the page: a profile page's heading passes it with no such link in the header |
+| 3 | The header no longer has "Sign in" or "Sign up" links | `not_visible` for each, scoped to the header nav | Expectation 2 again: a new link doesn't show that the old ones are gone |
+
+### `update-settings`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | bookworm's profile page is shown | `url_matches` `^/profile/bookworm$` (path) | `text_visible` "bookworm": the header shows the new name on any page |
+| 1 | The profile shows the username "bookworm" | `text_in_target` on the profile's heading, above the bio | `text_visible` "bookworm" anywhere on the page: the header shows it too |
+| 2 | The profile shows the bio "Reads a lot, writes a little." | `text_in_target` on the profile's bio, which the page reads back from the server | The text still in the settings form: it proves the bio was typed, not that it was saved |
+| 3 | The header has a "bookworm" link | `text_in_target` on the header nav | `text_visible` "bookworm" anywhere on the page: the profile's heading shows it too |
+| 4 | *(visual: deterministic)* The user's picture at the top of the profile page is round and centered | `pixel_diff` on the picture's block, `div.user-picture`, which holds nothing else | `visible_unoccluded` on the picture: it passes however the picture is drawn. `pixel_diff` on the whole profile header: the username, the bio and the button change it too |
+
+### `follow-author`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | Your Feed is the feed shown | `url_matches` `^/\?feed=following$` (path and query) | `text_visible` "Your Feed": the tab is there whichever feed is shown |
+| 1 | Your Feed lists anna's articles "Flaky tests are bugs" and "Welcome to Conduit" | `text_in_target` on the article list, one per title, with Your Feed shown (expectation 0) | The same titles in the Global Feed: it lists them whoever the reader follows. A button that reads "Unfollow": it shows the answer to the click, not what was saved |
+
+### `login-model`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The home page is shown after signing in | `url_matches` `^/$` (path) | A "Global Feed" heading: signed-out visitors see it too |
+| 1 | A "Your Feed" tab is shown | `text_visible` "Your Feed" (only signed-in users see it) | — |
+| 2 | The header has "New Article", "Settings" and "reader" links | `text_in_target` on the header nav, one per link | `text_visible` anywhere on the page |
+| 3 | The header no longer has "Sign in" or "Sign up" links | `not_visible` for each, scoped to the header nav | — |
+| 4 | *(visual: model)* Those three links are visible and not covered | `model_verify` on the header nav's list of links | Expectation 2 again: text in the DOM says nothing about what covers it |
+
+### `update-settings-model`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | bookworm's profile page is shown | `url_matches` `^/profile/bookworm$` (path) | `text_visible` "bookworm": the header shows the new name on any page |
+| 1 | The profile shows the username "bookworm" | `text_in_target` on the profile's heading, above the bio | `text_visible` "bookworm" anywhere on the page: the header shows it too |
+| 2 | The profile shows the bio "Reads a lot, writes a little." | `text_in_target` on the profile's bio, which the page reads back from the server | The text still in the settings form: it proves the bio was typed, not that it was saved |
+| 3 | The header has a "bookworm" link | `text_in_target` on the header nav | `text_visible` "bookworm" anywhere on the page: the profile's heading shows it too |
+| 4 | *(visual: model)* The user's picture at the top of the profile page is round and centered | `model_verify` on the picture's block, `div.user-picture` | `visible_unoccluded` on the picture: it passes however the picture is drawn |
+
+### Evidence for the account flows
+On the clean app, a Playwright 1.63.0 walk through `register`, `update-settings` and `follow-author` (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **46 of 46 checks held**, 22 expectation checks and 24 invariant checks. For `update-settings` expectation 4, the picture's block was wholly inside the viewport, showed a round picture in its center, and had identical pixels in both walks. That check has no baseline image yet. The SHA, the date and the script are in the pull request that added these sections.
+
+The twins take their originals' steps, so this walk and the pilots' cover their expectations 0 to 3. No `model_verify` check has run on their expectation 4.

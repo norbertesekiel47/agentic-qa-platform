@@ -13,7 +13,8 @@ export default definePrivateEventHandler(async (event, {auth}) => {
     if (username !== undefined) data.username = username;
     if (password) data.password = await useHashPassword(password);
     if (image !== undefined) data.image = image;
-    if (bio !== undefined) data.bio = bio;
+    // conduit-bug-008 (ADR-0022 flag): the bio isn't among the fields that are saved.
+    if (bio !== undefined && !benchFlag('k0vb')) data.bio = bio;
 
     try {
         const updatedUser = await usePrisma().user.update({
