@@ -65,10 +65,10 @@ def price_on_the_page(session: MedusaSession) -> Observation:
 ```
 
 - **Read a Medusa page only after it has settled.** Next.js sometimes loads a product's page a second time, just after it opens, and a click before that is lost. `settle` waits for the body of every answer. So a plant that sends a request has to read the answer too (`await response.text()`), or the browser holds the request open and the check ends in an error.
-- **Never let a caught timeout decide.** On a busy machine the browser can stall for longer than any wait, and "the page never changed" then looks like the planted bug. Let the error out: the result is an error, and you run the check again. `conduit-bug-007` and `conduit-bug-017` do catch a timeout. Don't copy them.
+- **Never let a caught timeout decide.** On a busy machine the browser can stall for longer than any wait, and "the page never changed" then looks like the planted bug. Let the error out: the result is an error, and you run the check again. `conduit-bug-007`, `conduit-bug-017` and `conduit-bug-021` do catch a timeout. Don't copy them.
 - **A wait that runs out is an error, never a state.** Medusa's waits last 60 s, `expect`'s included.
 - **An error line is the first line of the error only.** Playwright lists a failed request's headers below it, a login token among them, and this output is pasted into pull requests. So put what a reader needs in the first line of an error of your own.
-- **Never pass a token or a password to `goto` or `to_have_value`.** The first line of their errors quotes the address or the value.
+- **Never pass a token or a password to `goto`, or to any `expect(...)` that takes a value,** such as `to_have_value`, `to_have_text` or `to_have_url`. The first line of the error quotes it.
 
 ### Two stacks side by side
 

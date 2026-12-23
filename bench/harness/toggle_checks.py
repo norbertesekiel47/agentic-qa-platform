@@ -11,8 +11,8 @@ A Medusa check gets a MedusaSession (medusa_session.py) and lives by two rules:
 - Read a state only after the page has settled: `session.settle(page)`, or
   `session.open_product(page, handle)` for a product's page.
 - Never let a caught timeout decide. A wait that runs out is an error, because a
-  stalled browser would otherwise report "planted". conduit-bug-007 and
-  conduit-bug-017 do catch one; don't copy that.
+  stalled browser would otherwise report "planted". conduit-bug-007,
+  conduit-bug-017 and conduit-bug-021 do catch one; don't copy that.
 
 Usage (inside the image):
   python3 toggle_checks.py --list
