@@ -18,7 +18,8 @@ from typing import Self
 from aqa_core.compiled import CompiledScript
 from aqa_core.spec import InvariantName
 from aqa_runner.replay_result import Outcome, Verdict
-from manifest import VIOLATED
+from manifest import DRIFT, VIOLATED, Case
+from metrics import BenignPair, BugPair
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 # The endings that are the tool's own answer. A run that has one is never repeated.
@@ -182,3 +183,17 @@ class PairRuns:
     @property
     def spec_id(self) -> str:
         return self.runs[0].spec_id
+
+
+def score_pair(case: Case, pair: PairRuns) -> BugPair | BenignPair:
+    """One pair's score, by its last run."""
+    run = pair.runs[-1]
+    healed = run.outcome == DRIFT and run.proposed
+    if case.kind == "benign":
+        return BenignPair(spec_id=pair.spec_id, healed=healed)
+    return BugPair(
+        spec_id=pair.spec_id,
+        detected=False,
+        invariants_only=False,
+        exact_match=healed,
+    )
