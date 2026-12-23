@@ -22,6 +22,7 @@ from aqa_runner.probes import (
     JsonValue,
     Leaves,
     ProbeError,
+    ProbeNotFoundError,
     ProbeUnstableError,
     leaf_paths,
     read_once,
@@ -539,6 +540,23 @@ def test_read_once_takes_only_a_200_with_a_json_object_or_array(
 
     assert isinstance(error, ProbeError)
     assert str(error) == problem
+
+
+def test_read_once_tells_a_404_apart() -> None:
+    # A probe of a resource the explored path creates answers 404 until it
+    # exists, and exploring waits on that status alone (ADR-0025's #193
+    # amendment).
+    unfound, _ = read_whole(lambda _path, _index: answer("{}", "404 Not Found"))
+    failed, _ = read_whole(
+        lambda _path, _index: answer("{}", "500 Internal Server Error")
+    )
+
+    assert isinstance(unfound, ProbeNotFoundError)
+    assert isinstance(unfound, ProbeError)
+    assert str(unfound) == "the probe answered 404, not 200"
+    assert isinstance(failed, ProbeError)
+    assert not isinstance(failed, ProbeNotFoundError)
+    assert str(failed) == "the probe answered 500, not 200"
 
 
 # A body with a value of each kind, keys a JSON path can name and keys it
