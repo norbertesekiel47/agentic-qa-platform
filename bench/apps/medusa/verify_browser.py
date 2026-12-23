@@ -48,8 +48,6 @@ class Log:
 
     def opened(self, page):
         page.on("websocket", lambda socket: self.reached(socket.url))
-        # A new document drops the old one's requests without an event for them.
-        page.on("domcontentloaded", lambda _: self.unanswered.clear())
 
     def reached(self, url):
         parts = urlsplit(url)
@@ -68,6 +66,10 @@ class Log:
     def response(self, response):
         if response.status >= 400:
             self.statuses.append((response.status, urlsplit(response.url).path))
+        if response.request.is_navigation_request():
+            # The new document drops the old one's requests without an event for them, and asks
+            # for its own scripts only after this answer.
+            self.unanswered.clear()
         self.answered(response.request)
 
     def console(self, message):
@@ -130,8 +132,7 @@ class Shopper:
         # A page answers clicks only once its scripts have run.
         self.log.settle(self.page)
 
-    def opens_the_store(self):
-        self.arrives()
+    def goes_to_the_store(self):
         self.on("nav-menu-button").click()
         self.on("nav-menu-popup").get_by_role("button", name="Shipping to").hover()
         expect(self.page.get_by_role("option")).to_have_count(7)
@@ -149,6 +150,9 @@ class Shopper:
         # and a click during that load is lost.
         self.page.wait_for_url("**?v_id=*")
         self.log.settle(self.page)
+
+    def chooses_xl(self):
+        price = self.page.locator("form").get_by_test_id("product-price")
         first_size = self.page.url
         self.on("option-button").get_by_text("XL", exact=True).click()
         expect(price).to_have_text("€12.00")
@@ -159,14 +163,18 @@ class Shopper:
         self.page.reload()
         expect(price).to_have_text("€12.00")
 
-    def adds_it_and_goes_to_checkout(self):
+    def adds_it(self):
         self.on("add-product-button").click()
         dropdown = self.on("nav-cart-dropdown")
         expect(dropdown.get_by_test_id("cart-item")).to_have_count(1)
         # The pointer keeps the dropdown open, while its links prefetch their pages.
         dropdown.hover()
         self.log.settle(self.page)
-        dropdown.get_by_test_id("go-to-cart-button").click()
+
+    def goes_to_the_cart(self):
+        self.on("nav-cart-dropdown").get_by_test_id("go-to-cart-button").click()
+
+    def goes_to_checkout(self):
         self.on("checkout-button").click()
 
     def chooses_an_address_and_delivery(self, email):
@@ -193,9 +201,13 @@ class Shopper:
         expect(field).to_have_value(number)
 
     def reaches_the_payment_step(self, email=GUEST):
-        self.opens_the_store()
+        self.arrives()
+        self.goes_to_the_store()
         self.opens_the_t_shirt()
-        self.adds_it_and_goes_to_checkout()
+        self.chooses_xl()
+        self.adds_it()
+        self.goes_to_the_cart()
+        self.goes_to_checkout()
         self.chooses_an_address_and_delivery(email)
         self.page.get_by_role("radio", name="Credit card").click()
 
