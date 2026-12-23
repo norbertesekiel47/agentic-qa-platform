@@ -15,7 +15,7 @@ curl -X POST 'http://127.0.0.1:4200/test-api/reset?fixture=seed'   # the same re
 docker compose down
 ```
 
-The whole app is served from one origin, the `gateway` service. nginx sends `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to the backend, serves the product photos at `/bench-media/`, and answers 404 to anything else. Postgres and the backend publish no port, and their network has no route out, so no request leaves the Compose network. Only the gateway joins a second network, to publish its port. Calls to `/store` need the publishable key (*Seeded data*, below) in an `x-publishable-api-key` header.
+The whole app is served from one origin, the `gateway` service. nginx sends `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to the backend, serves the product photos at `/bench-media/`, and answers 404 to anything else. Postgres and the backend publish no port, and their network is `internal: true`, so their requests to outside hosts fail (*Verification*, below, says how far that was tested). Only the gateway joins a second network, to publish its port. Calls to `/store` need the publishable key (*Seeded data*, below) in an `x-publishable-api-key` header.
 
 ### Differences from Conduit
 
@@ -23,7 +23,7 @@ The whole app is served from one origin, the `gateway` service. nginx sends `/st
 |---|---|---|
 | Upstream trees in `frontend/` and `backend/` | Upstream's root is this directory | It is one pnpm workspace with one lockfile, and the roster's plant paths are `apps/backend/…` and `apps/storefront/…` |
 | nginx serves the frontend | A separate `gateway` service | Medusa's storefront is a server of its own (#417) |
-| One network | `default` has no route out, and the gateway also joins `edge` | Nothing can leave, and the harness still finds the stack on `<project>_default` |
+| One network | `default` is `internal: true`, and the gateway also joins `edge` | Requests from the backend and Postgres to outside hosts fail, and the harness still finds the stack on `<project>_default` |
 | The seed script runs in each build | A committed dump, `seed/fixture.sql` | Medusa's IDs and timestamps are random on each seed |
 | `restart backend` is the full reset | Recreating the stack is | The data lives in the Postgres container |
 
@@ -79,7 +79,7 @@ From upstream's seed: four products (T-shirt, sweatshirt, sweatpants, shorts) in
 | npm packages | Installed into the backend's image from the lockfile, never committed here | Each package's own |
 
 - **Three proprietary packages are removed.** `@medusajs/medusa` depends on `@medusajs/audit`, `@medusajs/rbac` and `@medusajs/auth-oidc`, which carry the "Medusa Enterprise Edition License". The root `package.json` overrides each with `"-"`, which removes it, and the image's build fails if one of them, or that license's text, is installed (`docker/no-enterprise-packages.sh`).
-- **Of the 78 `@medusajs/*` packages left, 74 declare MIT.** The other four (`admin-bundler`, `admin-sdk`, `admin-shared` and `admin-vite-plugin`) declare no license and ship no license file. Their `package.json` names [medusajs/medusa](https://github.com/medusajs/medusa), Medusa's MIT-licensed monorepo.
+- **All but four of the `@medusajs/*` packages left declare MIT.** The image installs 76 of them, two (`icons` and `ui`) in two versions each, which makes 78 package versions: 74 declare MIT. The other four (`admin-bundler`, `admin-sdk`, `admin-shared` and `admin-vite-plugin`) declare no license and ship no license file. Their `package.json` names [medusajs/medusa](https://github.com/medusajs/medusa), Medusa's MIT-licensed monorepo. The lockfile lists a 77th package, `@medusajs/instantsearch-adapter` (MIT), which only the storefront uses.
 - **The starter's product photos aren't here.** The seed links to them on a public S3 bucket, with no license stated. Ours replace them under the same file names, drawn by `media/draw.py` and not traced or derived from them (ADR-0020's 2026-12-22 amendment).
 
 **Left out of the upstream tree:**
@@ -122,7 +122,9 @@ python3 verify.py medusa-bench       # the Compose project's name
 - **Fake card:** a guest's checkout makes order number 2, and a declined card answers 4xx and makes no order.
 - **Reset:** after an order each time, two resets in place and two recreates give four byte-equal `pg_dump`s. An unknown fixture changes nothing. Ten resets in a row, two of them sent together, each leave the next store call working, and the backend never restarts.
 - **Seed:** the search index's price range, XL's price, the promotion on a cart, and the customer's sign-in, address and order.
-- **No way out:** the backend and Postgres reach the gateway and no outside host.
+- **No way out:** the backend and Postgres reach the gateway, and their HTTP requests to two outside hosts fail.
+
+DNS, IPv6 and `host.docker.internal` fail from both containers too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #417 has that test.
 
 The running database's dump differs from `seed/fixture.sql` in two lines only: the customer's password hash, and how `pg_dump` prints one partial index's condition after a restore (`IDX_workflow_execution_updated_at_retention_time`). The index is the same.
 
