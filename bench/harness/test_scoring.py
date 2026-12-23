@@ -760,17 +760,18 @@ class ScoreTest(RefusalsCase):
         )
 
     def test_each_outcome_on_the_clean_app(self) -> None:
-        for outcome, finding in (
-            ("passed", False),
-            ("drift_consistent", False),
-            ("inconclusive", False),
-            ("expectation_violated", True),
-            ("non_resumable", False),
-        ):
-            for first in (None, *UNANSWERED):
+        findings: Mapping[Outcome, bool] = {
+            "passed": False,
+            "drift_consistent": False,
+            "inconclusive": False,
+            "expectation_violated": True,
+            "non_resumable": False,
+        }
+        self.assertEqual(set(findings), ANSWERED)
+        for outcome, finding in findings.items():
+            for first in ((), *((none,) for none in UNANSWERED)):
                 with self.subTest(outcome=outcome, first=first):
-                    outcomes = [each for each in (first, outcome) if each is not None]
-                    runs = pair(*outcomes, case_id=None)
+                    runs = pair(*first, outcome, case_id=None)
                     scores = self.score([], runs)
                     self.assertEqual(
                         scores.clean, (CleanRun("shop", "sign-in", finding),)

@@ -11,7 +11,7 @@ is the job of the command that makes the runs (#428).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Self
 
@@ -19,7 +19,7 @@ from aqa_core.compiled import CompiledScript
 from aqa_core.spec import InvariantName
 from aqa_runner.replay_result import Outcome, Verdict
 from manifest import DRIFT, VIOLATED, Case
-from metrics import BenignPair, BugPair, UnscoredPair
+from metrics import BenignCase, BenignPair, BugCase, BugPair, CleanRun, UnscoredPair
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 # The endings that are the tool's own answer. A run that has one is never repeated.
@@ -232,3 +232,114 @@ def score_pair(
         and run.failed_expectations == set(row.expect)
         and run.violated_invariants == set(row.invariants),
     )
+
+
+@dataclass(frozen=True)
+class Scores:
+    """Every record of one app, in the order the cases, their rows and the pairs
+    were given.
+
+    - `bugs`, `benign`: every case given, each with a pair for each of its rows
+      but the model-checked ones.
+    - `unscored`: every pair whose case has no row for its spec, and whose last
+      run gave an answer.
+    - `unanswered`: the case ID and spec ID of each pair with no row that
+      `unscored` leaves out, because neither run gave an answer.
+    - `clean`: every pair of the clean app.
+    - `model_checked`: the case ID and spec ID of each row left out because a
+      model checks its spec.
+    - `repeated`: every pair that needed a repeat, with both runs.
+    """
+
+    bugs: tuple[BugCase, ...]
+    benign: tuple[BenignCase, ...]
+    unscored: tuple[UnscoredPair, ...]
+    unanswered: tuple[tuple[str, str], ...]
+    clean: tuple[CleanRun, ...]
+    model_checked: tuple[tuple[str, str], ...]
+    repeated: tuple[PairRuns, ...]
+
+
+def score(
+    app: str,
+    cases: Sequence[Case],
+    pairs: Sequence[PairRuns],
+    *,
+    model_checked: Collection[str],
+) -> Scores:
+    """Every record of one app, from its cases and the runs made of its specs.
+    `model_checked` is the ID of each spec with a `visual: model` expectation,
+    which `aqa run` refuses, so its rows count only in the verified table."""
+    given = {case.id: case for case in cases}
+    bug_pairs: dict[tuple[str, str], BugPair] = {}
+    benign_pairs: dict[tuple[str, str], BenignPair] = {}
+    unscored: list[UnscoredPair] = []
+    unanswered: list[tuple[str, str]] = []
+    clean: list[CleanRun] = []
+    for pair in pairs:
+        if pair.case_id is None:
+            clean.append(_clean_run(app, pair))
+            continue
+        scored = score_pair(given[pair.case_id], pair)
+        key = (pair.case_id, pair.spec_id)
+        if scored is None:
+            unanswered.append(key)
+        elif isinstance(scored, UnscoredPair):
+            unscored.append(scored)
+        elif isinstance(scored, BugPair):
+            bug_pairs[key] = scored
+        else:
+            benign_pairs[key] = scored
+    rows = [
+        (case, [row.spec for row in case.expected if row.spec not in model_checked])
+        for case in cases
+    ]
+    return Scores(
+        bugs=tuple(
+            BugCase(
+                case_id=case.id,
+                app=app,
+                category=_category(case),
+                pairs=tuple(bug_pairs[case.id, spec] for spec in specs),
+            )
+            for case, specs in rows
+            if case.kind != "benign"
+        ),
+        benign=tuple(
+            BenignCase(
+                case_id=case.id,
+                app=app,
+                pairs=tuple(benign_pairs[case.id, spec] for spec in specs),
+            )
+            for case, specs in rows
+            if case.kind == "benign"
+        ),
+        unscored=tuple(unscored),
+        unanswered=tuple(unanswered),
+        clean=tuple(clean),
+        model_checked=tuple(
+            (case.id, row.spec)
+            for case in cases
+            for row in case.expected
+            if row.spec in model_checked
+        ),
+        repeated=tuple(pair for pair in pairs if len(pair.runs) > 1),
+    )
+
+
+def _clean_run(app: str, pair: PairRuns) -> CleanRun:
+    run = pair.runs[-1]
+    # The clean app has nothing planted that could cause this, and no finding
+    # would claim something nobody saw.
+    if not run.answered:
+        raise ValueError(
+            f"{pair.spec_id}: no answer on the clean app, "
+            f"{', then '.join(each.outcome for each in pair.runs)}"
+        )
+    return CleanRun(app=app, spec_id=pair.spec_id, finding=run.outcome == VIOLATED)
+
+
+def _category(case: Case) -> str:
+    if case.category is None:
+        raise ValueError(f"{case.id}: a bug with no category")
+    return case.category
