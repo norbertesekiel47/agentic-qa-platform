@@ -298,11 +298,17 @@ class ManifestBackedTest(unittest.TestCase):
                 shown = self.run_cli("show", "medusa")
                 self.assertEqual(shown, (1, "", f"error: tiers disagree: {lists}\n"))
 
-    def test_show_fails_when_only_the_page_differs(self) -> None:
-        self.docker.html = page('["0000"]')
-        code, _, err = self.run_cli("show", "medusa")
-        lists = "backend has (), storefront has (), the page has ('0000',)"
-        self.assertEqual((code, err), (1, f"error: tiers disagree: {lists}\n"))
+    def test_show_fails_when_one_reading_alone_differs(self) -> None:
+        for storefront, served, lists in (
+            ("", '["0000"]', "storefront has (), the page has ('0000',)"),
+            ("0000", "[]", "storefront has ('0000',), the page has ()"),
+        ):
+            with self.subTest(storefront=storefront):
+                self.docker.lists["storefront"] = storefront
+                self.docker.html = page(served)
+                code, _, err = self.run_cli("show", "medusa")
+                want = f"error: tiers disagree: backend has (), {lists}\n"
+                self.assertEqual((code, err), (1, want))
 
     def test_show_refuses_an_image_built_for_another_origin(self) -> None:
         stack_environment(self, MEDUSA_BENCH_PORT="4210")
