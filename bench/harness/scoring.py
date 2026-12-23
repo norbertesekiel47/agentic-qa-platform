@@ -151,3 +151,34 @@ def finished_run(document: Mapping[str, object], script: CompiledScript) -> Fini
         and all(verdict != "inconclusive" for _, verdict in checks),
         proposed=read.heal_proposal is not None,
     )
+
+
+@dataclass(frozen=True)
+class PairRuns:
+    """The runs of one spec, in the order they ran, with one case switched on, or
+    on the clean app when `case_id` is None.
+
+    A run that gave an answer is the only one, and a run that gave none is
+    repeated once. The last run is the one scored. Unlimited repeats would let
+    someone rerun until the result looked good.
+    """
+
+    case_id: str | None
+    runs: tuple[FinishedRun, ...]
+
+    def __post_init__(self) -> None:
+        where = "the clean app" if self.case_id is None else self.case_id
+        specs = sorted({run.spec_id for run in self.runs})
+        if len(specs) > 1:
+            raise ValueError(f"{where}: runs of {' and '.join(specs)} are no pair")
+        answered_first = bool(self.runs) and self.runs[0].answered
+        if len(self.runs) != (1 if answered_first else 2):
+            raise ValueError(
+                f"{where}: runs of {specs} that ended "
+                f"{[run.outcome for run in self.runs]}, where a pair is one run "
+                "that gave an answer, or one that gave none and its one repeat"
+            )
+
+    @property
+    def spec_id(self) -> str:
+        return self.runs[0].spec_id
