@@ -153,7 +153,9 @@ class StartCheckTest(unittest.TestCase):
     def test_it_is_the_entrypoint_of_both_images(self) -> None:
         for name in ("backend", "storefront"):
             dockerfile = (APP / "docker" / f"{name}.Dockerfile").read_text()
-            copied = "COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags"
+            copied = (
+                "COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags"
+            )
             self.assertIn(copied, dockerfile.splitlines())
             entrypoints = [
                 line for line in dockerfile.splitlines() if "ENTRYPOINT" in line
