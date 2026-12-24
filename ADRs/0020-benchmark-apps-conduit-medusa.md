@@ -134,7 +134,7 @@ The rest of this ADR's criteria hold as the decision assumed: the starter is est
   - the pnpm overrides;
   - the committed fixture dump, with its fixed publishable key. The key is a public value, since the browser sends it on every store call.
 - **Clean-app console errors.** All eight checkouts of the spike logged the same six `Failed to load resource: 404` messages. They come from Next.js 16's per-segment prefetches (`Next-Router-Segment-Prefetch`) of the product route, which is `force-static` without `generateStaticParams`. The `console_errors` invariant would count them on the clean app. Vendoring removes them, and shows a clean checkout with no console errors, before any case is written.
-- **Waiting for network idle.** In seven of the eight checkouts, a product page reached Playwright's `networkidle` only after 22 to 25 s. The cause is a segment prefetch whose stream the client holds open; curl completes the same request in 8 ms. The runner must not wait for network idle on this app.
+- **Waiting for network idle.** In seven of the eight checkouts, a product page reached Playwright's `networkidle` only after 22 to 25 s. The cause is a segment prefetch whose stream the client holds open; curl completes the same request in 8 ms. The runner must not wait for network idle on this app. *(2026-12-23, #380: the cause was another one, which LAB_NOTES' entry of that date on the toggle checks' `settle()` gives. The rule stands.)*
 - **`DATABASE_URL` needs `?sslmode=disable`** on the Compose network (LAB_NOTES, 2026-12-11).
 - **Values fixed at build time.** Next.js inlines the `NEXT_PUBLIC_*` values, the browser's backend URL and the publishable key, at build time. So both are fixed per image, like the fixture they match.
 

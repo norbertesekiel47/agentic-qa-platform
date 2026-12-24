@@ -26,6 +26,16 @@ DECLINED = "Your payment was declined. Please try again or use a different payme
 GUEST = "guest@medusa.test"
 
 
+def never_read(response):
+    """Whether no script reads this answer, so that its request can stay open for good: the
+    browser's own refresh of its cache (the type "other"), or a prefetch that failed, which
+    Next.js drops. bench/harness/medusa_session.py has the same rule."""
+    request = response.request
+    return request.resource_type == "other" or (
+        response.status >= 400 and "next-router-prefetch" in request.headers
+    )
+
+
 class Log:
     """What a browser context asked for, and what went wrong in it."""
 
@@ -36,11 +46,12 @@ class Log:
         self.console_errors = []
         self.exceptions = []
         self.service_workers = []
-        self.unanswered = set()
+        self.under_way = set()
         self.last_event = time.monotonic()
         context.on("request", self.request)
         context.on("response", self.response)
-        context.on("requestfailed", self.answered)
+        context.on("requestfinished", self.ended)
+        context.on("requestfailed", self.ended)
         context.on("console", self.console)
         context.on("weberror", lambda error: self.exceptions.append(str(error.error)))
         context.on("serviceworker", lambda worker: self.service_workers.append(worker.url))
@@ -48,8 +59,6 @@ class Log:
 
     def opened(self, page):
         page.on("websocket", lambda socket: self.reached(socket.url))
-        # A new document drops the old one's requests without an event for them.
-        page.on("domcontentloaded", lambda _: self.unanswered.clear())
 
     def reached(self, url):
         parts = urlsplit(url)
@@ -58,31 +67,37 @@ class Log:
 
     def request(self, request):
         self.reached(request.url)
-        self.unanswered.add(request)
+        self.under_way.add(request)
         self.last_event = time.monotonic()
 
-    def answered(self, request):
-        self.unanswered.discard(request)
+    def ended(self, request):
+        self.under_way.discard(request)
         self.last_event = time.monotonic()
 
     def response(self, response):
         if response.status >= 400:
             self.statuses.append((response.status, urlsplit(response.url).path))
-        self.answered(response.request)
+        if response.request.is_navigation_request():
+            # The new document drops the old one's requests without an event for them, and asks
+            # for its own scripts only after this answer.
+            self.under_way = {response.request}
+        elif never_read(response):
+            self.under_way.discard(response.request)
+        self.last_event = time.monotonic()
 
     def console(self, message):
         if message.type == "error":
             self.console_errors.append(f"{message.text} ({message.location['url']})")
 
     def settle(self, page):
-        """Waits until every request has an answer and none has followed for a second.
+        """Waits until every request has ended and none has followed for a second.
 
-        Not network idle: Next.js can hold an answered prefetch open for 25 s.
+        Not network idle: a request that no script reads can stay open for good.
         """
         deadline = time.monotonic() + PATIENCE_MS / 1000
-        while self.unanswered or time.monotonic() - self.last_event < 1:
+        while self.under_way or time.monotonic() - self.last_event < 1:
             verify.expect(
-                time.monotonic() < deadline, f"unanswered: {[r.url for r in self.unanswered]}"
+                time.monotonic() < deadline, f"still under way: {[r.url for r in self.under_way]}"
             )
             page.wait_for_timeout(100)
 
@@ -130,8 +145,7 @@ class Shopper:
         # A page answers clicks only once its scripts have run.
         self.log.settle(self.page)
 
-    def opens_the_store(self):
-        self.arrives()
+    def goes_to_the_store(self):
         self.on("nav-menu-button").click()
         self.on("nav-menu-popup").get_by_role("button", name="Shipping to").hover()
         expect(self.page.get_by_role("option")).to_have_count(7)
@@ -149,6 +163,9 @@ class Shopper:
         # and a click during that load is lost.
         self.page.wait_for_url("**?v_id=*")
         self.log.settle(self.page)
+
+    def chooses_xl(self):
+        price = self.page.locator("form").get_by_test_id("product-price")
         first_size = self.page.url
         self.on("option-button").get_by_text("XL", exact=True).click()
         expect(price).to_have_text("€12.00")
@@ -159,14 +176,18 @@ class Shopper:
         self.page.reload()
         expect(price).to_have_text("€12.00")
 
-    def adds_it_and_goes_to_checkout(self):
+    def adds_it(self):
         self.on("add-product-button").click()
         dropdown = self.on("nav-cart-dropdown")
         expect(dropdown.get_by_test_id("cart-item")).to_have_count(1)
         # The pointer keeps the dropdown open, while its links prefetch their pages.
         dropdown.hover()
         self.log.settle(self.page)
-        dropdown.get_by_test_id("go-to-cart-button").click()
+
+    def goes_to_the_cart(self):
+        self.on("nav-cart-dropdown").get_by_test_id("go-to-cart-button").click()
+
+    def goes_to_checkout(self):
         self.on("checkout-button").click()
 
     def chooses_an_address_and_delivery(self, email):
@@ -193,9 +214,13 @@ class Shopper:
         expect(field).to_have_value(number)
 
     def reaches_the_payment_step(self, email=GUEST):
-        self.opens_the_store()
+        self.arrives()
+        self.goes_to_the_store()
         self.opens_the_t_shirt()
-        self.adds_it_and_goes_to_checkout()
+        self.chooses_xl()
+        self.adds_it()
+        self.goes_to_the_cart()
+        self.goes_to_checkout()
         self.chooses_an_address_and_delivery(email)
         self.page.get_by_role("radio", name="Credit card").click()
 

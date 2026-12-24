@@ -17,7 +17,11 @@ WORKDIR /repo/apps/backend
 RUN pnpm exec medusa build \
  && ln -s /repo/apps/backend/node_modules .medusa/server/node_modules
 
+# BENCH_FLAGS is checked before anything starts (ADR-0022).
+COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags
+
 WORKDIR /repo/apps/backend/.medusa/server
 ENV NODE_ENV=production PORT=9000
 EXPOSE 9000
+ENTRYPOINT ["bench-flags"]
 CMD ["node_modules/.bin/medusa", "start"]

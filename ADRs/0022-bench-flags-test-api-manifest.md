@@ -171,3 +171,61 @@ A twin is a `visual: model` copy of a spec, written for the dev split's visual c
   - (c) A plain `div.user-picture` around the picture alone.
   - *Chosen: (c).* It follows `div.comment-list` (ADR-0023): no text, CSS rule, route, flag or data. At 1280 px it measures 920 by 116, and stays that size when the picture is drawn at twice its width.
 - **It changes the clean app's markup and nothing a visitor sees.** Screenshots of the profile page at 390 and 1440 px, with and without the block, are pixel for pixel the same (#381's pull request).
+
+## Amendment (2026-12-23): Medusa takes flags, with one storefront image per port (#380)
+
+This ADR's contract now holds for Medusa. ADR-0020's 2026-12-11 spike showed that flags can reach its three places (the backend, the storefront's server and the browser); this amendment says how they do, and what a browser check can't rule out. #380's pull request cites the commands, outputs and commits behind it.
+
+**Who chose:** the factory, on 2026-12-23. Its spec writer proposed the choices below and its orchestrator accepted them. The maintainer hasn't reviewed them.
+
+### The contract
+
+- **Who reads the list, and when.** `compose.yaml` passes `BENCH_FLAGS` to the backend and the storefront, and to nothing else.
+  - The backend reads it once, when it starts (`apps/backend/src/lib/bench-flags.ts`).
+  - The storefront's server reads it each time it renders a page or runs an action. Its root layout writes the list into `<head>` as `<script id="app-flags" type="application/json">`, which nothing executes.
+  - The browser's code reads that element each time it asks. So a client component gets the same answer in its server render and in the browser (`apps/storefront/src/lib/bench-flags.ts`).
+- **The start check.** `docker/bench-flags.sh` is the entrypoint of both images. A `BENCH_FLAGS` that isn't empty or a comma-separated list of four-character IDs exits 1 before anything starts, so nothing else reaches a page. It is stricter than Conduit's, which lets a trailing comma through.
+- **A switch recreates all four containers,** Postgres and the gateway included, and fails when one ID stays the same. It then takes three readings, which must all equal the wanted list: the backend's environment, the storefront's environment, and the list in `/`, fetched through the gateway. `show` fails when any two differ, and names all three. `/` is `force-static`, but nothing renders it before the first visit, so each recreated container renders it with its own list.
+- **Conduit's contract, calls and messages don't change.**
+
+### One image per port
+
+Next.js writes the stack's origin into the storefront's pages and scripts when the image is built. `MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT` choose a stack's Compose project and port, as the 2026-12-11 amendment has it for Conduit.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) One image per port. Chosen** | Stacks run side by side, as #384 to #388 need, which are planned three at a time on one Mac. What runs is what `next build` made | A storefront build for each new port, about half a minute with the packages cached |
+| (b) Keep port 4200 | One image | One Medusa stack at a time per machine |
+| (c) One image, whose files are rewritten when it starts | One build, any port | The container would edit minified scripts, and would then serve something no build made |
+
+With (a), a stack can run an image built for another port, and its pages would then call another stack. So `flags.py` compares the origin that the storefront's image was built for with the stack's own, on every switch and every `show`, and refuses a difference with the command that fixes it.
+
+Two stacks ran side by side on 2026-12-23, on ports 4200 and 4210. `verify_browser.py <project> checkout` ran on both at once, and each browser's requests all went to its own stack. With only one stack on `0000`, `show` told each one's own state, both ways round.
+
+### The residual
+
+`bench/apps/medusa/verify_flags.py` walks one path in a browser on the clean app and with `0000` on, which no code reads, and what the browser can observe is equal. It fails on a build with a planted attribute, console line, request, cookie and storage entry. This is what it can't rule out:
+
+- **The list itself is there to be read.** It is in every document the storefront renders on request, and in its answers to client-side navigations. A plant in a client component also keeps its flag's ID in a script, next to the code it switches, as every plant in Conduit's frontend does (the 2026-09-29 amendment). A plant in the backend, a server component or a server action reaches no script.
+- **A document's size changes with the list,** and the runner's network log records the size of each response (`NetworkEntry.size` in `settling.py`). Conduit's `index.html` does the same, which this ADR hadn't said.
+
+  Measured at this pull request's 29da77d0 with `curl -s <origin><path> | wc -c`, and again with `-H 'accept-encoding: gzip'`, with the stack recreated before each reading (three times each way for Medusa, once for Conduit):
+
+  | Page | Clean, bytes / gzip | With `0000`, bytes / gzip |
+  |---|---|---|
+  | Medusa `/dk/store` | 34,214 / 8,734 | 34,232 / 8,745 |
+  | Medusa `/dk/products/t-shirt` | 120,557 / 15,820 | 120,575 / 15,833 |
+  | Medusa `/dk/account` | 44,248 / 11,573 | 44,266 / 11,584 |
+  | Medusa `/` | 44,866 to 44,909 / 8,592 to 9,222 | 44,970 to 45,013 / 9,233 to 9,236 |
+  | Conduit `/` | 1,633, never compressed | 1,639, never compressed |
+
+  Medusa's home page also varies between two clean stacks; the other three pages came out the same each time.
+
+  The flag's ID can't be read from a size, but a reader who knows the clean size can tell that a flag is on. Padding the list to one length would hide it. We don't, because nothing in a run compares sizes with another run's.
+- **Two response headers change with it,** `ETag` and `Content-Length`, on the pages that Next.js caches, such as the T-shirt's. `verify_flags.py` doesn't compare headers, and the runner's network log doesn't record them, so nothing in a run sees this today.
+- **Two pages carry the build's empty list:** `/_not-found`, which answers any address the store has no page for, and `/_global-error`. So no case can be planted there, and the 404 page also affects what follows it.
+
+  With `0000` on and probe plants built in, a browser that followed the 404 page's link to the store got no new document, so it kept the empty list while the server's part of the next pages showed the plant. A client component on the T-shirt's page then showed no plant in 14 of 16 visits. In the other 2, Next.js rendered the list again when the page added `?v_id=` to its address, and the plant appeared part-way through. A reload always restores the list. So a case's path must not start at, or pass through, an address the store has no page for. An unknown product or category is safe: those pages are rendered on request and carry the right list.
+
+- **The check walks one path:** home, the store, the T-shirt's page, **Add to cart**, the cart, checkout's first step and the sign-in page. It doesn't visit checkout's later steps, the order's confirmation, the signed-in account pages, search, the categories, the fixed texts (shipping, returns, contact, privacy and terms), the 404 page, or the agent-facing routes.
+- **It compares requests, console messages and script elements as sets.** An extra request to an address that the clean walk also asks for would go unseen, and so would a second inline script with no attributes.
