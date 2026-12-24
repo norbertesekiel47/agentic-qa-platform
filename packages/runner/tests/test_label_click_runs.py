@@ -2,9 +2,9 @@
 under its own label (#409; ADR-0025's #409 amendment): a script explored on the
 fixture page names the control and replays through its label with one intent and
 one pick, a heal rebinds to such a control, unless another click of the script
-finds it too, or uncovers its label, a click a heal inserts never goes through
-one, and a click nothing proves fails its step. Real Chromium, scripted turns and
-no provider."""
+finds it too or a key the script presses may click it, or uncovers its label, a
+click a heal inserts never goes through one, and a click nothing proves fails its
+step. Real Chromium, scripted turns and no provider."""
 
 import asyncio
 import json
@@ -671,12 +671,44 @@ def test_the_gate_refuses_that_rebind_from_a_repair_that_never_checked_it(
 GENERATED: Final = [*GIFT.locators(), {"css": "input[type=checkbox]"}]
 # The gift wrap's role and name, and what now finds the newsletter's checkbox.
 STRAY: Final = [GIFT.locators()[0], {"css": "#card input"}]
+STRAY_BUTTON: Final = [GIFT.locators()[0], {"css": "#card button"}]
+# A group whose second radio was "No news", with the locators the generator
+# writes for it, and is the newsletter's now, with the same id.
+WEEKLY: Final = (
+    '<input class="visually-hidden" type="radio" name="news" id="weekly">'
+    '<label class="choice" id="near" for="weekly">Weekly</label>'
+)
+RADIO: Final = (
+    '<input class="visually-hidden" type="radio" name="news" id="subscribe">'
+    '<label class="choice" id="words" for="subscribe">Subscribe</label>'
+)
+NO_NEWS: Final = RADIO.replace("Subscribe", "No news")
+GENERATED_RADIO: Final = [
+    {"role": "radio", "name": "No news"},
+    {"label": "No news"},
+    {"css": "#subscribe"},
+]
 BY_WORDS: Final = [{"css": "#words"}]
 SHOWN: Final = '<input type="checkbox" id="subscribe">'
 # Its label shows a tick in it once the choice is picked.
 TICKED: Final = attributed(HIDDEN, 'onclick="tick.hidden = false"') + WORDS.replace(
     "</label>", ' <strong id="tick" hidden>Chosen</strong></label>'
 )
+# A checkbox made of a button, whose mark is drawn outside its box, or over its
+# label.
+MARKED: Final = (
+    HIDDEN_BUTTON.replace(' class="visually-hidden"', "").replace(
+        "></button>",
+        ' style="position: absolute; STYLE; padding: 0; border: 0; background: none">'
+        '<span id="mark" style="position: absolute; right: MARGIN; top: 14px; '
+        'width: 20px; height: 20px; background: navy; z-index: 2"></span></button>',
+    )
+    + WORDS
+)
+MARK_OUTSIDE: Final = MARKED.replace(
+    "STYLE", "width: 1px; height: 1px; margin: -1px"
+).replace("MARGIN", "-340px")
+MARK_OVER: Final = MARKED.replace("STYLE", "inset: 0").replace("MARGIN", "8px")
 # The newsletter's choice in a shadow root, whose label shows the card's text.
 STYLES: Final = PAGE[PAGE.index("<style>") : PAGE.index("</style>")] + "</style>"
 SHADOWED: Final = (
@@ -686,22 +718,36 @@ SHADOWED: Final = (
 )
 
 
-def test_the_generator_writes_a_locator_that_can_find_another_checkbox() -> None:
+@pytest.mark.parametrize(
+    ("html", "option", "locators"),
+    [
+        pytest.param(PAGE, (GIFT.role, GIFT.name), GENERATED, id="its-type-alone"),
+        pytest.param(
+            PAGE + carded(WEEKLY + NO_NEWS),
+            ("radio", "No news"),
+            GENERATED_RADIO,
+            id="an-id-used-again",
+        ),
+    ],
+)
+def test_the_generator_writes_a_locator_that_can_find_another_control(
+    html: str, option: tuple[str, str], locators: list[dict[str, str]]
+) -> None:
     async def scenario(session: BrowserSession) -> Target:
-        await put(session, PAGE)
+        await put(session, html)
         snapshot = await session.snapshot()
-        [gift] = [
+        [picked] = [
             each
             for each, named in snapshot_elements(snapshot).items()
-            if named == (GIFT.role, GIFT.name)
+            if named == option
         ]
         uses = TargetUses(MEANING, checks_text=False)
-        seen = await seen_element(session, snapshot, gift)
+        seen = await seen_element(session, snapshot, picked)
         added = await uses.add(session.page, seen, "click")
         return uses.targets[added]
 
     assert in_session(scenario) == Target.model_validate(
-        {"semantic": MEANING, "locators": GENERATED}
+        {"semantic": MEANING, "locators": locators}
     )
 
 
@@ -743,14 +789,15 @@ def twice_through_one_target() -> CompiledScript:
 
 
 def once_only_the_newsletter_is_left(
-    tmp_path: Path, script: CompiledScript, choice: str
+    tmp_path: Path, script: CompiledScript, choice: str, role: str = "checkbox"
 ) -> Healed:
     """`script` healed on a page with no gift wrap any more, where every rebind
-    picks the checkbox of `choice`, and each click on that checkbox writes."""
+    picks the control of `choice`, which has `role`, and each click on that
+    control writes."""
     return healed(
         tmp_path,
-        rebinding("checkbox", "Subscribe"),
-        rebinding("checkbox", "Subscribe"),
+        rebinding(role, "Subscribe"),
+        rebinding(role, "Subscribe"),
         NO_TOOL,
         NO_POINT,
         script=script,
@@ -796,6 +843,18 @@ PRESSED_AGAIN: Final = [
     ),
     pytest.param(
         two_clicks(STRAY, [{"css": "#strong"}]), SHADOWED, 0, id="slotted-in-its-label"
+    ),
+    pytest.param(
+        two_clicks(STRAY_BUTTON, [{"css": "#mark"}]),
+        MARK_OUTSIDE,
+        0,
+        id="in-the-control-outside-its-box",
+    ),
+    pytest.param(
+        two_clicks(STRAY_BUTTON, [{"css": "#mark"}]),
+        MARK_OVER,
+        0,
+        id="in-the-control-over-its-label",
     ),
     pytest.param(
         two_clicks(STRAY, other_first=True), HIDDEN + WORDS, 1, id="already-pressed"
@@ -849,6 +908,196 @@ def test_the_gate_alone_refuses_a_hidden_control_another_click_finds(
     ]
     assert str(run.result.steps[-1].error) == ANOTHERS
     assert lines(run.record, before + 1) == []
+
+
+# What takes the focus to the newsletter's checkbox, the next field, or to its
+# group, without a click on it.
+TO_THE_CHECKBOX: Final = (
+    {"action": "fill", "target": "near", "value": "ada@example.test"},
+    {"action": "press", "key": "Tab"},
+)
+TO_THE_GROUP: Final = ({"action": "click", "target": "near"},)
+EMAIL: Final = '<input id="near" type="email" aria-label="Email">'
+
+
+def with_a_key(
+    own: Sequence[dict[str, str]],
+    key: str,
+    reached: Sequence[dict[str, str]] = TO_THE_CHECKBOX,
+    *,
+    key_first: bool = False,
+) -> CompiledScript:
+    """The script that clicks the option `own` finds, then, once `reached` took
+    the focus there, presses `key` as a side effect, or those first."""
+    click: dict[str, Any] = {"action": "click", "target": "option"}
+    pressed: list[dict[str, Any]] = [
+        *reached,
+        {
+            "action": "press",
+            "key": key,
+            "side_effect": True,
+            "side_effect_basis": "network: POST /did/subscribe",
+        },
+    ]
+    steps = [*pressed, click] if key_first else [click, *pressed]
+    return fx.compiled(
+        [
+            {"seq": seq, "side_effect": False, **step}
+            for seq, step in enumerate(steps, 1)
+        ],
+        targets={
+            "option": {"semantic": MEANING, "locators": own},
+            "near": {
+                "semantic": "what comes before the newsletter",
+                "locators": [{"css": "#near"}],
+            },
+        },
+    )
+
+
+A_KEYS: Final = (
+    "a repair rebound this step's target to a hidden control that a key the script "
+    "presses may click, so the step did not run"
+)
+# As above, but for a key the script presses: what the page holds, its control's
+# role, the writes sent before the option's click, and that click's step.
+PRESSED_BY_A_KEY: Final = [
+    pytest.param(
+        with_a_key(GENERATED, "Space"),
+        (EMAIL + HIDDEN + WORDS, "checkbox"),
+        (0, 1),
+        id="space-as-generated",
+    ),
+    pytest.param(
+        with_a_key(GENERATED_RADIO, "ArrowDown", TO_THE_GROUP),
+        (WEEKLY + RADIO, "radio"),
+        (0, 1),
+        id="an-arrow-in-its-group-as-generated",
+    ),
+    pytest.param(
+        with_a_key(GENERATED, "Space", key_first=True),
+        (EMAIL + HIDDEN + WORDS, "checkbox"),
+        (1, 4),
+        id="already-pressed",
+    ),
+    pytest.param(
+        with_a_key(STRAY_BUTTON, "Enter"),
+        (EMAIL + HIDDEN_BUTTON + WORDS, "checkbox"),
+        (0, 1),
+        id="enter-on-a-button",
+    ),
+    # An access key doesn't fire through Playwright, so the page has a shortcut.
+    pytest.param(
+        with_a_key(GENERATED, "Alt+s"),
+        (
+            EMAIL
+            + attributed(
+                HIDDEN,
+                "onkeydown=\"if (event.altKey && event.code === 'KeyS') click()\"",
+            )
+            + WORDS,
+            "checkbox",
+        ),
+        (0, 1),
+        id="a-key-with-alt",
+    ),
+]
+
+
+@pytest.mark.parametrize(("script", "choice", "at"), PRESSED_BY_A_KEY)
+def test_a_step_is_never_healed_onto_a_hidden_control_a_key_may_click(
+    tmp_path: Path,
+    script: CompiledScript,
+    choice: tuple[str, str],
+    at: tuple[int, int],
+) -> None:
+    run = once_only_the_newsletter_is_left(tmp_path, script, *choice)
+
+    before, own = at
+    assert writes(run) == before
+    told = f"<results>\nrebind did not run: {A_KEYS}\n</results>"
+    assert told in run.requests()[1]
+    assert outcomes(run) == [
+        *((seq, "completed") for seq in range(own)),
+        (own, "drifted"),
+    ]
+    assert run.document["outcome"] == "inconclusive"
+
+
+@pytest.mark.parametrize(("script", "choice", "at"), PRESSED_BY_A_KEY)
+def test_the_gate_alone_refuses_a_hidden_control_a_key_may_click(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: CompiledScript,
+    choice: tuple[str, str],
+    at: tuple[int, int],
+) -> None:
+    unchecked_by_the_healer(monkeypatch)
+
+    run = once_only_the_newsletter_is_left(tmp_path, script, *choice)
+
+    before, own = at
+    assert writes(run) == before
+    assert outcomes(run) == [
+        *((seq, "completed") for seq in range(own)),
+        (own, "failed"),
+    ]
+    assert str(run.result.steps[-1].error) == A_KEYS
+    assert lines(run.record, own) == []
+
+
+def test_a_script_that_picks_a_hidden_checkbox_with_a_key_replays(
+    tmp_path: Path,
+) -> None:
+    # The page as recorded: the gift wrap shows the newsletter.
+    shows = (
+        f"<div id='card'></div><script>gift.addEventListener('change', () => {{"
+        f"card.innerHTML = `{EMAIL + HIDDEN + WORDS}`;"
+        "subscribe.addEventListener('click', "
+        "() => fetch('/did/subscribe', { method: 'POST' })); });</script>"
+    )
+
+    run = healed(
+        tmp_path,
+        script=with_a_key(GENERATED, "Space"),
+        spec_at=options_spec_at,
+        html=PAGE + shows,
+    )
+
+    assert run.drifts == []
+    assert outcomes(run) == [(seq, "completed") for seq in range(5)]
+    assert writes(run) == 1
+
+
+def test_a_renamed_radio_is_healed_in_a_script_that_searches_with_enter(
+    tmp_path: Path,
+) -> None:
+    search = (
+        "<form onsubmit=\"event.preventDefault(); fetch('/did/search')\">"
+        '<input id="near" type="search" aria-label="Search"></form>'
+    )
+    searching = with_a_key(
+        EXPRESS.locators(),
+        "Enter",
+        [
+            {"action": "press", "key": "Tab"},
+            {"action": "fill", "target": "near", "value": "bee"},
+            {"action": "press", "key": "s"},
+        ],
+    )
+
+    run = healed(
+        tmp_path,
+        rebinding("radio", "The new one"),
+        script=searching,
+        spec_at=options_spec_at,
+        html=renamed(EXPRESS) + search,
+    )
+
+    assert outcomes(run) == [(seq, "completed") for seq in range(6)]
+    assert picks(run.seen) == ["/did/express", "/did/search"]
+    [repaired] = run.result.repairs
+    assert repaired.problems == ()
 
 
 @pytest.mark.parametrize(
