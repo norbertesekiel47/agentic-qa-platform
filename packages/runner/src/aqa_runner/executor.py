@@ -856,7 +856,11 @@ async def _run_targeted(
     elif run.evaluation.targets[step.target] != committed:
         judged = await rebind_refusal(
             session,
-            Acting(step, use, other_steps(run.committed, StepAt(step))),
+            Acting(
+                step,
+                use,
+                other_steps(run.committed, StepAt(step), run.evaluation.targets),
+            ),
             found.element,
             committed,
             secret=run.secrets[step.secret] if isinstance(step, FillSecret) else None,

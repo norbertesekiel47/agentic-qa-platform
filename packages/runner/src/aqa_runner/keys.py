@@ -1,3 +1,9 @@
+from typing import Literal
+
+# What kind of key clicks a focused element, by which kinds of element it clicks
+# (`binding.clicked_by`; ADR-0025's #442 amendment).
+type ClickingKey = Literal["enter", "space", "arrow"]
+
 MODIFIERS = frozenset({"Shift", "Control", "Alt", "Meta", "ControlOrMeta"})
 # The keys that click no radio or checkbox, whatever has the focus, beside a
 # character typed (ADR-0025's #409 amendment, choice 13).
@@ -36,6 +42,20 @@ def may_click(key: str) -> bool:
     *held, pressed = press_keys(key)
     typed = len(pressed) == 1 and pressed.isprintable() and pressed != " "
     return not (typed and set(held) <= {"Shift"})
+
+
+_CLICKING: dict[str, ClickingKey] = {
+    **dict.fromkeys(("Enter", "NumpadEnter", "\r", "\n"), "enter"),
+    **dict.fromkeys(("Space", " "), "space"),
+    **dict.fromkeys(("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"), "arrow"),
+    **dict.fromkeys(("Numpad2", "Numpad4", "Numpad6", "Numpad8"), "arrow"),
+}
+
+
+def clicking_key(key: str) -> ClickingKey | None:
+    """Which kind of key `key` presses, of those that click a focused element by
+    themselves, whatever modifiers it holds down, or None when it is none."""
+    return _CLICKING.get(press_keys(key)[-1])
 
 
 def press_keys(key: str) -> list[str]:
