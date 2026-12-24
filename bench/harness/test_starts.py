@@ -869,6 +869,18 @@ class NameTests(ElsewhereTestCase):
         said = "it has a start record that HEAD doesn't, so merge it first"
         self.assertEqual(self.said(), rf"'refs/heads/x\x9b2J': {said}")
 
+    def test_a_branch_whose_name_reads_as_two_lines_hides_no_record(self) -> None:
+        """`str.splitlines` ends a line at U+0085 too, which Git allows in a name.
+        Each half of this one is a branch without a record."""
+        self.repo.git("branch", "-M", "main")
+        self.repo.git("checkout", "-q", "-b", "main\u0085refs/heads/main")
+        self.put(self.head())
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "main")
+        said = "it has a start record that HEAD doesn't, so merge it first"
+        name = r"'refs/heads/main\x85refs/heads/main'"
+        self.assertEqual(self.said(), f"{name}: {said}")
+
     def test_a_name_in_a_stash_entry_is_escaped(self) -> None:
         self.put(self.head(), self.NAME)
         self.repo.git("stash", "push", "-q", "-u")

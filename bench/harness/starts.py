@@ -238,6 +238,12 @@ def _listed(root: Path, command: str, *args: str) -> list[str]:
     return [os.fsdecode(each) for each in entries if each]
 
 
+def _lines(root: Path, *args: str) -> list[str]:
+    """The lines that a Git command prints. `str.splitlines` would also end one at
+    U+0085, which a ref's name can hold."""
+    return [each for each in _git(root, *args).decode().split("\n") if each]
+
+
 def _inside(path: Path, folder: Path) -> bool:
     return any(_same(each, folder) for each in (path, *path.parents))
 
@@ -305,8 +311,7 @@ def _merged(root: Path) -> None:
         if not (root / name).is_file():
             raise ValueError(f"HEAD: its start record {_printed(name)} isn't on disk")
     kinds = ("refs/heads", "refs/remotes", "refs/tags")
-    listed = _git(root, "for-each-ref", "--format=%(refname)", *kinds)
-    for ref in listed.decode().splitlines():
+    for ref in _lines(root, "for-each-ref", "--format=%(refname)", *kinds):
         if not _held(root, ref) <= ours:
             raise ValueError(
                 f"{_printed(ref)}: it has a start record that HEAD doesn't, so merge "
@@ -365,7 +370,7 @@ def _git_path(root: Path, name: str) -> Path:
 
 def _commits(root: Path, *args: str) -> list[list[str]]:
     """The commits on each line that a Git command prints."""
-    return [line.split() for line in _git(root, *args).decode().splitlines()]
+    return [line.split() for line in _lines(root, *args)]
 
 
 def _lost(root: Path, tree: str) -> list[str]:
