@@ -545,9 +545,10 @@ class StoppedAgainTests(ResumeTestCase):
                     self.fresh(f"{after}-{type(error).__name__}")
                     self.cut_at(3, spends=("0.03",))
                     stopped = self.state()
+                    self.docker.calls.clear()
                     with before(place, error), self.assertRaises(type(error)):
                         self.command("--resume")
-                    self.assertEqual(self.docker.calls[0][1][0], "build")
+                    self.assertEqual(self.docker.calls, [])
                     left = self.state()
                     self.assertEqual(left["report.json"], stopped["report.json"])
                     self.assertIn("commands/0002.json", left)
