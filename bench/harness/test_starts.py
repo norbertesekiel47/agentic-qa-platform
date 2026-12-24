@@ -6,6 +6,7 @@ Git is real, in throwaway repositories that have this one's .gitignore.
 Run: uv run pytest bench/harness/test_starts.py
 """
 
+import errno
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import IO, Any, cast
 from unittest.mock import patch
 
@@ -416,6 +418,73 @@ class ClaimTests(StartsTestCase):
             starts.claim(self.root, self.head())
         self.assertEqual(done[:2], ["record", "link"])
         self.assertIn("folder", done[2:])
+
+    def test_it_is_forced_past_the_drives_own_cache_where_that_can_be_asked(
+        self,
+    ) -> None:
+        """macOS's fsync leaves the bytes there (man 2 fsync). The platform is faked:
+        one that has F_FULLFSYNC, a file system that doesn't know it, a disk that
+        fails, and a platform without it."""
+        full, real = 51, os.fsync
+
+        def drained(handle: int, command: int) -> int:
+            self.assertEqual(command, full)
+            done.append(("drained", os.fstat(handle).st_ino))
+            return 0
+
+        def refusing(number: int) -> Callable[[int, int], int]:
+            def refuses(handle: int, command: int) -> int:
+                drained(handle, command)
+                raise OSError(number, "fake-refusal")
+
+            return refuses
+
+        def synced(handle: int) -> None:
+            done.append(("synced", os.fstat(handle).st_ino))
+            real(handle)
+
+        path = self.put(self.head())
+        inodes = [each.stat().st_ino for each in (path, *path.parents[:3])]
+        both = [(how, each) for each in inodes for how in ("synced", "drained")]
+        ways: dict[str, tuple[SimpleNamespace, list[tuple[str, int]]]] = {
+            "it has it": (SimpleNamespace(F_FULLFSYNC=full, fcntl=drained), both),
+            "no such call": (
+                SimpleNamespace(F_FULLFSYNC=full, fcntl=refusing(errno.ENOTTY)),
+                both,
+            ),
+            "not supported": (
+                SimpleNamespace(F_FULLFSYNC=full, fcntl=refusing(errno.ENOTSUP)),
+                both,
+            ),
+            "it hasn't": (SimpleNamespace(), both[::2]),
+        }
+        for name, (platform, wanted) in ways.items():
+            done: list[tuple[str, int]] = []
+            with (
+                self.subTest(name),
+                patch("starts.fcntl", platform),
+                patch("starts.os.fsync", synced),
+            ):
+                starts.forced(path)
+                self.assertEqual(done, wanted)
+        broken = SimpleNamespace(F_FULLFSYNC=full, fcntl=refusing(errno.EIO))
+        with patch("starts.fcntl", broken), self.assertRaises(OSError):
+            starts.forced(path)
+
+    def test_a_record_has_its_name_once_the_drive_has_it(self) -> None:
+        done: list[str] = []
+        link = os.link
+
+        def linked(source: Path, name: Path) -> None:
+            done.append("link")
+            link(source, name)
+
+        platform = SimpleNamespace(
+            F_FULLFSYNC=51, fcntl=lambda *_: done.append("drained")
+        )
+        with patch("starts.fcntl", platform), patch("starts.os.link", linked):
+            starts.claim(self.root, self.head())
+        self.assertEqual(done, ["drained", "link", *["drained"] * 4])
 
     def test_half_a_record_dirties_nothing_and_no_reader_sees_it(self) -> None:
         def seen(*_: Path) -> None:

@@ -1,6 +1,6 @@
 """What a benchmark run writes and prints about itself: its money figures, plan,
-start marks, receipts, report and exit code (#428, bench/README.md, *Benchmark
-run*).
+commands, start marks, receipts, report and exit code (#428, bench/README.md,
+*Benchmark run*).
 
 It is pure: it starts nothing and reads no clock and no variable. A document
 holds outcomes, counts, IDs, hashes and prices. None holds a URL, error text, a
@@ -26,7 +26,8 @@ from run_inputs import Selection
 from scoring import FinishedRun, Scores
 
 type Json = dict[str, object]
-# Why the command stopped before every planned run had ended and been scored.
+# Why the command stopped before every planned run had ended and been scored. A
+# command that ended with no report, as after a kill, is `no_report` (#430).
 type Why = Literal[
     "interrupted",
     "spend_limit",
@@ -34,6 +35,7 @@ type Why = Literal[
     "switch_failed",
     "source_changed",
     "unexpected",
+    "no_report",
 ]
 type Record = BugPair | BenignPair | UnscoredPair | CleanRun
 SCHEMA_VERSION: Final = 1
@@ -208,6 +210,17 @@ def mark(start: Start, run_id: str | None) -> Json:
     return {"schema_version": SCHEMA_VERSION, **start._asdict(), "run_id": run_id}
 
 
+def command(number: int, typed: str, stop: Json | None) -> Json:
+    """One command of a run, counted from 1: its line, quoted for a shell, and the
+    stop it resumes from, None for the first."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "number": number,
+        "command": typed,
+        "stop": stop,
+    }
+
+
 def costs(calls: Iterable[CostRecord]) -> list[Json]:
     """Each priced response, as its line in `costs.jsonl`."""
     return [call.model_dump(mode="json") for call in calls]
@@ -218,15 +231,15 @@ def receipt(
     finished: FinishedRun | None,
     calls: Iterable[CostRecord],
     *,
-    seconds: float,
+    seconds: float | None,
     switch_seconds: float | None = None,
     repeats: Json | None = None,
 ) -> Json:
     """One ended run: its start mark, every field of what it showed, its time
     and its costs. `finished` is None, and every field of it null, when the
-    scorer refused the run's evidence. `repeats` is the receipt of the run it
-    repeats. `digest` is the hash of all the rest, so a changed receipt can be
-    told."""
+    scorer refused the run's evidence. `seconds` is None when a stop cut the run
+    short. `repeats` is the receipt of the run it repeats. `digest` is the hash
+    of all the rest, so a changed receipt can be told."""
     shown: Json = {each.name: None for each in fields(FinishedRun)}
     if finished is not None:
         shown = {
@@ -302,10 +315,10 @@ class Progress:
     ended_at: str | None = None
 
     def stop(self, why: Why) -> None:
-        """Note why the command ends here. Once completed nothing was stopped
-        short, so an interrupt then changes the exit code alone."""
+        """Note why the last of `commands` ends here. It has one stop, its first,
+        and none once completed: an interrupt then changes the exit code alone."""
         self.interrupted = self.interrupted or why == "interrupted"
-        if not self.completed:
+        if not self.completed and len(self.stops) < len(self.commands):
             self.stops.append({"after_run": len(self.receipts), "why": why})
 
 

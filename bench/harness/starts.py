@@ -6,6 +6,8 @@ under bench/results/starts/, finished or not. A second run needs a reason, and
 exactly one of two commands at once gets the record. A refusal is a ValueError that
 names a path, a ref, a stash entry, an app or an option, never a value."""
 
+import errno
+import fcntl
 import hashlib
 import inspect
 import json
@@ -38,6 +40,8 @@ VERSION: Final = manifest.MANIFEST.name.split(".")[1]
 # A record that isn't whole yet. The root .gitignore names the same suffix.
 PARTIAL: Final = ".partial"
 MAX_REASON: Final = 200
+# How a file system says that it doesn't know a command.
+_NOT_KNOWN: Final = (errno.ENOTTY, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL)
 
 
 def is_reason(text: str) -> bool:
@@ -418,10 +422,10 @@ def _shown(root: Path, out: Path) -> None:
 
 
 def guard(
-    root: Path, out: Path, app: str, reason: str | None
+    root: Path, out: Path, app: str, reason: str | None, *, resume: bool = False
 ) -> tuple[StartRecord, ...]:
     """`app`'s earlier runs, once nothing is hidden, both hashes match and it may run
-    (again)."""
+    (again). With `resume` no run is about to start, so `resumed` judges them instead."""
     _merged(root)
     _stashed(root)
     _in_worktrees(root)
@@ -438,8 +442,9 @@ def guard(
         )
     if not split_cases(root, app, "test"):
         raise ValueError(f"{app}: no test-split case")
-    ours = (VERSION, app)
-    earlier = tuple(each for each in records(root) if _series(each) == ours)
+    earlier = _earlier(root, app)
+    if resume:
+        return earlier
     if earlier and reason is None:
         raise ValueError(f"{app}: ran before, so it needs a --rerun-reason")
     if reason is not None and not earlier:
@@ -450,6 +455,25 @@ def guard(
             "line, with no space at either end"
         )
     return earlier
+
+
+def _earlier(root: Path, app: str) -> tuple[StartRecord, ...]:
+    """The start records of `app` on this manifest version."""
+    return tuple(each for each in records(root) if _series(each) == (VERSION, app))
+
+
+def resumed(root: Path, plan: dict[str, Any]) -> StartRecord:
+    """The start record of the run that `plan` describes, which has to be its app's
+    newest: a run that was started again is over. The records are read each time, since
+    another command can start the app meanwhile."""
+    app = plan["app"]
+    earlier = _earlier(root, app)
+    record = record_of(plan, earlier)
+    if record is None:
+        raise ValueError(f"--resume: {app}: no start record is this run's")
+    if record != earlier[-1]:
+        raise ValueError(f"--resume: {app}: it was started again after this run")
+    return record
 
 
 def next_record(
@@ -482,7 +506,7 @@ def claim(root: Path, record: StartRecord) -> None:
         with partial.open("xb") as file:
             file.write(record.content)
             file.flush()
-            os.fsync(file.fileno())
+            _sync(file.fileno())
         # Fails when the name exists, where a rename would replace the other's record.
         os.link(partial, place)
         forced(place)
@@ -502,6 +526,21 @@ def forced(path: Path) -> None:
     for place in (path, *path.parents[:3]):
         handle = os.open(place, os.O_RDONLY)
         try:
-            os.fsync(handle)
+            _sync(handle)
         finally:
             os.close(handle)
+
+
+def _sync(handle: int) -> None:
+    """Force an open file or folder to disk. On macOS `os.fsync` can leave it in the
+    drive's own cache, which F_FULLFSYNC empties (man 2 fsync). A platform or a file
+    system without that keeps the plain one."""
+    os.fsync(handle)
+    command = getattr(fcntl, "F_FULLFSYNC", None)
+    if command is None:
+        return
+    try:
+        fcntl.fcntl(handle, command)
+    except OSError as error:
+        if error.errno not in _NOT_KNOWN:
+            raise
