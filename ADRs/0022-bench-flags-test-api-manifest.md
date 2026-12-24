@@ -298,7 +298,11 @@ A clean tree at `--root` says nothing about the code that runs, or about what Gi
 
 The guard of the #374 amendment refuses every run until #389 commits the content hash. From then on, four ordinary mistakes could get past it: a stash that hides a start record, a record in another worktree, a copy of `run.py` or of a harness module, and installed packages that aren't the lock's. The guard now refuses the first three, and a documented step covers the fourth. bench/README.md's *The test split* has the refusals and the steps.
 
-**Who chose:** the factory, on 2026-12-23. Its spec writer proposed the choices below and its orchestrator accepted them. The maintainer is told of them and hasn't reviewed them.
+**Who chose:** the factory.
+- On 2026-12-23 its spec writer proposed the choices below, and its orchestrator accepted them.
+- Its builder added some during the build: comparing Git's stash list with the ref's log, judging a `bare` worktree by its folder, following a worktree's path that is itself a link, and naming the limits of `--separate-git-dir` and of reftables.
+- On 2026-12-24, after the first review, the orchestrator let these stand. It also asked for the comparison of the list with the ref itself, and for the limits on expired reflogs, a detached `HEAD` and lost worktrees.
+- The maintainer is told of all this and has reviewed none of it.
 
 ### Records held elsewhere
 
@@ -306,10 +310,10 @@ The guard of the #374 amendment refuses every run until #389 commits the content
 
 - **"On disk here", not "in `HEAD`".** Both apps' records stay uncommitted until both runs have ended. A comparison with `HEAD` would let any snapshot of the working tree stop the second app, which is why the #374 amendment turned down looking at every ref. A stopped run's own record is on disk too, so the rule leaves room for resuming it (#430).
 - **Whichever app is asked,** as for a record on another branch. The results file lists every record, and one that isn't here would be left out of it, whichever app runs next. *The cost:* the two apps can't run from two worktrees, since each would lack the other's record.
-- **Every tree of every stash entry.** An entry's own tree and its index count as well as its untracked files, because a plain `git stash` hides a record that was staged. `refs/stash` names only the newest entry, so the guard reads the ref's log, as `git stash list` does. Two gaps in that list are closed (Git 2.56.0):
-  - After `git reflog expire`, the list is empty and the ref still leads to the newest entry. The guard reads that one.
-  - Git leaves an older entry whose own commit is missing out of the list, with no message and exit 0. The guard compares the list with the lines of the log, and refuses when they differ.
-- **A folder there that can't be read is refused by name:** a link, a file, or no permission. Passing over it could hide a record, and its owner can put it right. Only a path that doesn't exist is passed over. Git's own words don't decide: it calls a worktree that it can't read `prunable`, as it does one that is gone. It also calls a checkout `bare` when `core.bare` was set there by mistake. A repository that really is bare has no such folder.
+- **Every tree of every stash entry.** An entry's own tree and its index count as well as its untracked files, because a plain `git stash` hides a record that was staged. `refs/stash` names only the newest entry, so the guard reads the ref's log, as `git stash list` does. That list can be short, with exit 0 and at most a warning (Git 2.56.0):
+  - After `git reflog expire`, it is empty, and the ref still leads to the newest entry. The guard reads that one. Nothing leads to the older ones any more, so a record in one of them goes unseen (*Limits*).
+  - It leaves out an older entry whose own commit is missing, the newest one when its line in the log is lost, and every entry when `refs/stash` is gone or broken. The guard refuses unless the list has an entry for each line of the log and starts with the ref's commit.
+- **A folder there that can't be read is refused by name:** a link, a file, or no permission. Passing over it could hide a record, and its owner can put it right. Only a path that doesn't exist is passed over. The worktree's own path is another matter: when it is a link, it is followed, as `--root` is, and nothing below it is reached through one. Git's own words don't decide: it calls a worktree that it can't read `prunable`, as it does one that is gone. It also calls a checkout `bare` when `core.bare` was set there by mistake. A repository that really is bare has no such folder.
 - **A failed Git command ends the run,** as everywhere in the guard. The number of Git commands depends on the number of stash entries and never on the number of records.
 
 ### Which file each part of the harness came from
@@ -330,8 +334,9 @@ The steps in bench/README.md run `uv sync --locked` before the first app, and st
 
 ### Limits
 
-- **Worktrees.** One whose path isn't there when the guard looks isn't read, and neither is one that `git worktree list` no longer has. Git lists a main checkout whose repository is in a folder of its own (`--separate-git-dir`) by that folder, so its records aren't found from a linked worktree. Two worktrees that start one app at the same moment don't see each other, because a record's name is taken in one checkout only.
-- **Stashes.** An entry that was dropped isn't seen. In a repository that keeps its refs in the reftable format there is no log file to count, so an older entry whose own commit is missing isn't noticed there.
+- **Worktrees.** One whose path isn't there when the guard looks isn't read, and neither is one that Git has lost track of, so that `git worktree list` no longer has it. Git lists a main checkout whose repository is somewhere else (`--separate-git-dir`, or a `.git` that is a link) by that place, so its records aren't found from a linked worktree. Two worktrees that start one app at the same moment don't see each other, because a record's name is taken in one checkout only.
+- **Stashes.** An entry that was dropped isn't seen. Once the reflogs were expired or the stash's log was deleted, neither is any entry but the newest. A stash that was exported (`git stash export`) and then cleared isn't in the list, nor is the autostash of a rebase under way. In a repository that keeps its refs in the reftable format there is no log file to count, so an older entry whose own commit is missing isn't noticed there.
+- **A detached `HEAD`.** A record that was committed on one, and that no branch, remote-tracking branch or tag has, isn't seen once another commit is checked out. The steps in bench/README.md say to commit on a branch.
 - **Installed packages.** The guard doesn't judge them, and `uv sync --locked` doesn't notice an installed file that was edited. The report names the Chromium version and no package version, and the published command doesn't show which Python ran it.
 - **Harness code.** A module that is loaded after the check isn't seen, nor one whose name no file in `bench/harness` has. `aqa_runner` and `aqa_core` are judged by their folder, so a single module inside them that came from elsewhere isn't seen either.
 - `results.py write` reads the start records of its own checkout only.
