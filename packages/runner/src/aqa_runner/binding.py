@@ -51,8 +51,16 @@ _CONTROLS = (
     "label, iframe, embed, object, audio[controls], video[controls]"
 )
 
+# An ID React's `useId` made, in a longer token, as 19.2 and later write it:
+# `_r_1_`, or `_R_1lcqH1_` where the server rendered. A hyphen may come first,
+# since an `identifierPrefix` such as `my-app-` goes inside the underscores. The
+# colons and guillemets of earlier releases are in no plain identifier (ADR-0025's
+# #456 amendment). The generator and `SCRIPT`'s `stable` both read this pattern.
+USE_ID = "[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_"
+
 ENGINE = "aqa-binding"
-SCRIPT = """(() => {
+SCRIPT = (
+    """(() => {
     const held = new Map();
     // A form's named controls override DOM properties on the form itself, in
     // every world, so page nodes are read only through prototype natives. Each
@@ -115,7 +123,7 @@ SCRIPT = """(() => {
         const box = getBoundingClientRect(e); return box.width > 0 && box.height > 0;
     };
     const stable = (s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
-        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) &&
+        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
         !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
           "hover", "open", "selected", "show"].includes(s) &&
         !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p));
@@ -250,8 +258,9 @@ SCRIPT = """(() => {
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()""".replace("$CONTROLS", json.dumps(_CONTROLS)).replace(
-    "$ROLES", json.dumps(sorted(NAMED_ROLES))
+})()""".replace("$USE_ID", USE_ID)
+    .replace("$CONTROLS", json.dumps(_CONTROLS))
+    .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
 )
 
 # A chain's last part keeping the elements that show, by the engine's own

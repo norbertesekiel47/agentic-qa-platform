@@ -255,6 +255,10 @@ def test_unlisted_copy_rule_preserves_repeats_and_documented_residuals(
         "_private",
         "1digit",
         "a:b",
+        "row-_r_1_",
+        "row-_R_2H1_",
+        "app-r_1_",
+        "row_r_text_x",
     ],
 )
 def test_copy_class_filter_agrees_with_generator_grammar(token: str) -> None:
