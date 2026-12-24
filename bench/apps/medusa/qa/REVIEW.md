@@ -91,6 +91,94 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 - **The amounts** (`update-cart`): three sweatshirts at €10.00 show a subtotal of €30.00, a discount of "- €6.00" and a total of €24.00. The sweatshirt's own line shows €24.00 too.
 - **The Go to checkout button** (`update-cart` 3) is 360×40 px at (896, 612), wholly inside the 1280×800 viewport with no scrolling.
 
+## The checkout
+
+- **All four steps are on one page, and each heading shows whichever step is open:** Shipping Address, Delivery, Payment and Review. The open step is in the address, `?step=`.
+- **The email field does have an accessible name,** "Enter a valid email address.", from its `title`. The other address fields have none, as said above, and the shipping and the billing form use the same labels. The billing City isn't required and has no test ID.
+- **An option for the shipping or the payment is a radio with another radio inside it.** The inner one has no name.
+- **The summary of the addresses** shows once the address step is closed: the shipping address, the contact and the billing address, side by side. With one address for both, the billing column says so instead of repeating it.
+- **What repeats:** "Shipping Address" is the step's heading and a column's label, and €10.00 is the sweatshirt's price, its subtotal and the price of either shipping option.
+- **An order's number, date and ID change.** The number depends on the orders and the declined cards before it, and the ID in the confirmation's address is random. No spec states one.
+- **The button that places the order has another background under the pointer,** and the click that places the order leaves the pointer there.
+
+### `checkout-address`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The address summary shows the shipping address, Greta Guest, Testvej 1, 2100, Copenhagen, DK | `text_in_target` "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" on the address summary. The column's label comes first, because the subject is the whole summary | "Copenhagen" or the name alone: it doesn't say whose address it is in. Expectation 1 again: it is the other address |
+| 1 | The address summary shows the billing address, Bruno Buyer, Musterweg 5, 10115, Berlin, DE | `text_in_target` "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" on the address summary, with the label first for the same reason | The absence of "Billing and delivery address are the same.": the wrong address could show instead. Expectation 0 again: it is the other address |
+
+### `checkout-shipping`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The payment step is open, at the address /dk/checkout?step=payment | `url_matches` `/dk/checkout\?step=payment(&\|$)` (path and query) | `text_visible` "Payment": the heading shows on every step |
+| 1 | The delivery step shows Express Shipping as the chosen method | `text_in_target` "Express Shipping" on the closed delivery step's method | An amount: both options cost €10.00. `text_visible` "Express Shipping": the open step lists it as a choice |
+
+### `guest-checkout`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The order's confirmation page is shown, at an address of the form /dk/order/&lt;order ID&gt;/confirmed | `url_matches` `/dk/order/[^/?#]+/confirmed(\?\|$)` (path) | Expectation 1 again: the words don't say where the shopper is |
+| 1 | The page says "Your order was placed successfully." | `text_visible`, the whole sentence | Expectation 0 again: a page can fail at the right address |
+| 2 | Exactly one order exists for guest@medusa.test | `probe_equals` 1 on `orders_count` | The confirmation page: it shows one order, not how many were made |
+
+### `declined-card`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page says "Your payment was declined. Please try again or use a different payment method." | `text_visible`, the whole sentence | "declined" alone. Any error message: another failure shows one too |
+| 1 | The review step is still open, at the address /dk/checkout?step=review | `url_matches` `/dk/checkout\?step=review(&\|$)` (path and query) | `text_visible` "Review": the heading shows on every step |
+| 2 | No order exists for guest@medusa.test | `probe_equals` 0 on `orders_count` | No confirmation page: an order can exist without it |
+| 3 | *(visual: deterministic)* The button that places the order is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the button. Nothing scrolls or moves the pointer first | `visible_unoccluded` on the button, or `text_visible` on its label: both pass whatever its color |
+
+### Evidence for the checkout
+On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **54 of 54 checks held**, 22 expectation checks and 32 invariant checks. The SHA, the date and the script are in the pull request that added this section.
+
+- **On the way,** the header's panel was open over the cart's page each time, 420×275 px at (836, 64). It covered nothing of the Go to checkout button, 360×40 px at (896, 461).
+- **The address summary** (`checkout-address`): its region and its part each matched one element, and each of the two texts occurs in it once, before and after a reload. "Shipping Address" is on that page twice, and "€10.00" four to six times on checkout's later steps. No check reads either alone.
+- **The method** (`checkout-shipping` 1): the closed delivery step reads "Method Express Shipping €10.00".
+- **Placing the order:** the browser's `POST /dk/checkout` answered 200 when the order was placed and when the card was declined, with no console error either time. The probe counted 1 order after `guest-checkout` and 0 after `declined-card`.
+- **The confirmation** read the same in both walks but for the time of payment. The ID in its address was another each time.
+- **The order button** (`declined-card` 3) is 141.5×48 px at (24, 649.5), wholly inside the 1280×800 viewport. The click before it had scrolled the page by 200 px. Its label's contrast is 14.68:1 with the pointer on the button, as the last click leaves it, and 21.00:1 without.
+
+
+## The account
+
+- **The sign-in form and the account's overview share one address,** `/dk/account`. So the address can't show that anyone has signed in.
+- **The password is a test secret,** `MEDUSA_CUSTOMER_PASSWORD` in `config.yaml`. Its value is in no spec and not in this file.
+- **The overview has its menu and its greeting in the page twice,** once for a phone. Only one copy shows at any width.
+- **Every saved address is a card with the same classes and test IDs,** and with the same two buttons. Only a card's own text tells it from the next. So a claim about an address names the whole address book, and its check's text is one address, from its name to its country.
+- **Edit address and Add address are two dialogs with the same test IDs.** The page holds a dialog only while it's open, outside `main`, and the address book behind it can still be read. So a check on the address book doesn't say whether a dialog has closed.
+- **An order's page has one address, whether it shows the order or says that there is none.** The address holds the order's ID.
+- **An order's status and its payment's stand side by side with the same classes.** A contract's part can't name one of them alone, so the subject is the line that holds both.
+
+### `sign-in`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page greets the customer with "Hello Astrid" | `text_visible` "Hello Astrid" | `url_matches` `/dk/account`: the sign-in form has the same address |
+| 1 | The page says "Signed in as: customer@medusa.test" | `text_visible` "Signed in as: customer@medusa.test" | Expectation 0 again: a first name doesn't say which account it is. The email alone: it is also what was typed into the form |
+
+### `manage-addresses`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The address book shows the saved address with its new city, Astrid Holm, Testvej 12, 2100, Aarhus, DK | `text_in_target` "Astrid Holm Testvej 12 2100, Aarhus DK" on the address book | "Aarhus" alone: it doesn't say whose address changed. The dialog having closed: it says that a save ended, not what was saved |
+| 1 | The address book no longer shows an address in Copenhagen | `text_in_target` on the address book, with the pattern `\A(?![\s\S]*Copenhagen)` | Expectation 0 again: a copy could show the new city beside the old address. `not_visible`: the address's card stays, and only its text changes |
+| 2 | The address book shows the second address, Maja Lindgren, Storgatan 5, 11455, Stockholm, SE | `text_in_target` "Maja Lindgren Storgatan 5 11455, Stockholm SE" on the address book | "Stockholm" alone: it says nothing of the rest. The dialog having closed, as above |
+
+### `order-history`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page says "Order number: 1" | `text_visible` "Order number: 1" | The page's address: it holds the order's ID even when the page says that the order doesn't exist |
+| 1 | The order lists the Medusa Sweatshirt in size M, with a quantity of 2 | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
+| 2 | *(visual: deterministic)* The order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
+
+### Evidence for the account
+On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this file.
+
+- **The dialogs** (`manage-addresses`): while either is open, there is one city field, one country list and one Save button in the page, and no dialog in `main`. A dialog was gone within 0.4 s of its save being answered.
+- **The address book** (`manage-addresses`): the saved address stays first, and the second comes after it.
+- **The contracts' subjects:** the address book, the table of the order's items and the status line are one element each.
+- **The order's status** (`order-history` 2): the line measures 7.73:1, with the pointer where the last click left it and with the pointer in the page's corner. The order's status measured alone gives the same ratio.
+- **Accessible names:** no field of the Add address dialog has one. In the sign-in form only the email has one, from its title: "Enter a valid email address."
+- **What outlives a reset:** a browser that is still signed in shows the address book from before the reset, also when the page is loaded again. A new sign-in shows the seeded one.
+
 ## Countries, search and categories
 
 - **The header and the footer are inside the page's main part.** The footer lists every category by name on each page, so a claim about a category's name says which element holds it.

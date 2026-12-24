@@ -1,3 +1,4 @@
+import { benchFlag } from "@lib/bench-flags"
 import { login } from "@lib/data/customer"
 import { LOGIN_VIEW } from "@modules/account/templates/login-template"
 import ErrorMessage from "@modules/checkout/components/error-message"
@@ -55,7 +56,8 @@ const Login = ({ setCurrentView }: Props) => {
           data-testid="login-error-message"
         />
         <SubmitButton data-testid="sign-in-button" className="w-full mt-6">
-          Sign in
+          {/* medusa-benign-008 (ADR-0022 flag): the button has another label. */}
+          {benchFlag("6pl0") ? "Continue" : "Sign in"}
         </SubmitButton>
       </form>
       <span className="text-center text-ui-fg-base text-small-regular mt-6">
