@@ -88,6 +88,7 @@ SCRIPT = """(() => {
     const getRootNode = native("Node", "getRootNode"), parentNode = native("Node", "parentNode");
     const assignedSlot = native("Element", "assignedSlot"), host = native("ShadowRoot", "host");
     const fits = native("Element", "matches"), getAttribute = native("Element", "getAttribute");
+    const closest = native("Element", "closest");
     const inputLabels = native("HTMLInputElement", "labels");
     const buttonLabels = native("HTMLButtonElement", "labels");
     const labelled = native("HTMLLabelElement", "control");
@@ -215,6 +216,10 @@ SCRIPT = """(() => {
         if (body === "copies") return copies(root);
         const colon = body.indexOf(":");
         const verb = body.slice(0, colon);
+        if (verb === "nearest") {
+            const up = parentElement(root), a = up && closest(up, body.slice(colon + 1));
+            return a ? [a] : [];
+        }
         const [token, region, part, leaf] = body.slice(colon + 1).split("|");
         if (verb === "hold") { held.set(token, root); return []; }
         if (verb === "drop") { held.delete(token); return []; }
@@ -259,6 +264,12 @@ SHOWN = f"{ENGINE}=shown:"
 # included, as a query from the page does; one that doesn't starts from the
 # filtered element and sees only what is under it.
 DOCUMENT = f"{ENGINE}=document:"
+
+
+def nearest(css: str) -> str:
+    """A chain's first part, inside a filter: the nearest element around the
+    filtered one, in its own tree, that `css` matches, or nothing."""
+    return f"{ENGINE}=nearest:{css}"
 
 
 class UnregisteredEngineError(RuntimeError):

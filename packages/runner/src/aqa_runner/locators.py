@@ -7,7 +7,7 @@ which the executor and the assertions' evaluation share."""
 
 import re
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, overload
 
@@ -34,6 +34,7 @@ from aqa_runner.binding import (
     HeldRegion,
     held_region,
     label_for_click,
+    nearest,
     same_element,
 )
 
@@ -215,10 +216,28 @@ def css_query(root: Page | PlaywrightLocator, locator: ByCss) -> PlaywrightLocat
     found = root.locator(f"css={locator.css}")
     if locator.holds_value is not None:
         found = found.locator(f"internal:has-text={holding(locator.holds_value.value)}")
-    for words in locator.holds_text or ():
+    return _holding_each(found, locator.holds_text or ())
+
+
+def _holding_each(found: PlaywrightLocator, texts: Sequence[str]) -> PlaywrightLocator:
+    """Those of `found` that hold every one of `texts` (`css_query`)."""
+    for words in texts:
         inside = found.page.locator("css=:scope, *")
         found = found.filter(has=inside.locator(f"internal:has-text={holding(words)}"))
     return found
+
+
+def in_its_row(found: PlaywrightLocator, locator: Locator) -> PlaywrightLocator:
+    """Of the elements `locator` `found`, when its scope holds a row's text,
+    only those in no row inside that one (ADR-0025's #434 amendment): the
+    nearest element around each that the scope's css matches holds every run
+    too. The scope being the one element there that does, it is the scope, and
+    not a row of the same css inside it, such as a reply in a comment."""
+    scope = locator.scope
+    if not isinstance(scope, ByCss) or scope.holds_text is None:
+        return found
+    around = found.page.locator(nearest(scope.css))
+    return found.filter(has=_holding_each(around, scope.holds_text))
 
 
 def _query(
@@ -256,7 +275,9 @@ async def _scoped(
 ) -> PlaywrightLocator | Literal["no scope", "outside region"]:
     """`locator`'s query inside its scope under `root`, or `"no scope"` when
     the scope doesn't resolve to exactly one element there. A scope is judged
-    as an assertion's target is, so it never sees hidden elements by role.
+    as an assertion's target is, so it never sees hidden elements by role, and
+    counted before it is asked whether it is in its own row (`in_its_row`), so
+    that a row inside it that holds the same runs makes two.
     Inside a held region, each scope's element must be in it too: a `:scope`
     sibling selector can reach past the region root."""
     if locator.scope is None:
@@ -276,7 +297,7 @@ async def _scoped(
         finally:
             for element in found:
                 await element.dispose()
-    return _query(scope, locator, hidden=hidden)
+    return _query(in_its_row(scope, locator.scope), locator, hidden=hidden)
 
 
 # A wrapped link's bounding-box center can fall between its pieces, and
@@ -367,6 +388,7 @@ async def _match(
     query = await _scoped(root, locator, held, hidden=negative)
     if isinstance(query, str):
         return query
+    query = in_its_row(query, locator)
     if negative:
         # A negative check counts what is on screen: a role locator sees past
         # the accessibility tree (aria-hidden), and only visible matches
