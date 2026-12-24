@@ -1,0 +1,532 @@
+"""Tests for results_table.py: a results file's Markdown, from its JSON alone (#374).
+
+`document` is a made-up results file. Its numbers measure nothing.
+
+Run: uv run pytest bench/harness/test_results_table.py
+"""
+
+import json
+import re
+import string
+import unittest
+from typing import Any
+
+import manifest
+import results_table
+from results_table import escaped, render
+
+COMMIT = "c" * 40
+RATE = {
+    "measured": True,
+    "count": 1,
+    "total": 3,
+    "point": 1 / 3,
+    "lower": 0.0615,
+    "upper": 0.7923,
+    "method": "Wilson score",
+    "sidedness": "two-sided",
+    "level": "95%",
+    "assumption": None,
+}
+COUNT = {"measured": True, "count": 0, "total": 2}
+MEDIAN = {
+    "measured": True,
+    "heals": 3,
+    "median": "0.03",
+    "lower": "0.01",
+    "upper": "0.05",
+    "degenerate": False,
+    "resamples": 10_000,
+    "seed": 374,
+    "method": "percentile bootstrap of the median",
+    "sidedness": "two-sided",
+    "level": "95%",
+}
+
+
+def unmeasured(reason: str) -> dict[str, object]:
+    return {"measured": False, "reason": reason}
+
+
+def figures() -> dict[str, Any]:
+    detection = {"detected": RATE, "exact_match": RATE, "invariants_only": COUNT}
+    rates = {"heal_accuracy": RATE, "false_positives": RATE, "off_target": COUNT}
+    return detection | rates | {"median_heal_cost": MEDIAN}
+
+
+def run(start: int | None) -> dict[str, Any]:
+    healer = {
+        "provider": "anthropic",
+        "model": "claude-x",
+        "effort": None,
+        "fallback": None,
+    }
+    return {
+        "commands": ["bench/harness/run.py shop --split test"],
+        "machine": {"os": "Fake 1.0", "architecture": "arm64", "chromium": "149.0.1.2"},
+        "models": {"healer": healer},
+        "price_map": "abc123",
+        "hashes": {"manifest": "sha256:" + "a" * 64},
+        "spent_usd": "0.09",
+        "source_unchanged": True,
+        "stops": [],
+        "exit": 0,
+        "ended_at": "2026-12-23T10:00:00Z",
+        "cases": {"bugs": 3, "benign": 1},
+        "specs": 2,
+        "start": start,
+    }
+
+
+def miss(case: str | None, spec: str, expected: Any, **given: Any) -> dict[str, Any]:
+    found: dict[str, Any] = {"outcome": "passed", "expectations": [], "invariants": []}
+    found |= {"every_check_decided": True, "every_page_settled": True}
+    place = {"app": "shop", "case": case, "spec": spec, "run": 4}
+    return place | {"expected": expected, "given": found | given}
+
+
+def start(number: int, reason: str | None) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "app": "shop",
+        "manifest": "v1",
+        "number": number,
+        "commit": COMMIT,
+        "plan": "sha256:" + "b" * 64,
+        "reason": reason,
+        "started_at": f"2026-12-2{number}T09:00:00Z",
+    }
+
+
+def document() -> Any:
+    """A test-split file with something in every list, no two parts of it one object."""
+    return json.loads(json.dumps(_document()))
+
+
+def _document() -> dict[str, Any]:
+    violated = {
+        "verdict": "expectation_violated",
+        "expectations": [0, 2],
+        "invariants": ["js_exceptions"],
+    }
+    drift = {"verdict": "drift_consistent", "expectations": [], "invariants": []}
+    finding = {"outcome": "expectation_violated", "expectations": [1]}
+    categories = {
+        name: {
+            key: unmeasured("There was no bug to detect")
+            for key in ("detected", "exact_match", "invariants_only")
+        }
+        for name in manifest.CATEGORIES
+    }
+    found = figures()
+    categories["functional"] = {name: found[name] for name in categories["functional"]}
+    return {
+        "schema_version": 1,
+        "date": "2026-12-23",
+        "split": "test",
+        "commit": COMMIT,
+        "manifest": {"version": "v1", "hash": "sha256:" + "a" * 64},
+        "freeze": {"split": "d" * 64, "content": None},
+        "apps": {"given": ["shop"], "missing": []},
+        "runs": {"shop": run(2)},
+        "starts": [start(1, None), start(2, "Power cut")],
+        "figures": {
+            "total": figures(),
+            "by_app": {"shop": figures()},
+            "by_category": categories,
+            "flake": unmeasured("No flake yet"),
+            "replay_time": unmeasured("No time yet"),
+            "strict_replay_cost": unmeasured("No cost yet"),
+        },
+        "verified": unmeasured("No verified table yet"),
+        "pairs": [],
+        "misses": {
+            "bugs_not_detected": [
+                miss(
+                    "shop-bug-001",
+                    "alpha",
+                    violated,
+                    outcome="inconclusive",
+                    every_check_decided=False,
+                    every_page_settled=False,
+                )
+            ],
+            "bugs_not_matched_exactly": [
+                miss(
+                    "shop-bug-002",
+                    "beta",
+                    violated,
+                    **finding,
+                    invariants=["console_errors", "http_5xx"],
+                )
+            ],
+            "changes_not_repaired": [miss("shop-benign-001", "beta", drift)],
+            "clean_app_findings": [miss(None, "alpha", None, **finding)],
+            "off_target_findings": [miss("shop-bug-001", "beta", None, **finding)],
+        },
+        "repeated": [
+            {
+                "app": "shop",
+                "case": None,
+                "spec": "beta",
+                "runs": [2, 3],
+                "outcomes": ["unreachable", "passed"],
+            }
+        ],
+        "unanswered": [{"app": "shop", "case": "shop-bug-002", "spec": "alpha"}],
+        "model_checked": [{"app": "shop", "case": "shop-bug-001", "spec": "twin"}],
+    }
+
+
+NO_CASE = "| not measured | none | not measured | none | not measured | There was no bug to detect |"
+HOW = "Wilson score, two-sided, 95%"
+RATED = f"1 of 3 (33.3%) | 6.2% to 79.2% | {HOW} |"
+COUNTED = "0 of 2 | none | A plain count, so it has no interval |"
+COST = "0.03 USD over 3 attempts | 0.01 to 0.05 USD | percentile bootstrap of the median, two-sided, 95%, 10000 resamples, seed 374 |"
+# The whole outline, so a changed word or a lost blank line shows.
+WHOLE = f"""# Benchmark results: test split, 2026-12-23
+
+Written by `bench/harness/results.py` from `2026-12-23-cccccccccccc-test.json`. Don't edit this file by hand.
+
+These cases are kept out of all tuning. The test split is meant to be run once for each app and version of the benchmark; *Runs of the test split* below lists every run.
+
+## What was measured
+
+The tool checks a web app against specs: short tests written in plain English. To measure it, known changes were switched on one at a time in a copy of an open-source app, every spec was run each time, and the tool's answers were compared with the right ones, which were written down beforehand.
+
+- **Bug:** a planted fault that makes something a spec expects untrue. The tool should report a problem.
+- **Harmless change:** the page changes, but everything the specs expect is still true. The tool should repair its script and pass.
+- **Clean app:** nothing is switched on. The tool should report nothing.
+
+| App | Bugs | Harmless changes | Specs |
+|---|---|---|---|
+| shop | 3 | 1 | 2 |
+| All apps | 3 | 1 | 2 |
+
+## Results
+
+An interval shows how far the true rate could plausibly be from the measured one. Few cases make a wide interval.
+
+| What | Apps | Result | Interval | How the interval was computed |
+|---|---|---|---|---|
+| Bugs detected | All apps | {RATED}
+| Bugs detected | shop | {RATED}
+| Bugs matched exactly | All apps | {RATED}
+| Bugs matched exactly | shop | {RATED}
+| Detected bugs found only by a general page check | All apps | {COUNTED}
+| Detected bugs found only by a general page check | shop | {COUNTED}
+| Harmless changes repaired | All apps | {RATED}
+| Harmless changes repaired | shop | {RATED}
+| False alarms on the clean app | All apps | {RATED}
+| False alarms on the clean app | shop | {RATED}
+| Problems reported by other specs | All apps | {COUNTED}
+| Problems reported by other specs | shop | {COUNTED}
+| Median model cost of a repair attempt | All apps | {COST}
+| Median model cost of a repair attempt | shop | {COST}
+| Unreliable replays | All apps | not measured | none | No flake yet |
+| Time for a 10-step replay | All apps | not measured | none | No time yet |
+| Model cost of a plain replay | All apps | not measured | none | No cost yet |
+
+- **Detected:** at least one spec failed on something the bug was known to break.
+- **Matched exactly:** in every spec listed for the bug, the tool gave exactly the known answer, and every other check passed.
+- **General page check:** an error the page raised, a failed server request or a broken image, not something the spec's text expects.
+- **Repaired:** in every spec listed for the change, the tool noticed it, found the element again, and every expectation then passed. Passing without a repair counts as a miss.
+- **Problems reported by other specs:** reports by specs that the change wasn't listed under. They may be real effects that nobody listed.
+- **Repair attempt:** any run that called a paid model, whether or not the repair worked.
+
+[bench/README.md](../README.md#what-the-results-must-say) lists the limits to read with these numbers.
+
+## Bugs by category
+
+| Category | Detected | Interval | Matched exactly | Interval | Found only by a general page check | How the intervals were computed |
+|---|---|---|---|---|---|---|
+| functional | 1 of 3 (33.3%) | 6.2% to 79.2% | 1 of 3 (33.3%) | 6.2% to 79.2% | 0 of 2 | {HOW} |
+| visual {NO_CASE}
+| backend_5xx {NO_CASE}
+| js_error {NO_CASE}
+| broken_flow {NO_CASE}
+| data_display {NO_CASE}
+
+## Misses
+
+Look a case up by its ID in `bench/manifest.v1.json`. Expectations are numbered from 0, in the spec file's order.
+
+### Bugs not detected
+| Case | Spec | Should have been | The tool said |
+|---|---|---|---|
+| shop-bug-001 | alpha | expectation_violated: expectation 0, 2; js_exceptions | inconclusive; not every check was decided; a page was still loading |
+
+### Bugs detected but not matched exactly
+| Case | Spec | Should have been | The tool said |
+|---|---|---|---|
+| shop-bug-002 | beta | expectation_violated: expectation 0, 2; js_exceptions | expectation_violated: expectation 1; console_errors, http_5xx |
+
+### Harmless changes not repaired
+| Case | Spec | Should have been | The tool said |
+|---|---|---|---|
+| shop-benign-001 | beta | drift_consistent | passed |
+
+### False alarms on the clean app
+| Case | Spec | The tool said |
+|---|---|---|
+| clean app | alpha | expectation_violated: expectation 1 |
+
+### Problems reported by other specs
+| Case | Spec | The tool said |
+|---|---|---|
+| shop-bug-001 | beta | expectation_violated: expectation 1 |
+
+## Listed apart
+
+### Runs repeated because the first gave no answer
+The repeat is the one that counts in the figures.
+
+| Case | Spec | First run | Repeat |
+|---|---|---|---|
+| clean app | beta | unreachable | passed |
+
+### Specs that gave no answer twice, where none was expected
+These are in no figure.
+
+- shop-bug-002: alpha
+
+### Checks that a model makes
+These are in no figure above. They count only in a table of their own: not measured: No verified table yet.
+
+- shop-bug-001: twin
+
+## How it was run
+
+### shop
+- Commit: `{COMMIT}`
+- Command: bench\\/harness\\/run\\.py shop \\-\\-split test
+- Machine: Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2
+- Models: healer: claude\\-x (anthropic), effort none, fallback none
+- Price list: abc123
+- Spent on models: 0.09 USD
+- Stops: none
+
+### Runs of the test split
+| App | Run | Started | Commit | In this file | Reason for running again |
+|---|---|---|---|---|---|
+| shop | 1 | 2026-12-21T09:00:00Z | `{COMMIT}` | no | none |
+| shop | 2 | 2026-12-22T09:00:00Z | `{COMMIT}` | yes | Power cut |
+
+### Fingerprints
+- Case list (`bench/manifest.v1.json`): `sha256:{"a" * 64}`
+- Split: `{"d" * 64}`
+- Test cases, their specs and their checks: not frozen yet
+
+## What the tool's answers mean
+| Answer | Meaning |
+|---|---|
+| `passed` | Everything the spec expects was true |
+| `drift_consistent` | The page had changed. The tool repaired its script, and everything the spec expects was true |
+| `expectation_violated` | Something the spec expects was false, or a general page check failed. The tool reports a problem |
+| `inconclusive` | The tool couldn't tell |
+| `non_resumable` | The run stopped at an action it couldn't safely repeat |
+| `no_sandbox`, `reset_unsafe`, `unreachable`, `record_error`, `no_response`, `egress_blocked` | No answer: the run couldn't be started or finished |
+"""
+
+
+def rows(text: str, first: str) -> list[list[str]]:
+    """The cells of each table row that starts with `first`, split where an unescaped
+    pipe is."""
+    lines = [line for line in text.splitlines() if line.startswith(f"| {first} |")]
+    return [
+        [cell.strip() for cell in re.split(r"(?<!\\)\|", line)[1:-1]] for line in lines
+    ]
+
+
+class RenderTests(unittest.TestCase):
+    def test_the_whole_file_follows_the_outline(self) -> None:
+        self.maxDiff = None
+        self.assertEqual(render(document()), WHOLE)
+
+    def test_the_text_depends_on_what_the_json_holds_alone(self) -> None:
+        found = json.loads(json.dumps(document(), sort_keys=True))
+        self.assertEqual(render(found), render(json.loads(json.dumps(found))))
+
+    def test_a_dev_file_says_that_its_numbers_are_development_ones(self) -> None:
+        found = document() | {"split": "dev", "starts": None}
+        found["apps"]["missing"] = ["conduit"]
+        found["runs"]["shop"]["source_unchanged"] = False
+        text = render(found)
+        opening = text.split("## What was measured")[0].strip().split("\n\n")
+        self.assertEqual(
+            opening[0], "# Benchmark results: development split, 2026-12-23"
+        )
+        self.assertEqual(
+            opening[2:],
+            [
+                (
+                    "**These are development numbers.** The tool is tuned on these "
+                    "cases, so they are not published as results."
+                ),
+                "**conduit is not in this file.** None of the figures below covers it.",
+                (
+                    "**The source changed while shop was running,** so its numbers "
+                    "can't be tied to the commit."
+                ),
+            ],
+        )
+        self.assertNotIn("Runs of the test split", text)
+
+    def test_an_empty_list_prints_none(self) -> None:
+        found = document() | {"repeated": [], "unanswered": [], "model_checked": []}
+        found["misses"] = {kind: [] for kind in found["misses"]}
+        self.assertEqual(render(found).splitlines().count("None."), 8)
+
+    def test_every_interval_is_described_by_its_own_figures_words(self) -> None:
+        """A changed word in the JSON changes its own row and no other."""
+        rates = {
+            "Bugs detected": "detected",
+            "Bugs matched exactly": "exact_match",
+            "Harmless changes repaired": "heal_accuracy",
+            "False alarms on the clean app": "false_positives",
+            "Median model cost of a repair attempt": "median_heal_cost",
+        }
+        before = render(document())
+        for title, key in rates.items():
+            for word in ("method", "sidedness", "level"):
+                with self.subTest(title, word=word):
+                    found = document()
+                    figure = found["figures"]["by_app"]["shop"][key]
+                    self.assertIn(figure[word], rows(before, title)[1][4])
+                    figure[word] = "another word"
+                    after = render(found)
+                    self.assertIn("another word", rows(after, title)[1][4])
+                    self.assertEqual(after.count("another word"), 1)
+
+    def test_a_categorys_intervals_are_described_by_their_own_words(self) -> None:
+        for key in ("detected", "exact_match"):
+            for word in ("method", "sidedness", "level"):
+                with self.subTest(key, word=word):
+                    found = document()
+                    figure = found["figures"]["by_category"]["functional"][key]
+                    figure[word] = "another word"
+                    how = rows(render(found), "functional")[0][6]
+                    self.assertIn("another word", how)
+                    self.assertIn(HOW, how)
+
+    def test_a_category_whose_bugs_were_all_missed_says_what_is_not_measured(
+        self,
+    ) -> None:
+        found = document()
+        category = found["figures"]["by_category"]["functional"]
+        category["invariants_only"] = unmeasured("No bug was detected")
+        cells = rows(render(found), "functional")[0]
+        self.assertEqual(cells[5:], ["not measured", f"{HOW}; No bug was detected"])
+
+    def test_an_intervals_assumption_is_said_beside_it(self) -> None:
+        found = document()
+        found["figures"]["total"]["detected"]["assumption"] = "independent replays"
+        how = rows(render(found), "Bugs detected")[0][4]
+        self.assertEqual(how, f"{HOW}; assumes independent replays")
+
+    def test_a_median_of_equal_costs_has_no_interval(self) -> None:
+        found = document()
+        found["figures"]["total"]["median_heal_cost"] |= {
+            "degenerate": True,
+            "lower": None,
+            "upper": None,
+            "heals": 1,
+        }
+        self.assertEqual(
+            rows(render(found), "Median model cost of a repair attempt")[0][2:],
+            [
+                "0.03 USD over 1 attempts",
+                "none",
+                "Every attempt cost the same, so there is no interval",
+            ],
+        )
+
+    def test_each_command_model_and_stop_of_a_run_is_shown(self) -> None:
+        found = document()
+        shop = found["runs"]["shop"]
+        shop["commands"].append("again")
+        shop["models"]["vision"] = {
+            "provider": "openai",
+            "model": "other",
+            "effort": "low",
+            "fallback": "third",
+        }
+        shop["stops"] = [
+            {"after_run": 3, "why": "interrupted"},
+            {"after_run": 5, "why": "spend_limit"},
+        ]
+        lines = render(found).splitlines()
+        self.assertIn("- Command: again", lines)
+        self.assertIn(
+            "- Stops: after run 3: interrupted, after run 5: spend_limit", lines
+        )
+        self.assertIn(
+            "- Models: healer: claude\\-x (anthropic), effort none, fallback none; "
+            "vision: other (openai), effort low, fallback third",
+            lines,
+        )
+
+
+class EscapeTests(unittest.TestCase):
+    TYPED = (
+        "| a | [b](http://c.test) <b>d</b> `e` *f* _g_ # h ![i](j) \\| k & l ~m~",
+        "\\",
+        "ends with \\",
+        "| --- |",
+        "<https://c.test>",
+        "café, 漢字",
+    )
+
+    def read(self, cell: str) -> str:
+        """What a reader sees: every ASCII punctuation character has to be escaped."""
+        left = re.sub(r"\\[!-/:-@\[-`{-~]", "", cell)
+        self.assertFalse(set(left) & set(string.punctuation), left)
+        return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", cell)
+
+    def test_a_reason_shows_as_typed_and_adds_no_cell_link_or_line(self) -> None:
+        plain = render(document())
+        for typed in self.TYPED:
+            with self.subTest(typed):
+                found = document()
+                found["starts"][1]["reason"] = typed
+                text = render(found)
+                self.assertEqual(len(text.splitlines()), len(plain.splitlines()))
+                line = next(
+                    line
+                    for line in text.splitlines()
+                    if line.startswith("| shop | 2 |")
+                )
+                cell = line.removesuffix(" |").split(" | yes | ", 1)[1]
+                self.assertEqual(self.read(cell), typed)
+
+    def test_every_free_text_is_escaped(self) -> None:
+        typed = "[x](y)|\n<z>"
+        shown = "\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"
+        found = document()
+        shop = found["runs"]["shop"]
+        shop["commands"] = [typed]
+        shop["machine"] = dict.fromkeys(shop["machine"], typed)
+        names = ("provider", "model", "effort", "fallback")
+        shop["models"] = {typed: dict.fromkeys(names, typed)}
+        shop["price_map"] = typed
+        text = render(found)
+        self.assertEqual(text.count(shown), 1 + 3 + 5 + 1)
+        self.assertNotIn(typed, text)
+
+    def test_a_character_that_does_not_print_shows_as_its_code(self) -> None:
+        for typed, shown in {
+            "\n": "\\u000a",
+            "\x1b": "\\u001b",
+            "\u00a0": "\\u00a0",
+            "\u202e": "\\u202e",
+            "\U000e0001": "\\udb40\\udc01",
+            "\ud800": "\\ud800",
+        }.items():
+            with self.subTest(shown):
+                self.assertEqual(escaped(typed), shown)
+
+
+class NameTests(unittest.TestCase):
+    def test_the_name_has_the_date_the_commit_and_the_split(self) -> None:
+        name = results_table.file_name(document())
+        self.assertEqual(name, "2026-12-23-cccccccccccc-test")

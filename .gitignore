@@ -29,3 +29,6 @@ graft/
 
 # The spike's local MicroVM zips (spikes/hosted-chromium/package.sh)
 /spikes/hosted-chromium/build/
+
+# A start record of the benchmark's test split that isn't whole yet (bench/harness/starts.py)
+/bench/results/starts/*.partial

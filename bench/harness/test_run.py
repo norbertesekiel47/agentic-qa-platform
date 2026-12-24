@@ -17,8 +17,9 @@ import subprocess
 import threading
 import unittest
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, fields
+from datetime import UTC, datetime
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -46,6 +47,7 @@ from aqa_runner.run_record import COSTS, STEPS, RunRecord
 from aqa_runner.strict_replay import Replayed, StrictRun
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import BaseTool
+from machine import Machine
 from pilot import Source
 from playwright.async_api import Error as PlaywrightError
 from pydantic import BaseModel
@@ -59,6 +61,7 @@ KEY = "fake-provider-key"
 MODEL = "claude-sonnet-5-5"
 SOURCE = Source("c" * 40, "t" * 40, False)
 MOVED = SOURCE._replace(commit="d" * 40)
+MACHINE = Machine("Fake 1.0", "fake64", "149.0.1.2")
 # A million tokens cost a dollar, so a test can say what a response costs.
 PRICED = {
     MODEL: {
@@ -248,7 +251,12 @@ class RunTestCase(unittest.TestCase):
         with redirect_stdout(shown), redirect_stderr(shown):
             try:
                 code = run.main(
-                    [*argv, *extra], self.docker, self.source, self.client, self.runs
+                    [*argv, *extra],
+                    self.docker,
+                    self.source,
+                    self.client,
+                    self.runs,
+                    machine=lambda: MACHINE,
                 )
             except SystemExit as error:  # argparse refuses this way
                 code = cast(int, error.code)
@@ -319,9 +327,35 @@ class FullRunTests(RunTestCase):
         added = {
             *("runs", "unfinished", "pairs", "scores", "spent_usd", "completed"),
             *("stops", "source_unchanged", "switched_back_seconds", "exit"),
+            *("commands", "ended_at"),
         }
         self.assertLessEqual(added, report.keys())
         return {name: value for name, value in report.items() if name not in added}
+
+    def test_the_report_says_where_when_and_by_what_command_it_was_made(self) -> None:
+        typed = ["bench/harness/run.py", "conduit", "--split", "dev"]
+        typed += ["--out", "out dir/x", "--max-usd", "5"]
+        before, root = datetime.now(UTC).replace(microsecond=0), str(self.bench.root)
+        with (
+            patch("sys.argv", [*typed, "--root", root]),
+            redirect_stdout(StringIO()),
+            chdir(root),
+        ):
+            self.bench.save()
+            fakes = (self.docker, self.source, self.client, self.runs)
+            self.runs.out = self.out = Path("out dir/x")
+            self.assertEqual(run.main(None, *fakes, machine=lambda: MACHINE), 0)
+            report = self.document("report.json")
+        self.assertEqual(
+            report["commands"],
+            [f"{' '.join(typed[:4])} --out 'out dir/x' --max-usd 5 --root {root}"],
+        )
+        self.assertRegex(report["ended_at"], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+        ended = datetime.fromisoformat(report["ended_at"])
+        self.assertTrue(before <= ended <= datetime.now(UTC))
+        self.assertEqual(report["machine"], MACHINE._asdict())
+        self.assertEqual(report["freeze"], {"split": None, "content": None})
+        self.assertIsNone(report["rerun_reason"])
 
     def test_the_scores_are_what_score_gives_for_the_receipts(self) -> None:
         self.runs.ends = {

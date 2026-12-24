@@ -229,3 +229,67 @@ Two stacks ran side by side on 2026-12-23, on ports 4200 and 4210. `verify_brows
 
 - **The check walks one path:** home, the store, the T-shirt's page, **Add to cart**, the cart, checkout's first step and the sign-in page. It doesn't visit checkout's later steps, the order's confirmation, the signed-in account pages, search, the categories, the fixed texts (shipping, returns, contact, privacy and terms), the 404 page, or the agent-facing routes.
 - **It compares requests, console messages and script elements as sets.** An extra request to an address that the clean walk also asks for would go unseen, and so would a second inline script with no attributes.
+
+## Amendment (2026-12-23): what the content hash covers, and how the test split runs once (#374)
+
+The 2026-12-10 amendment (D2) asks for a content hash over the test split's cases, and for a runner that refuses `--split test` except from a clean commit whose hashes match, once per manifest version. It leaves open which files are "their toggle checks", where the hash lives, and what counts as a run. `bench/harness/freeze.py` and `bench/harness/starts.py` settle them. bench/README.md's *The test split* has every refusal and the steps.
+
+### The content hash (reading 1)
+
+It covers each test-split case's whole manifest row, the spec files those rows name, `toggle_checks.py` with every harness file it imports, and `checks.Dockerfile` with every file it copies in. It belongs in `bench/manifest.v1.content.sha256`, which #389 commits.
+
+- **The files are found by reading the code, never from a list.** The walk follows every import, inside a function too. It refuses what it can't follow: an import of a folder in `bench/harness` or of anything there that isn't one plain `.py` file, code loaded by name (`importlib`, `runpy`, `__import__`, `exec`, `eval`), a file read (`open`, `read_text`, `read_bytes`), and a `COPY` or `ADD` that isn't of one plain file. A test copies only the found files to an empty folder and runs the checks' `--list` there. The same test fails when one of them is missing.
+  - Turned down: a list of files. A new helper that nobody adds to it would leave the hash without a sign.
+- **The checks image's Dockerfile and requirements are in it,** because they choose the browser that answers. The cost: an update of Playwright after the freeze needs new toggle evidence and a new hash before the test split can run.
+- **Left out on purpose:**
+  - `toggle.py`, `flags.py` and `chromium-seccomp.json`. They start the checks and can't turn "clean" into "planted".
+  - The compiled scripts. The hash of a run's plan covers them.
+  - The apps' own code, their planted changes and their `qa/config.yaml`. D2 doesn't list them. The commit that a results file names pins them, but the hash doesn't show a change made to them after the freeze.
+- **What it can't see.** The walk reads names, so code that hides one, or that changes `sys.path`, gets past it. So does a harness file that is read through a library call (`add_init_script(path=…)`), run with `subprocess`, or mounted by the Dockerfile (`RUN --mount=type=bind`). Nothing does any of these today.
+
+### What counts as a run (reading 2)
+
+A run is counted per app and manifest version, from the moment its start record is in place, finished or not. The record is one file in `bench/results/starts/`, committed with the results.
+
+- **Per app,** where D2 says once per manifest version. The command runs one app, so a count for both would make the second app's first run a rerun with a reason.
+- **From the start.**
+  - Turned down: counting only committed results. A run that was stopped after its first bad answers would leave no sign.
+  - A run counts even if Docker then fails. A later moment would need a rule for how much of a run may be seen for free. The steps in bench/README.md say to check the stack first.
+- **A second run needs `--rerun-reason`,** and the results file shows every record. The same reason from the same source is refused, because two runs with one plan would leave a report that belongs to both. "Power cut" twice has to say what was different.
+- **Exactly one of two commands gets the record.** The whole record is written to a temporary file, forced to disk, and linked to its final name, which fails when the name exists. The loser never takes the next number.
+  - Turned down: writing the record in place, where another command can read half of it; and a rename, which replaces the other command's record.
+- **One bad file in the folder, or a missing number, stops both apps.** Nobody can tell which app a bad file belonged to, and a missing number means that a record was deleted.
+
+### Which tree is clean
+
+The clean-tree check on the test split leaves out an untracked file of `bench/results/starts/` when it is a regular file reached through no link, its name matches what is in it, its bytes are exactly what the command writes, and its commit is `HEAD`. Anything else there makes the tree dirty, and so does a record that is staged, or committed and then changed or deleted.
+
+- **Why.** Both apps have to run at one commit. Without this, the first app's record would stop the second app's run, and committing the record would move the commit.
+- **Each reading makes one `git status` call,** so a record that appears while the other app runs can't look like a change. The dev split and the pilot keep the check they had.
+- Turned down:
+  - leaving out the whole folder, which would hide an edited record or any other file in it;
+  - ignoring the records in Git, which would make it easy never to commit one;
+  - counting every uncommitted record as a change. The same app is refused without that, as a second run, and the other app would be stopped for nothing.
+
+### Which code runs, and what a clean tree hides
+
+A clean tree at `--root` says nothing about the code that runs, or about what Git was told not to show. So the guard also refuses:
+
+- **Code from another checkout.** The harness that runs, and the `aqa_runner` and `aqa_core` it loaded, must be the ones in `--root`. This repository has several worktrees, so another one's command or Python environment is an easy mistake. The report would name a commit that didn't make its numbers, and the app's one run would be spent.
+  - Each part must be at its own place in the checkout, not only somewhere below its root: worktrees are often inside the main checkout.
+  - Turned down: having `results.py` find this out from the report. By then the run is spent.
+- **What `git status` can hide:** a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, and a hash file that Git ignores. Once none is there, each hash file on disk is the committed one.
+- **A start record that Git has and this checkout doesn't:** one in `HEAD` that is gone from the disk, or one that a branch, a remote-tracking branch or a tag has and `HEAD` doesn't. It has to be merged first.
+  - Turned down: looking at every ref. Some tools keep snapshots of the working tree under refs of their own, as Codex does here. Such a snapshot can hold the first app's uncommitted record, and would stop the second app's run.
+- **An absolute path in the command,** which is published as typed and can't be typed again.
+
+### Limits
+
+- The guard stops an accident and a quiet rerun. It can't stop someone who edits this repository. The newest record of an app leaves nothing behind when it is deleted by hand before it is committed, or by a commit that every branch has. An uncommitted record can be rewritten as another app's.
+- A run in another clone isn't seen until its record is pushed and fetched, and one in another worktree until its record is committed. Two first runs of one app have records of the same name, so Git reports a conflict when they meet.
+- A file that Git ignores inside an app's folder isn't seen, and a build can take it in. Conduit's backend ignores `.env`, and its Dockerfile copies the whole folder.
+- The split hash and the content hash say that the test cases are the frozen ones. Neither says that nobody has read them. The leakage note of the 2026-12-10 amendment still holds.
+
+**Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before any run of the test split. It accepted reading 2 under the maintainer's permission of that day (*Similar rules in the rest of M3*, in ADR-0015's #373 amendment), and reading 1 as the smallest answer that D2 leaves open. Every other choice here comes from #374's spec, and those under *Which code runs, and what a clean tree hides* from the orchestrator's decision of 2026-12-24 after the first review. The maintainer is told of the readings and of that decision, and has reviewed none of this.
+
+**Consequences.** #389 commits the content hash, and #397 runs the test split. #430 can find the record of a stopped run from its plan (`starts.record_of`), and #375 can use the same tree check (`starts.read_source`) to measure at the same commit. *Cost impact:* none.
