@@ -24,7 +24,6 @@ import metrics
 import run_report
 import starts
 from aqa_core.spec import InvariantName, canonical_hash
-from aqa_runner.replay_result import Outcome
 from manifest import Case
 from metrics import BenignCase, BugCase, Count, Rate
 from pilot import _sha256
@@ -33,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from results_table import file_name, render
 from run_inputs import split_cases
 from run_report import Json, Record, Why, usd
-from scoring import FinishedRun, PairRuns, Scores, score, score_pair
+from scoring import Ending, FinishedRun, PairRuns, Scores, score, score_pair
 from starts import Commit, Hash, Stamp, StartRecord
 
 RESULTS: Final = Path("bench/results")
@@ -78,7 +77,7 @@ class Receipt(_Read):
     number: int
     case: Name | None
     spec: Name
-    outcome: Outcome
+    outcome: Ending
     failed_expectations: list[int]
     violated_invariants: list[InvariantName]
     complete: bool
@@ -86,6 +85,10 @@ class Receipt(_Read):
     proposed: bool
     calls: list[Call]
     digest: Hash
+
+    @property
+    def spent(self) -> Decimal:
+        return run_report.total(call.cost_usd for call in self.calls)
 
     @property
     def finished(self) -> FinishedRun:
@@ -443,7 +446,7 @@ def _median_cost(runs: Sequence[AppRun]) -> Json:
     """Over every run that a model answered, whatever it ended as: leaving out the
     failed attempts would hide what they cost (ADR-0015's #374 amendment)."""
     costs = [
-        run_report.total(call.cost_usd for call in receipt.calls)
+        receipt.spent
         for run in runs
         for receipt in run.report.runs
         if receipt.calls

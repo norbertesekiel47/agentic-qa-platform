@@ -418,10 +418,10 @@ def _shown(root: Path, out: Path) -> None:
 
 
 def guard(
-    root: Path, out: Path, app: str, reason: str | None
+    root: Path, out: Path, app: str, reason: str | None, *, resume: bool = False
 ) -> tuple[StartRecord, ...]:
     """`app`'s earlier runs, once nothing is hidden, both hashes match and it may run
-    (again)."""
+    (again). With `resume` no run is about to start, so `resumed` judges them instead."""
     _merged(root)
     _stashed(root)
     _in_worktrees(root)
@@ -440,6 +440,8 @@ def guard(
         raise ValueError(f"{app}: no test-split case")
     ours = (VERSION, app)
     earlier = tuple(each for each in records(root) if _series(each) == ours)
+    if resume:
+        return earlier
     if earlier and reason is None:
         raise ValueError(f"{app}: ran before, so it needs a --rerun-reason")
     if reason is not None and not earlier:
@@ -450,6 +452,16 @@ def guard(
             "line, with no space at either end"
         )
     return earlier
+
+
+def resumed(plan: dict[str, Any], earlier: tuple[StartRecord, ...]) -> None:
+    """Refuse a resume unless the run that `plan` describes has a start record, and it
+    is its app's newest: a run that was started again is over."""
+    app, record = plan["app"], record_of(plan, earlier)
+    if record is None:
+        raise ValueError(f"--resume: {app}: no start record is this run's")
+    if record != earlier[-1]:
+        raise ValueError(f"--resume: {app}: it was started again after this run")
 
 
 def next_record(

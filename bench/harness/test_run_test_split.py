@@ -8,6 +8,7 @@ model client and the machine are faked, as in test_run.py.
 Run: uv run pytest bench/harness/test_run_test_split.py
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -38,7 +39,16 @@ from machine import Machine, ReadMachine
 from starts import STARTS
 from test_freeze import add_harness
 from test_pilot import case
-from test_run import KEY, MACHINE, PRICED, FakeRuns, KeyedDocker, ScriptedClient
+from test_run import (
+    HEALED,
+    KEY,
+    MACHINE,
+    PRICED,
+    End,
+    FakeRuns,
+    KeyedDocker,
+    ScriptedClient,
+)
 from test_run_inputs import Bench
 from test_starts import Repo
 
@@ -1135,6 +1145,184 @@ class EverywhereTests(ElsewhereTestCase):
         self.assertFalse(
             commands & {"for-each-ref", "rev-list", "ls-tree", "worktree"}, commands
         )
+
+
+class ResumeTests(ElsewhereTestCase):
+    """A stopped run goes on under the start record it has (#430)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.stopped()
+
+    def stopped(self, *extra: str) -> None:
+        """A Ctrl-C in the third of the run's six runs, which is a repair."""
+        cut = End(spends=("0.03",), error=asyncio.CancelledError())
+        self.runs.ends = {("tst2", "alpha"): [cut]}
+        code, shown = self.command(*extra)
+        self.assertEqual((code, len(self.runs.seen)), (130, 3), shown)
+        self.runs.ends["tst2", "beta"] = [HEALED]
+
+    def state(self) -> dict[Path, bytes]:
+        """Every file of `--out` and every start record."""
+        places = (self.out, self.root / STARTS)
+        files = (path for place in places for path in place.rglob("*"))
+        return {path: path.read_bytes() for path in files if path.is_file()}
+
+    def not_resumed(
+        self, *extra: str, app: str = "conduit", split: str = "test"
+    ) -> str:
+        """What a refused resume prints, with nothing touched."""
+        before = self.state()
+        self.docker.calls.clear()
+        self.runs.seen.clear()
+        code, shown = self.command("--resume", *extra, app=app, split=split)
+        self.assertEqual((code, self.docker.calls, self.runs.seen), (2, [], []), shown)
+        self.assertEqual(self.state(), before)
+        return shown.removeprefix("error: ").strip()
+
+    def test_a_resumed_run_is_one_run_with_one_start_record(self) -> None:
+        kept = {path.name: path.read_bytes() for path in (self.root / STARTS).iterdir()}
+        self.assertEqual(list(kept), [RECORD.name])
+        during: list[dict[str, bytes]] = []
+
+        def seen(_flags: str) -> None:
+            found = (self.root / STARTS).iterdir()
+            during.append({path.name: path.read_bytes() for path in found})
+
+        self.docker.on_up = seen
+        self.runs.seen.clear()
+        report = self.ran("--resume")
+        self.assertEqual(self.runs.seen[0], ("tst2", "alpha"))
+        self.assertEqual(len(self.runs.seen), 4)
+        self.assertEqual(during, [kept] * len(during))
+        self.assertGreater(len(during), 1)
+        seen("")
+        self.assertEqual(during[-1], kept)
+        self.assertTrue(report["source_unchanged"])
+        conduit = self.out
+        self.fresh("shop")
+        self.ran(app="shop")
+        found, text = self.written(conduit, self.out)
+        self.assertEqual([each["app"] for each in found["starts"]], ["conduit", "shop"])
+        self.assertEqual(found["runs"]["conduit"]["start"], 1)
+        rows = [line for line in text.splitlines() if line.startswith("| conduit | ")]
+        self.assertEqual(len([line for line in rows if "Z | `" in line]), 1)
+
+    def test_a_run_with_a_reason_goes_on_under_its_own_record(self) -> None:
+        self.fresh("second")
+        self.stopped("--rerun-reason", REASON)
+        self.assertEqual(self.plan()["rerun_reason"], REASON)
+        before = self.records()
+        report = self.ran("--resume")
+        self.assertEqual((report["rerun_reason"], self.records()), (REASON, before))
+        self.assertEqual(len(before), 2)
+        found = starts.record_of(run_report.plan_of(report), starts.records(self.root))
+        self.assertEqual(cast(Any, found).number, 2)
+
+    def test_only_the_newest_start_of_an_app_goes_on(self) -> None:
+        older, runs = self.out, self.runs
+        self.fresh("newer")
+        self.stopped("--rerun-reason", REASON)
+        newer, self.out = self.out, older
+        self.assertRegex(
+            self.not_resumed(), "^--split test: --resume: conduit: .*started again"
+        )
+        self.out = newer
+        self.ran("--resume")
+        self.out, self.runs = older, runs
+        self.assertRegex(self.not_resumed(), "^--split test: --resume: conduit: ")
+
+    def test_another_apps_start_stops_nothing(self) -> None:
+        conduit, runs, docker = self.out, self.runs, self.docker
+        self.fresh("shop")
+        self.ran(app="shop")
+        self.out, self.runs, self.docker = conduit, runs, docker
+        self.ran("--resume")
+
+    def test_a_plan_with_no_start_record_is_no_run(self) -> None:
+        self.fresh("cut")
+        with (
+            patch("starts.os.link", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.command("--rerun-reason", REASON)
+        self.assertTrue((self.out / "plan.json").exists())
+        said = self.not_resumed()
+        self.assertRegex(said, "^--split test: --resume: conduit: no start record")
+
+    def test_a_changed_source_ends_the_run(self) -> None:
+        self.fresh("moved")
+
+        def edited(flag: str) -> None:
+            if flag == "":
+                (self.root / "notes.txt").write_text("fake")
+
+        self.docker.on_up = edited
+        code, _ = self.command("--rerun-reason", REASON)
+        self.assertEqual(code, 3)
+        (self.root / "notes.txt").unlink()
+        said = self.not_resumed()
+        report = self.out.relative_to(self.root) / "report.json"
+        self.assertRegex(said, f"^{report}: source_unchanged: ")
+
+    def test_another_split_or_reason_is_another_run(self) -> None:
+        path = self.out.relative_to(self.root) / "plan.json"
+        plan = path.read_text()
+        path.write_text(json.dumps(json.loads(plan) | {"rerun_reason": REASON}))
+        # The reason is taken from the plan here, so it's the record that tells.
+        said = self.not_resumed()
+        self.assertRegex(said, "^--split test: --resume: conduit: no start record")
+        path.write_text(plan)
+        self.repo.commit()
+        self.assertRegex(self.not_resumed(split="dev"), f"^{path}: cases, .*split, ")
+        self.fresh("dev")
+        self.runs.ends = {("", "alpha"): [End(error=asyncio.CancelledError())]}
+        self.assertEqual(self.command(split="dev")[0], 130)
+        path = self.out.relative_to(self.root) / "plan.json"
+        self.assertRegex(self.not_resumed(), f"^{path}: cases, .*split")
+
+    def test_after_a_commit_it_is_another_run(self) -> None:
+        """Even one of the start records alone."""
+        self.repo.commit()
+        said = self.not_resumed()
+        plan = self.out.relative_to(self.root) / "plan.json"
+        self.assertRegex(said, f"^{plan}: commit, tree: ")
+
+    def test_each_refusal_of_the_guard_comes_first(self) -> None:
+        """The first nine, on an `--out` that could go on."""
+        elsewhere = dict.fromkeys(self.code, Path("/nowhere"))
+        with patch.dict(self.code, elsewhere):
+            self.assertRegex(self.not_resumed(), ": .*--root, so the commit")
+        for option in ("--out", "--root"):
+            said = self.not_resumed(option, str(self.root))
+            self.assertRegex(said, f"^--split test: {option}: must be a relative")
+        said = self.not_resumed("--spec", "alpha")
+        self.assertRegex(said, "^--split test: --case and --spec")
+        notes = self.root / "notes.txt"
+        notes.write_text("fake")
+        self.assertRegex(self.not_resumed(), "^--split test: .*uncommitted changes")
+        notes.unlink()
+        self.repo.git("update-index", "--skip-worktree", "--", ".gitignore")
+        self.assertRegex(self.not_resumed(), r"^--split test: \.gitignore: .*skip-work")
+        self.repo.git("update-index", "--no-skip-worktree", "--", ".gitignore")
+        self.assertRegex(self.not_resumed(app="nosuchapp"), "nosuchapp: no test-split")
+        for name in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            path = self.root / name
+            right = path.read_text()
+            path.write_text("0" * 64 + "\n")
+            self.repo.commit()
+            self.assertRegex(self.not_resumed(), f"^--split test: {name}: ")
+            path.write_text(right)
+
+    def test_a_record_that_is_elsewhere_refuses_a_resume_too(self) -> None:
+        self.stash("-u")
+        self.assertRegex(self.not_resumed(), r"^--split test: stash@\{0\}: ")
+        self.repo.git("stash", "pop", "-q")
+        linked = self.worktree()
+        self.sent(linked)
+        self.assertRegex(self.not_resumed(), f"^--split test: worktree {linked}: ")
+        (linked / RECORD).rename(self.root / RECORD)
+        self.ran("--resume")
 
 
 class ClaimTests(GuardTestCase):
