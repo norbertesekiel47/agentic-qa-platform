@@ -25,6 +25,7 @@ from unittest.mock import patch
 
 import flags
 import freeze
+import resume
 import starts
 from aqa_core.price_map import vendored
 from aqa_core.spec import canonical_hash
@@ -745,6 +746,29 @@ class CostFileTests(ResumeTestCase):
         elsewhere.rename(self.record)
         self.resumed()
 
+    def test_an_amount_that_no_run_can_cost_is_refused(self) -> None:
+        """Our own sums can't hold these: they are exact, whatever the exponent."""
+        whole, before = self.costs_file.read_text(), self.state()
+        huge, tiny = "9" * 18, "-" + "9" * 18
+        for exponent in ("+1000000", f"+{huge}", "-1000000", tiny):
+            for digit in (0, 1):
+                with self.subTest(f"{digit}E{exponent}"):
+                    text = whole.replace('"0.04"', f'"{digit}E{exponent}"')
+                    self.assertNotEqual(text, whole)
+                    self.costs_file.write_text(text)
+                    self.refused_by_its_mark(before)
+
+    def test_a_record_that_goes_while_it_is_read_is_refused(self) -> None:
+        """It isn't a record without the file, which would have spent nothing."""
+        before, read = self.state(), resume.read_below
+
+        def going(root: Path, name: str) -> Any:
+            self.record.rename(self.record.with_name("elsewhere"))
+            return read(root, name)
+
+        with patch("resume.read_below", going):
+            self.refused_by_its_mark(before)
+
     def refused_by_its_mark(self, before: dict[str, bytes]) -> None:
         self.runs.seen.clear()
         self.docker.calls.clear()
@@ -993,7 +1017,7 @@ class FileTests(RefusalTestCase):
                 "none": (gone(first, second), r"commands/0001\.json: missing"),
                 "no folder": (
                     lambda: shutil.rmtree(self.out / "commands"),
-                    "commands: can't be read",
+                    "commands: not a plain folder",
                 ),
                 "a gap": (
                     moved(second, "commands/0003.json"),
@@ -1111,7 +1135,7 @@ class FileTests(RefusalTestCase):
                 ),
                 "no folder": (
                     lambda: shutil.rmtree(self.out / "runs"),
-                    "runs: can't be read",
+                    "runs: not a plain folder",
                 ),
             }
         )
@@ -1143,6 +1167,12 @@ class FileTests(RefusalTestCase):
                 "a run ID of no run": (
                     lambda: self.edit(name, run_id="0" * 36),
                     f"{said}run_id: ",
+                ),
+                "another run's ID": (
+                    lambda: self.edit(
+                        name, run_id=self.document("runs/0002.json")["run_id"]
+                    ),
+                    f"{said}run_id: another run's",
                 ),
             }
         )
@@ -1232,6 +1262,17 @@ class FileTests(RefusalTestCase):
                 ),
             }
         )
+
+    def test_a_folder_behind_a_link_is_refused(self) -> None:
+        """The lock is on `--out` alone, and the files would go where the link leads."""
+        for name in ("commands", "runs"):
+            for place in (self.good / name, self.out / "nowhere"):
+                with self.subTest(name, to=place.name), self.changed():
+                    shutil.rmtree(self.out / name)
+                    (self.out / name).symlink_to(place)
+                    self.assertEqual(
+                        self.refuses(), f"{self.out / name}: not a plain folder"
+                    )
 
     def test_it_comes_before_the_limit(self) -> None:
         (self.out / "report.json").write_text("{")

@@ -31,6 +31,9 @@ type Document = dict[str, Any]
 RECORDS: Final = (".aqa", "runs")
 _COMMAND: Final = re.compile(r"([0-9]{4,})\.json")
 _RUN: Final = re.compile(r"([0-9]{4,})(\.started)?\.json")
+# Prices are floats, so no cost is near a thousand digits wide. An exact sum with a
+# wider one, such as 1E+1000000, may not fit in memory.
+_WIDEST: Final = 1000
 
 
 class _File(BaseModel):
@@ -271,14 +274,15 @@ def _mark_of(receipt: Path) -> Path:
 
 
 def _count(place: Path, pattern: re.Pattern[str]) -> int:
-    """How many numbers the files of `place` have. They count up from 1. A file with
-    another name than `pattern`'s isn't ours."""
+    """How many numbers the files of `place`, a folder of `--out`, have. They count up
+    from 1. A file with another name than `pattern`'s isn't ours. Behind a link the
+    files would be outside `--out`, whose lock doesn't cover them."""
     try:
-        found = [
-            match for each in place.iterdir() if (match := pattern.fullmatch(each.name))
-        ]
+        with folder(place.parent.resolve(), (place.name,)) as at:
+            names = os.listdir(at)
     except OSError:
-        raise ValueError(f"{place}: can't be read") from None
+        raise ValueError(f"{place}: not a plain folder") from None
+    found = [match for name in names if (match := pattern.fullmatch(name))]
     numbers = sorted({int(each[1]) for each in found})
     for wanted, number in enumerate(numbers, 1):
         if number != wanted:
@@ -318,7 +322,11 @@ def _runs(place: Path, qa: Path) -> tuple[list[Json], _UnderWay | None]:
         if _there(path):
             found.append(_receipt(path, number))
         elif number == count:
-            return found, _under_way(_mark_of(path), number, qa)
+            mark = _mark_of(path)
+            left = _under_way(mark, number, qa)
+            if left.mark["run_id"] in [each.get("run_id") for each in found]:
+                raise ValueError(f"{mark}: run_id: another run's")
+            return found, left
         else:
             raise ValueError(f"{_mark_of(path)}: no receipt, and not the last run's")
     return found, None
@@ -356,19 +364,21 @@ def _calls(path: Path, run_id: str, qa: Path) -> list[CostRecord]:
     """Each priced response of the run that `path` marks, from the run's own record.
     None is left out, or the run could spend past `--max-usd`."""
     record = (*RECORDS, run_id)
-    try:
-        with folder(qa, record):
-            pass
-    except OSError:
-        raise ValueError(f"{path}: run_id: its run record can't be read") from None
     raw = read_below(qa, "/".join((*record, COSTS)))
-    if raw is Unread.ABSENT:  # no response was priced
-        return []
+    if raw is Unread.ABSENT:
+        # No response was priced, unless the whole record is gone.
+        try:
+            with folder(qa, record):
+                return []
+        except OSError:
+            raise ValueError(f"{path}: run_id: its run record can't be read") from None
     if isinstance(raw, bytes):
         *lines, rest = raw.split(b"\n")
         if lines and not rest:
             with suppress(ValidationError):
-                return [CostRecord.model_validate_json(line) for line in lines]
+                calls = [CostRecord.model_validate_json(line) for line in lines]
+                if all(abs(each.cost_usd.adjusted()) < _WIDEST for each in calls):
+                    return calls
     raise ValueError(f"{path}: run_id: its run's {COSTS} can't be read whole")
 
 
