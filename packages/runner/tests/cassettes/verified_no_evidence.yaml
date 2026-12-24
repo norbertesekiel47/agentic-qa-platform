@@ -1,7 +1,7 @@
 # HAND-WRITTEN RESPONSES, BY DESIGN. Nothing in this file was recorded from
-# api.anthropic.com: the live, paid recording of the verifier is a follow-up the
-# maintainer runs (ADR-0024's #256 amendment), so it is not re-recorded (the
-# cassette fixture never records it). The request body is what
+# api.anthropic.com: a real model can't be asked for a reply with no evidence_refs
+# (ADR-0024's #339 amendment), so it is not re-recorded (the cassette fixture
+# never records it). The request body is what
 # aqa_runner.anthropic_client sent, through langchain-anthropic, to a local stub;
 # the response was written by hand in the Messages API's shape (TESTING.md
 # section 4). The prompt hash leaves out the image's data.
