@@ -30,7 +30,8 @@ const AccountLayout: React.FC<AccountLayoutProps> = ({
             </span>
           </div>
           <div>
-            <UnderlineLink href="/customer-service">
+            {/* The starter has no such page, so a prefetch of it logs a 404 */}
+            <UnderlineLink href="/customer-service" {...{ prefetch: false }}>
               Customer Service
             </UnderlineLink>
           </div>
