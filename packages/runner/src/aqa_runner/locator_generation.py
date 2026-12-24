@@ -484,7 +484,7 @@ class _Trial:
     use: Use
     token: str
     contract: Contract | None
-    tries: int = _TRIES
+    tries: int = field(default_factory=lambda: _TRIES)
     # Whether each scope finds one element on the page, counted once.
     counted: dict[ByCss, bool] = field(default_factory=dict)
 
@@ -883,14 +883,17 @@ async def _first_in_row(
 ) -> None:
     """Append to each kind's list in `placed` the kind's first candidate that
     finds the element in the part of `row` that picks it (`_by_row_text`), if
-    it does in the whole of `row` too, scoped by that."""
+    it does in the whole of `row` too, scoped by that. One that was found in
+    the part alone never reaches `placed`, whatever ends the trial."""
     if row is None:
         return
     picks, whole = row
-    await _first_held(trial, kinds, [picks], placed)
-    for found in placed:
-        scoped = [await trial.under(each, whole) for each in found]
-        found[:] = [each for each in scoped if each is not None]
+    picked: _ByKind = [[] for _ in kinds]
+    await _first_held(trial, kinds, [picks], picked)
+    for found, kept in zip(picked, placed, strict=True):
+        for each in found:
+            if (scoped := await trial.under(each, whole)) is not None:
+                kept.append(scoped)
 
 
 async def _every_scoped(
