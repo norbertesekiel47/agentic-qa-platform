@@ -843,6 +843,89 @@ class StashTests(ElsewhereTestCase):
         log.chmod(0o600)
         self.ran()
 
+    def test_a_ref_and_a_log_that_do_not_agree(self) -> None:
+        """Git then lists fewer entries than there are, or none, and still exits 0."""
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        self.ran()
+        self.stash("-u")
+        ref, log = self.root / ".git/refs/stash", self.root / ".git/logs/refs/stash"
+        named, lines = ref.read_bytes(), log.read_bytes()
+        cases: dict[str, Callable[[], object]] = {
+            "a missing ref": ref.unlink,
+            "an empty ref": lambda: ref.write_bytes(b""),
+            "a ref that holds no commit": lambda: ref.write_bytes(b"fake\n"),
+            "a log without its newest line": lambda: log.write_bytes(
+                lines[: lines.index(b"\n") + 1]
+            ),
+            "a log without its last newline": lambda: log.write_bytes(lines[:-1]),
+        }
+        for number, (name, damage) in enumerate(cases.items()):
+            with self.subTest(name):
+                damage()
+                self.fresh(str(number))
+                self.assertEqual(
+                    self.refused(),
+                    "--split test: refs/stash: Git can't read all of its entries",
+                )
+            ref.write_bytes(named)
+            log.write_bytes(lines)
+        self.fresh("last")
+        self.assertIn("--split test: stash@{0}: ", self.refused())
+
+    def test_a_stash_that_was_dropped_cleared_or_packed_refuses_nothing(self) -> None:
+        def dropped(*names: str) -> Callable[[], None]:
+            def drop() -> None:
+                for name in names:
+                    self.repo.git("stash", "drop", "-q", name)
+
+            return drop
+
+        def popped() -> None:
+            self.repo.git("stash", "pop", "-q")
+            (self.root / "notes.txt").unlink()
+
+        def expired() -> None:
+            self.repo.git("reflog", "expire", "--expire=now", "--all")
+
+        def expired_then_cleared() -> None:
+            expired()
+            self.repo.git("stash", "clear")
+
+        cases: dict[str, Callable[[], object]] = {
+            "the newest dropped": dropped("stash@{0}"),
+            "the oldest dropped": dropped("stash@{1}"),
+            "both dropped": dropped("stash@{0}", "stash@{0}"),
+            "cleared": lambda: self.repo.git("stash", "clear"),
+            "popped": popped,
+            "packed": lambda: self.repo.git("pack-refs", "--all"),
+            "an expired log": expired,
+            "an expired log, then cleared": expired_then_cleared,
+        }
+        for number, (name, change) in enumerate(cases.items()):
+            with self.subTest(name):
+                for text in ("older", "newer"):
+                    (self.root / "notes.txt").write_text(text)
+                    self.stash("-u")
+                change()
+                self.fresh(str(number))
+                self.ran()
+                shutil.rmtree(self.root / STARTS)
+                self.repo.git("stash", "clear")
+
+    def test_the_refusal_gives_the_command_that_brings_the_record_back(self) -> None:
+        self.ran()
+        self.stash("-u")
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        self.fresh("second")
+        said = self.refused()
+        self.assertRegex(said, r"\(git stash apply stash@\{1\}\)$")
+        command = said.rpartition("(git ")[2].removesuffix(")")
+        self.repo.git(*command.split())
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
 
 class WorktreeTests(ElsewhereTestCase):
     def test_a_record_that_only_another_worktree_holds_refuses_every_app(self) -> None:
