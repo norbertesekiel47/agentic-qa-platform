@@ -892,6 +892,18 @@ class PlanTests(RefusalTestCase):
         (self.bench.root / freeze.CONTENT_HASH).write_text("0" * 64)
         self.differs("freeze")
 
+    def test_each_field_alone(self) -> None:
+        """A change to an input can show in several, and each has to tell by itself."""
+        plan = self.document("plan.json")
+        each = {name: "fake-other" for name in plan if name != "money"}
+        self.assertEqual(len(each), 14)
+        money = plan["money"] | {"heal_model_usd": "fake-other"}
+        for name, other in (*each.items(), ("money", money)):
+            with self.subTest(name):
+                changed = json.dumps(plan | {name: other})
+                (self.out / "plan.json").write_text(changed)
+                self.differs(name)
+
     def test_another_reason_or_an_unknown_field(self) -> None:
         plan = self.document("plan.json")
         path = self.out / "plan.json"
