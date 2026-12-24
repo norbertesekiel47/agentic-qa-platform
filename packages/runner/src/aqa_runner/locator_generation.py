@@ -39,43 +39,20 @@ from playwright.async_api import Locator as PlaywrightLocator
 from pydantic import Field, StringConstraints, TypeAdapter, ValidationError
 
 from aqa_runner.binding import (
+    NAMED_ROLES,
     Refused,
     UnregisteredEngineError,
     binding_verdict,
     register_binding_engine,
 )
 from aqa_runner.browser_session import BrowserSession
-from aqa_runner.locators import Absent, Resolved, Use, css_query, resolve
+from aqa_runner.locators import Absent, Resolved, Use, acts, css_query, resolve
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE
 
 # The key of an element's line in a snapshot, up to its ref: its role, its
 # name as JSON if it has one, then attributes such as [level=1].
 _DESCRIBED = re.compile(
     r'(?P<role>[a-z]+)(?: (?P<name>"(?:[^"\\\n]|\\.)*"))?(?: \[[^\]\n]*\])* '
-)
-
-# The roles whose accessible name a person reads as the control's label. Any
-# other role is a container or a landmark, whose name, if it has one, is the
-# text inside it, so a name never finds one (ADR-0025).
-_NAMED_ROLES = frozenset(
-    {
-        "button",
-        "checkbox",
-        "combobox",
-        "link",
-        "menuitem",
-        "menuitemcheckbox",
-        "menuitemradio",
-        "option",
-        "radio",
-        "searchbox",
-        "slider",
-        "spinbutton",
-        "switch",
-        "tab",
-        "textbox",
-        "treeitem",
-    }
 )
 
 # The roles a role locator can take: Playwright's, less the ones that say an
@@ -134,7 +111,7 @@ _IDENTITY_ENGINE = """(() => {
 })()"""
 
 # What a use puts a target to (aqa_runner.locators.Use).
-type GeneratedUse = Literal["action", "assertion"]
+type GeneratedUse = Literal["click", "action", "assertion"]
 
 # For each of the grammar's kinds, in its order, locators of that kind.
 type _ByKind = list[list[Locator]]
@@ -575,7 +552,7 @@ def _role_and_name(used: Seen) -> tuple[str | None, str]:
     """The role a role locator may take, and the name only a control's name
     may carry, or "" (ADR-0025)."""
     role = used.role if used.role in _ROLES else None
-    return role, normalize(used.name or "") if role in _NAMED_ROLES else ""
+    return role, normalize(used.name or "") if role in NAMED_ROLES else ""
 
 
 def _action_kinds(used: Seen, element: _Element) -> _ByKind:
@@ -660,7 +637,7 @@ async def _placed(
         how = (
             "under a scope for a negative check"
             if use == "negative_check"
-            else f"alone for an {use}"
+            else f"alone for an {'action' if acts(use) else 'assertion'}"
         )
         raise LocatorError(f"no locator of the grammar finds {what} {how}")
     return placed
@@ -869,7 +846,7 @@ class TargetUses:
     def _kinds_of(self, used: Seen, use: Use) -> Callable[[_Element], _ByKind]:
         """The grammar's kinds for `use` of the element `used`: a negative
         check's are an assertion's, each scoped later."""
-        if use == "action":
+        if acts(use):
             return lambda element: _action_kinds(used, element)
         return lambda element: _assertion_kinds(
             used, element, checks_text=self.checks_text
@@ -910,7 +887,7 @@ class TargetUses:
         assertion's target has no label or placeholder, and no name when the
         meaning's text is checked, and a negative check's is scoped
         (ADR-0025)."""
-        if use == "action":
+        if acts(use):
             return True
         if not allowed_for_assertion(locator, checks_text=self.checks_text):
             return False
