@@ -11,6 +11,7 @@ Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DI
      [--case ID ...] [--spec ID ...]
      uv run python bench/harness/run.py conduit --split test --max-usd USD --out DIR
      [--rerun-reason TEXT]
+     either, typed again with --resume, goes on with the run that stopped in DIR (#430)
 """
 
 import argparse
@@ -22,7 +23,7 @@ import shutil
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -32,6 +33,7 @@ from typing import Any, NamedTuple
 import flags
 import freeze
 import manifest
+import resume
 import run_inputs
 import run_report
 import starts
@@ -150,7 +152,10 @@ class Tools(NamedTuple):
 
 @dataclass
 class Run:
-    """One command's run: `execute` changes the app, `finish` writes the report."""
+    """One command's run: `execute` changes the app, `finish` writes the report.
+
+    A resumed command walks the runs that ended before it too: `kept` has what they
+    showed, and `earlier` what they cost."""
 
     root: Path
     out: Path
@@ -161,6 +166,14 @@ class Run:
     plan: Json
     tools: Tools
     progress: Progress = field(default_factory=Progress)
+    kept: tuple[FinishedRun, ...] = ()
+    earlier: Decimal = Decimal(0)
+    # How many runs were walked, the kept ones first.
+    walked: int = 0
+    # The case that is switched on, None for the clean app: () before the first
+    # switch. And how long that switch took, until a run's receipt has it.
+    on: tuple[Case | None, ...] = ()
+    switched: float | None = None
     # Every run's spend, the one under way included.
     spendings: list[Spending] = field(default_factory=list)
     # The start mark of the run under way, and its spend.
@@ -182,14 +195,8 @@ class Run:
 
     async def _planned(self) -> None:
         app, cases = self.selection.app, self.selection.cases
-        with _stopping("switch_failed"):
-            flags.build(self.root, app, self.tools.docker)
-        pairs = await self._state(None)
-        for case in cases:
-            # Both before the switch, so a stop never follows a wasted one.
-            self._affordable()
-            if self._source() != self.start:
-                raise StoppedError("source_changed")
+        pairs: list[PairRuns] = []
+        for case in (None, *cases):
             pairs += await self._state(case)
         if not self.selection.partial:
             twins = self.selection.model_checked
@@ -197,30 +204,41 @@ class Run:
             self.progress.scores = run_report.scores(found)
 
     async def _state(self, case: Case | None) -> list[PairRuns]:
-        """Every selected spec's pair with `case` switched on, or on the clean app."""
-        switch_seconds: float | None = self._switch(case)
+        """Every selected spec's pair with `case` switched on, or on the clean app. A
+        state whose runs are all kept isn't switched on."""
+        if self.walked >= len(self.kept):
+            self._turn_to(case)
         if case is not None:
             self.progress.pairs.extend(
                 run_report.model_checked(case.id, row.spec)
                 for row in case.expected
                 if row.spec in self.selection.model_checked
             )
-        pairs = []
-        for run in self.runs:
-            pairs.append(await self._pair(case, run, switch_seconds))
-            switch_seconds = None
-        return pairs
+        return [await self._pair(case, run) for run in self.runs]
 
-    async def _pair(
-        self, case: Case | None, run: StrictRun, switch_seconds: float | None
-    ) -> PairRuns:
+    def _turn_to(self, case: Case | None) -> None:
+        """Have `case`'s flag on alone, or the clean app. The command's first switch
+        follows the one build."""
+        if self.on == (case,):
+            return
+        if case is not None:
+            # Both before the switch, so a stop never follows a wasted one.
+            self._affordable()
+            if self._source() != self.start:
+                raise StoppedError("source_changed")
+        if not self.on:
+            with _stopping("switch_failed"):
+                flags.build(self.root, self.selection.app, self.tools.docker)
+        self.switched, self.on = self._switch(case), (case,)
+
+    async def _pair(self, case: Case | None, run: StrictRun) -> PairRuns:
         """`run`, and its one repeat when it gave no answer (`scoring.UNANSWERED`),
         scored."""
-        case_id, first = None if case is None else case.id, len(self.progress.receipts)
-        ended = [await self._ended(case_id, run, switch_seconds)]
+        case_id, first = None if case is None else case.id, self.walked
+        ended = [await self._ended(case, run)]
         if not ended[0].answered:
-            repeats = self.progress.receipts[-1]
-            ended.append(await self._ended(case_id, run, None, repeats))
+            repeats = self.progress.receipts[first]
+            ended.append(await self._ended(case, run, repeats))
         pair = PairRuns(case_id, tuple(ended))
         numbers = [first + number for number, _ in enumerate(ended, 1)]
         unanswered = case is None and not ended[-1].answered
@@ -242,16 +260,16 @@ class Run:
         return score(self.selection.app, (), (pair,), model_checked=twins).clean[0]
 
     async def _ended(
-        self,
-        case_id: str | None,
-        run: StrictRun,
-        switch_seconds: float | None,
-        repeats: Json | None = None,
+        self, case: Case | None, run: StrictRun, repeats: Json | None = None
     ) -> FinishedRun:
         """One run, its start mark written before it acts and its receipt before
-        anything else starts."""
+        anything else starts. A kept one has both, and isn't made again."""
+        self.walked += 1
+        if self.walked <= len(self.kept):
+            return self.kept[self.walked - 1]
+        self._turn_to(case)
         self._affordable()
-        number = len(self.progress.receipts) + 1
+        case_id, number = None if case is None else case.id, self.walked
         attempt = 1 if repeats is None else 2
         start = Start(number, case_id, run.spec.frontmatter.id, attempt)
         # Without a run record, nothing calls the healer's factory.
@@ -260,6 +278,8 @@ class Run:
         def heal(spending: Spending) -> Healing:
             nonlocal marked, calls
             marked = run_report.mark(start, spending.record.run_id)
+            # Or a power cut could leave a mark that leads to no record.
+            starts.forced(spending.record.path)
             _kept(self.out / "runs" / f"{number:04}.started.json", marked)
             calls = spending.calls
             self.spendings.append(spending)
@@ -280,12 +300,12 @@ class Run:
                 finished,
                 calls,
                 seconds=replayed.seconds,
-                switch_seconds=switch_seconds,
+                switch_seconds=self.switched,
                 repeats=repeats,
             )
-            _kept(self.out / "runs" / f"{number:04}.json", receipt)
+            _kept(self.out / "runs" / resume.numbered(number), receipt)
             self.progress.receipts.append(receipt)
-            self.under_way = None
+            self.under_way = self.switched = None
         cost = usd(run_report.total(call.cost_usd for call in calls))
         print(
             f"{case_id or 'clean'}  {start.spec}  {finished.outcome}  "
@@ -297,7 +317,7 @@ class Run:
     @property
     def _spent(self) -> Decimal:
         calls = (call for spending in self.spendings for call in spending.calls)
-        return run_report.total(call.cost_usd for call in calls)
+        return run_report.total([self.earlier, *(call.cost_usd for call in calls)])
 
     def _affordable(self) -> None:
         if not self.money.fits(self._spent):
@@ -333,11 +353,13 @@ class Run:
         progress.spent = self._spent
         progress.ended_at = run_report.stamp(datetime.now(UTC))
         path = self.out / "report.json"
-        write_once(path, run_report.report_document(self.plan, progress))
+        _kept(path, run_report.report_document(self.plan, progress))
         self.code = run_report.exit_code(progress)
         why = ", ".join(str(stop["why"]) for stop in progress.stops)
         ending = "completed" if progress.completed else f"stopped ({why})"
-        print(f"{ending}, {usd(progress.spent)} USD spent, exit {self.code}: {path}")
+        _last_line(
+            f"{ending}, {usd(progress.spent)} USD spent, exit {self.code}: {path}"
+        )
         return self.code
 
 
@@ -360,11 +382,31 @@ def _journal(record: Path | None) -> list[dict[str, object]]:
     return [json.loads(line) for line in lines]
 
 
+def _last_line(text: str) -> None:
+    """Print `text`, once the report is written. With nobody left to read it, nothing
+    changes, the exit code included: Python flushes stdout again as it exits, and
+    would exit 120."""
+    with suppress(OSError, ValueError):
+        try:
+            print(text, flush=True)
+        except OSError:
+            with Path(os.devnull).open("wb") as nowhere:
+                os.dup2(nowhere.fileno(), sys.stdout.fileno())
+
+
 def _kept(path: Path, document: Json) -> None:
     """Write `document` once and force it to disk, with the directories that lead
-    to it, as a run record's journals are: a resumed run counts on it (#430)."""
-    write_once(path, document)
-    starts.forced(path)
+    to it, as a run record's journals are: a resumed run counts on it (#430). One
+    that can't be finished, whatever the reason, leaves no file: half of one would
+    look like what a power cut tore."""
+    there = path.exists()
+    try:
+        write_once(path, document)
+        starts.forced(path)
+    except BaseException:
+        if not there:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
@@ -377,10 +419,11 @@ def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
 def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     """Every input admitted before anything changes, or a refusal: one of our
     ValueErrors, or an error whose type alone is shown. An unusable test secret
-    comes last, since it has an exit code of its own."""
+    comes last of what every run refuses, since it has an exit code of its own."""
     root, out, app = args.root, args.out, args.app
     start, earlier = _guarded(args, tools)
-    if out.exists():
+    stopped = _stopped(args) if args.resume else None
+    if stopped is None and out.exists():
         raise ValueError(f"{out}: exists")
     if app not in flags.STACKS:
         raise ValueError(f"{app}: no stack for this app")
@@ -398,6 +441,10 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     runs = run_inputs.strict_runs(selection, stack)
     hashes = run_inputs.hashes(root, runs)
     plan = run_report.plan_document(selection, start, money, hashes, setting)
+    run = Run(root, out, selection, runs, start, money, plan, tools)
+    if stopped is not None:
+        _go_on(args, run, stopped)
+        return run
     _open(args, plan, earlier)
     print(
         f"{app}, {args.split} split{', partial' if selection.partial else ''}: "
@@ -406,15 +453,101 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
         f"stops at --max-usd {usd(money.limit)} USD",
         flush=True,
     )
-    progress = Progress(commands=[args.command])
-    return Run(root, out, selection, runs, start, money, plan, tools, progress)
+    run.progress.commands.append(args.command)
+    return run
+
+
+def _stopped(args: argparse.Namespace) -> dict[str, Any]:
+    """The plan of the run in `--out`, which is this command's alone from now on. On
+    the test split that run also gives its reason."""
+    args.held.enter_context(resume.locked(args.out))
+    plan = resume.stopped_plan(args.out)
+    if args.split == "test":
+        args.rerun_reason = plan.get("rerun_reason")
+    return plan
+
+
+def _go_on(args: argparse.Namespace, run: Run, stopped: dict[str, Any]) -> None:
+    """Have `run` go on with the one that `stopped` is the plan of, once it is the same
+    run and all that it left fits together."""
+    out, qa = args.out, run.selection.project.root
+    resume.same_plan(out, stopped, run.plan)
+    record = _started(args, run)
+    found = resume.read(out, stopped, qa)
+    if record is not None:
+        _still_whole(out, found, record, qa)
+    if found.missing and not run.money.fits(found.spent):
+        raise ValueError(
+            "--max-usd: less than the run has spent and one more run may spend"
+        )
+    _started(args, run)  # Another command can have started the app since.
+    _take_up(out, found, args.command)
+    run.plan, run.kept, run.earlier = stopped, found.finished, found.spent
+    run.progress = Progress(
+        receipts=found.receipts,
+        stops=found.stops,
+        commands=[*found.commands, args.command],
+    )
+    print(
+        f"resumed after run {len(found.receipts)}, {usd(found.spent)} USD already "
+        f"spent, stops at --max-usd {usd(run.money.limit)} USD",
+        flush=True,
+    )
+
+
+def _started(args: argparse.Namespace, run: Run) -> StartRecord | None:
+    """The start record that `run` goes on under, None on dev."""
+    if args.split == "dev":
+        return None
+    with starts.refusing():
+        return starts.resumed(args.root, run.plan)
+
+
+def _still_whole(
+    out: Path, found: resume.Stopped, record: StartRecord, qa: Path
+) -> None:
+    """Refuse a test run whose source changed, or that went on without `out`."""
+    if found.stops[-1]["why"] == "source_changed":
+        raise ValueError(
+            f"{out / 'report.json'}: source_unchanged: false, so no commit has the "
+            "numbers of this run"
+        )
+    resume.nothing_newer(out, found, record.started_at, qa)
+
+
+def _take_up(out: Path, found: resume.Stopped, typed: str) -> None:
+    """Write what this command has to before it runs anything: its line, then the
+    receipt of the run that was cut short, then the earlier report under another name.
+    One that fails undoes those before it. A kill between two of them leaves an `--out`
+    that can be resumed."""
+    number = len(found.commands) + 1
+    line, report = out / "commands" / resume.numbered(number), out / "report.json"
+    receipt = out / "runs" / resume.numbered(len(found.receipts))
+    aside = found.aside
+    undo: list[Callable[[], object]] = []
+    try:
+        _kept(line, run_report.command(number, typed, found.stops[-1]))
+        undo.append(line.unlink)
+        if found.closing is not None:
+            _kept(receipt, found.closing)
+            undo.append(receipt.unlink)
+        if aside is not None:
+            report.rename(aside)
+            undo.append(lambda: aside.rename(report))
+            starts.forced(aside)
+    except (OSError, ValueError):
+        for each in reversed(undo):
+            each()
+        raise
 
 
 def _guarded(
     args: argparse.Namespace, tools: Tools
 ) -> tuple[Source, tuple[StartRecord, ...]]:
     """A clean source that a report can cite. On the test split, also the app's
-    earlier runs, once the guard lets it run (again)."""
+    earlier runs, once the guard lets it run (again), or go on."""
+    if args.resume and args.rerun_reason is not None:
+        raise ValueError("--rerun-reason: not with --resume")
     if args.split == "dev":
         if args.rerun_reason is not None:
             raise ValueError("--rerun-reason: only with --split test")
@@ -424,7 +557,9 @@ def _guarded(
         if args.case or args.spec:
             raise ValueError("--case and --spec: the test split runs whole")
         source = _clean(args, tools)
-        return source, starts.guard(args.root, args.out, args.app, args.rerun_reason)
+        return source, starts.guard(
+            args.root, args.out, args.app, args.rerun_reason, resume=args.resume
+        )
 
 
 def _clean(args: argparse.Namespace, tools: Tools) -> Source:
@@ -439,15 +574,20 @@ def _clean(args: argparse.Namespace, tools: Tools) -> Source:
 def _open(
     args: argparse.Namespace, plan: Json, earlier: tuple[StartRecord, ...]
 ) -> None:
-    """Make `--out` with the plan in it. On the test split the start record comes
-    last, and once it is in place the run counts. A failure leaves no `--out`."""
+    """Make `--out` with this command and the plan in it. On the test split the start
+    record comes last, and once it is in place the run counts. A failure leaves no
+    `--out`."""
     out, record = args.out, None
     if args.split == "test":
         with starts.refusing():
             record = starts.next_record(plan, earlier, datetime.now(UTC))
     out.mkdir(parents=True)
     try:
-        (out / "runs").mkdir()
+        args.held.enter_context(resume.locked(out))
+        for name in ("commands", "runs"):
+            (out / name).mkdir()
+        first = run_report.command(1, args.command, None)
+        _kept(out / "commands" / resume.numbered(1), first)
         _kept(out / "plan.json", plan)
         if record is not None:
             with starts.refusing():
@@ -488,6 +628,11 @@ def _parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="why an app's test split runs again: one line, which is published",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on with the run that stopped in --out, making none of its runs again",
+    )
     return parser
 
 
@@ -501,12 +646,20 @@ def main(
     machine: ReadMachine = read_machine,
 ) -> int:
     typed = sys.argv[1:] if argv is None else argv
+    key = os.environ.get(KEY_VARIABLE)
+    # Before argparse, which quotes what it refuses.
+    if key and any(key in each for each in (sys.argv[0], *typed)):
+        print(
+            f"error: the command holds the value of {KEY_VARIABLE}, and it is kept as "
+            "typed",
+            file=sys.stderr,
+        )
+        return 2
     args = _parser().parse_args(typed)
     args.command = shlex.join([sys.argv[0], *typed])
     # What the test split refuses an absolute path in: the default isn't typed.
     args.typed = {"run.py": Path(sys.argv[0]), "--root": args.root, "--out": args.out}
     args.root = args.root or manifest.REPO_ROOT
-    key = os.environ.get(KEY_VARIABLE)
     if not key:
         print(
             f"error: {KEY_VARIABLE}: not set, and the healer needs it", file=sys.stderr
@@ -520,7 +673,8 @@ def main(
         docker or flags.LocalDocker(), source, keyed(key, client), single, machine
     )
     try:
-        return _main(args, tools)
+        with ExitStack() as args.held:  # `--out`'s lock, once it is taken
+            return _main(args, tools)
     finally:
         os.environ[KEY_VARIABLE] = key
 
