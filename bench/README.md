@@ -77,6 +77,10 @@ def price_on_the_page(session: MedusaSession) -> Observation:
 - **A wait that runs out is an error, never a state.** Medusa's waits last 60 s, `expect`'s included.
 - **An error line is the first line of the error only.** Playwright lists a failed request's headers below it, a login token among them, and this output is pasted into pull requests. So put what a reader needs in the first line of an error of your own.
 - **Never pass a token or a password to `goto`, or to any `expect(...)` that takes a value,** such as `to_have_value`, `to_have_text` or `to_have_url`. The first line of the error quotes it.
+- **Check whether a cookie or a token is there, and never pass the token itself** to `classify`, a locator's text, `press` or an error message of your own. `classify` prints what it is given, in a check that succeeds too. A locator that matches several elements quotes its own text, and `press` quotes a key it doesn't know.
+- **Sign Medusa's customer in before a page is opened.** `sign_in(page)` signs the seeded customer in through the store's API, gives the page's shopper her session, and returns a client of the API that acts for her. The check then opens the page it needs, such as `/dk/account/addresses`. Without a page, only the client is signed in. Only a check of the sign-in form itself goes through that form.
+- **Get an order from `loadable_order(customer)`,** where `customer` is what `sign_in` returned, and open `/dk/account/orders/details/<its ID>`. It is the seeded order. Only when the store answers 500 for that one is it a new order for the same things, paid with upstream's manual provider, so a check of an order's page still has one to read under medusa-bug-028.
+- **After a Medusa page submits a form, wait for its `POST` to be answered, then `settle`,** as `submit` does in `toggle_checks.py`. Don't read the answer's body, and don't wait for `response.finished()`: the page drops the rest of the body, so Playwright waits for good.
 
 ### Two stacks side by side
 
@@ -184,7 +188,7 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out .scratch/<new dir> --case conduit-benign-001 --case conduit-benign-002 --spec post-comment --spec favorite-article
 ```
 
-That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0.60 USD (*Money*, below). Like `aqa run`, it reads the provider key from `ANTHROPIC_API_KEY` and each test secret from its `AQA_SECRET_<NAME>` variable, for Conduit `AQA_SECRET_TEST_PASSWORD` (apps/conduit/README.md has the fixture's password).
+That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0.60 USD (*Money*, below). Like `aqa run`, it reads the provider key from `ANTHROPIC_API_KEY` and each test secret from its `AQA_SECRET_<NAME>` variable, for Conduit `AQA_SECRET_TEST_PASSWORD` (apps/conduit/README.md has the fixture's password), and for Medusa `AQA_SECRET_MEDUSA_CUSTOMER_PASSWORD` (apps/medusa/README.md, *Seeded data*, says where to find it).
 
 - **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID or a variable, and never quotes a file or a value. It refuses:
   - no `ANTHROPIC_API_KEY`;

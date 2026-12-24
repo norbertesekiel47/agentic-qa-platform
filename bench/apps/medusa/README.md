@@ -58,6 +58,8 @@ The reset drops the live database and copies it again from `medusa_pristine`, a 
 
 The benchmark specs (DATA_MODEL.md §6) for the store and its products, the first of M3's flows here: `filter-products`, `sort-products`, `product-details` and `choose-variant`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
+Three more specs sign the seeded customer in, and then use her account: `sign-in`, `manage-addresses` and `order-history`. They need her password in a variable (*Seeded data*, below).
+
 ## Seeded data
 
 `seed/fixture.sql` is a dump of a store that upstream's own migrations and seed script made, plus the additions below. The Postgres image is built from it, and every Postgres start copies the pristine data into a `tmpfs`. So IDs, timestamps and order never change between builds or runs.
@@ -76,7 +78,7 @@ From upstream's seed: four products (T-shirt, sweatshirt, sweatpants, shorts) in
 | Past order | Hers, and the only one, number 1: 2 × Medusa Sweatshirt M, Standard Shipping, paid with the fake card, €30.00. The next order is number 2 |
 | Payment | The fake card provider, linked to the region beside upstream's manual one |
 
-- The customer's password is `medusa-bench-password`. It is a **public benchmark fixture** for a local app, not a secret. Specs should get it as a test secret, as Conduit's do, so it never reaches model input.
+- The customer's password is the value of `MEDUSA_SEED_PASSWORD` in `compose.yaml`. It is a **public benchmark fixture** for a local app, not a secret. The specs that sign her in still type it as a test secret, `MEDUSA_CUSTOMER_PASSWORD` (`qa/config.yaml`), so it never reaches model input. Its value comes from the variable `AQA_SECRET_MEDUSA_CUSTOMER_PASSWORD`. Don't hold it in any other variable of that shell: the runner stops when it finds a secret's value in one.
 - **The dump holds no password hash.** The Postgres image's build makes it from `MEDUSA_SEED_PASSWORD` in `compose.yaml`, with a fixed salt (`docker/password-hash.js`), so the harness and the database read one value.
 - **The dump holds no `workflow_execution` rows.** A finished checkout leaves one, and the backend deletes it once it expires, so the database would change by itself.
 - Before any sorting, the store lists its products by ID, which in this dump is shorts, T-shirt, sweatshirt, sweatpants. Sorting by title from A to Z changes that order and moves the T-shirt last.
