@@ -46,6 +46,8 @@ fetch("/slow").then(() => { document.body.dataset.arrived = "yes" })
 document.querySelector("button").onclick = () => {
   document.querySelector("p").textContent = "€12.00"
 }</script>"""
+SLOW = """<script>fetch("/slow").then(() => { document.body.dataset.arrived = "yes" })
+</script>"""
 STALLED = "<!doctype html><title>Stalled</title><script>fetch('/never')</script>"
 # It shows what /late answers: the headers come at once, and the body 2.5 s later.
 LATE = """<!doctype html><p>0</p><script>
@@ -273,6 +275,47 @@ class MedusaSessionTest(ChecksTestCase):
 
         (line,) = self.run_checks("medusa", arrived=arrived)
         self.assertEqual(line, {"case": "arrived", "state": "clean", "detail": "'yes'"})
+
+    def test_open_store_waits_for_a_slow_request(self) -> None:
+        def arrived(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.open_store(page)
+                titles = page.get_by_test_id("product-title").count()
+                found = page.evaluate("document.body.dataset.arrived ?? null")
+            return classify([titles, found], [4, "yes"], [4, None])
+
+        self.store.pages["/dk/store"] = STORE + SLOW
+        (line,) = self.run_checks("medusa", arrived=arrived)
+        self.assertEqual(line.get("state"), "clean", line)
+
+    def test_open_store_refuses_a_list_that_isnt_the_four_products(self) -> None:
+        def opens(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.open_store(page)
+            return Observation("planted", "")
+
+        self.store.titles[3] = "Medusa Cap"
+        (line,) = self.run_checks("medusa", opens=opens)
+        self.assertEqual(set(line), {"case", "error"})
+        self.assertRegex(line["error"], "^StoreError: the store lists .*'Medusa Cap'")
+
+    def test_the_traffic_names_each_uncaught_error(self) -> None:
+        def errors(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto(path)
+                session.settle(page)
+                found = session.traffic[page.context].errors
+            return classify(found, [], ["TypeError", "RangeError", "Error"])
+
+        # The page catches the first error itself. The last thing it throws has no name.
+        self.store.pages["/throws"] = """<!doctype html>
+            <script>try { null.caught } catch {}</script><script>null.uncaught</script>
+            <script>Promise.reject(new RangeError("late"))</script>
+            <script>setTimeout(() => { throw "a string" }, 200)</script>"""
+        for path, state in (("/dk/store", "clean"), ("/throws", "planted")):
+            with self.subTest(path=path):
+                (line,) = self.run_checks("medusa", errors=errors)
+                self.assertEqual(line.get("state"), state, line)
 
     def test_a_check_waits_for_an_answers_body(self) -> None:
         """Its headers alone change nothing on the page."""
