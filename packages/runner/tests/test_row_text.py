@@ -66,7 +66,6 @@ from packages.runner.tests.row_fixtures import (
     row,
     script,
 )
-from packages.runner.tests.secret_fixtures import FAKE_VALUE
 from packages.runner.tests.test_held_values import checking
 from packages.runner.tests.test_locator_generation import is_same
 from packages.runner.tests.test_navigator_checks import BY, COMPILED, refs
@@ -329,7 +328,8 @@ async def bound_to(
     given = {"checks_text": False, "words": words, **uses}
     made = TargetUses(WATER, **given)
     used = Seen((await buttons(session))[nth], "button")
-    return made.targets[await made.add(session.page, used, use)].locators
+    index = await made.add(session.page, used, use)
+    return made.targets[index].locators
 
 
 def generated(html: str, nth: int, words: Sequence[str] = (SAYS,), **uses: Any) -> Any:
@@ -753,11 +753,31 @@ def test_explore_refuses_a_look_alike_the_spec_doesnt_tell_apart(
     assert presses(app.seen) == []
 
 
+# One word, so that no shorter run of it is left to try.
+FAKE_WORD: Final = "fakepassword"
+WITHHELD: Final = (
+    "click did not run: no locator could be generated for this element "
+    "(withheld: the run has a test secret)"
+)
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [
+        (FAKE_WORD, WITHHELD),
+        ("anotherfakepassword", "step 1 ran, and the page settled"),
+    ],
+    ids=["the row's", "another"],
+)
 def test_explore_never_scopes_a_row_by_a_bound_value(
-    app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    app: fx.App,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    said: str,
 ) -> None:
-    saying(monkeypatch, steps=(f"Water {FAKE_VALUE}.",))
-    monkeypatch.setitem(fx.PAGES, "plants", page(row(FAKE_VALUE), row(THYME)))
+    saying(monkeypatch, steps=(f"Water {FAKE_WORD}.",))
+    monkeypatch.setitem(fx.PAGES, "plants", page(row(FAKE_WORD), row(THYME)))
 
     async def scenario(attempt: Attempt) -> str:
         used = refs(attempt, "- button")[0]
@@ -770,11 +790,11 @@ def test_explore_never_scopes_a_row_by_a_bound_value(
         scenario,
         page="/page/plants",
         plan=SAYS_WATERED,
-        secrets=(bound(app.origin, FAKE_VALUE),),
+        secrets=(bound(app.origin, value),),
     )
 
-    assert told == REFUSED
-    assert presses(app.seen) == []
+    assert told == said
+    assert presses(app.seen) == ([] if said == WITHHELD else [FAKE_WORD])
 
 
 UNSPOKEN: Final = (

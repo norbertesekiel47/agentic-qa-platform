@@ -396,8 +396,11 @@ class HeldValue(StrictModel):
 
 
 # Words of the spec's goal or steps that a row holds, written as compared
-# (ADR-0025's #434 amendment).
-_RowText = Annotated[NonEmpty, Field(max_length=100), AfterValidator(_normalized)]
+# (ADR-0025's #434 amendment), and their bound.
+ROW_TEXT_LENGTH = 100
+_RowText = Annotated[
+    NonEmpty, Field(max_length=ROW_TEXT_LENGTH), AfterValidator(_normalized)
+]
 
 
 class ByCss(_Locator):

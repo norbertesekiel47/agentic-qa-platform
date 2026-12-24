@@ -288,6 +288,7 @@ class Attempt:
         text check of the meaning reads (`_dropping`), and each new one
         free to be scoped by a value the attempt typed (`_typed`)."""
         if meaning not in self._uses:
+            told = self.spec.frontmatter
             self._uses[meaning] = TargetUses(
                 meaning,
                 checks_text=any(
@@ -297,6 +298,7 @@ class Attempt:
                 contract=self.contracts.get(meaning),
                 drop=self._dropping(meaning),
                 typed=self._typed,
+                words=(told.goal, *told.steps),
             )
         return self._uses[meaning]
 
