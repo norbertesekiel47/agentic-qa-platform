@@ -82,9 +82,10 @@ class Phone:
     def save(self):
         self.values.append(f"+45 2000 {len(self.values):04}")
         editor = self.shopper.on("account-phone-editor")
-        editor.get_by_test_id("edit-button").click()
+        # By keyboard: the closed editor above lays its unseen Save button over this Edit button.
+        editor.get_by_test_id("edit-button").press("Enter")
         editor.get_by_test_id("phone-input").fill(self.values[-1])
-        editor.get_by_test_id("save-button").click()
+        editor.get_by_test_id("save-button").press("Enter")
 
     def shown(self):
         self.shopper.page.goto("/dk/account/profile")
