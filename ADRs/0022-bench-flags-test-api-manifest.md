@@ -343,3 +343,38 @@ The steps in bench/README.md run `uv sync --locked` before the first app, and st
 - The limits of the #374 amendment stay: another clone, a record that was edited or deleted by hand, a file that Git ignores inside an app's folder, and someone who edits this repository to defeat the guard.
 
 **Consequences.** #389 can commit the content hash. `starts.guard` returns what it did, and the plan and the start record keep their fields. *Cost impact:* none.
+
+## Amendment (2026-12-24): a stopped run goes on under the start record it has (#430)
+
+Until now, a test run that stopped could only be started again, as a second run with a reason. `run.py --resume` goes on with it instead. This amendment says how it passes the guard and why it stays one run. ADR-0015's #430 amendment says how the runs count, and bench/README.md, *Resuming a stopped run*, has every check.
+
+### How it passes the guard
+
+- **The guard's first nine refusals run unchanged,** in their order: whose code runs, no absolute path, no `--case` or `--spec`, a clean tree, no record hidden in a ref, a stash or another worktree, nothing that `git status` hides, both hashes, and a test case.
+- **A stricter check takes the place of the tenth,** "ran before". The plan is built again, with the stopped run's reason. It must have a start record on disk, and that record must be the app's newest. `--rerun-reason` is refused with `--resume`.
+- **Nothing is written under `bench/results/starts/`,** and the format of that folder doesn't change.
+
+### Why it stays one run
+
+- **The record names a commit and a plan hash,** and the hash covers all of the plan but `max_usd`. A resume from another commit, input, machine or reason finds no record.
+- **The record is still uncommitted.** The tree check lets an untracked record be only while its commit is `HEAD`. So after any commit, even one of the records alone, the run can't go on.
+- **Every receipt is kept.** A pair that answered isn't run again, and a pair's two runs are counted over every command.
+- **Rule D: only an app's newest start can be resumed.** A fresh start closes the stopped run before it.
+  - Turned down: letting both be finished, since one could then be chosen.
+- **One command at a time.** Every command holds a lock (`flock`) on its `--out` from the start to the end, and a second one is refused. The lock of a killed command is gone.
+  - Turned down: a file that is created exclusively. It can't tell a live command from a killed one.
+
+An `--out` with a plan and no start record is from a command that ended just before its record was in place. It counts as no run, as before, so it can't be resumed.
+
+### Limits
+
+Two edits by hand get past this, and neither leaves a trace in the results file. They are of the same kind as a start record that is deleted before it is committed (the #374 amendment's *Limits*):
+
+- **Receipts deleted from the end,** with their start marks and the stopped report. Those runs are made again.
+- **A copy of `--out`,** resumed beside the original. That gives two finished reports for one start record. A record of each resume beside the start record could show it, but would change what `starts/` may hold, which #430 leaves out.
+
+An update of the operating system or of Chromium between the stop and the resume makes another plan, and ends the run.
+
+**Acceptance.** The factory's orchestrator accepted rule D and the two limits on 2026-12-24, before any test run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** `starts.guard` can return the earlier records without judging them, for a resume. `starts.admit`, the checks of stashes and worktrees, and the way that a record is claimed don't change. *Cost impact:* none for this change, whose tests call no provider.
