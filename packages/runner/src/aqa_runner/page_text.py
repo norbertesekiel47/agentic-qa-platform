@@ -1,10 +1,11 @@
-"""The page's own text at the moment of its live picture (#369, SECURITY §5),
+"""The text of the page a picture shows, live or rendered (#369, SECURITY §5),
 which `take_screenshot` scans when it is asked to: OCR misreads some values,
 and a first baseline is a picture a person commits.
 
-The picture and the text are of one moment because the page is held between
-them (`held_still`), and the text is what a DevTools DOM snapshot holds of the
-page and its every frame (`page_text`)."""
+The text is what a DevTools DOM snapshot holds of the page and its every frame
+(`page_text`). It is of the picture's moment because a live page is held
+between them (`held_still`), and a render, which runs no script, is withheld
+if it moves on."""
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator

@@ -26,9 +26,10 @@ the page draws into an image is drawn there too (ADR-0034's residuals).
 In a run that binds a test secret, every screenshot, live or rendered, is
 OCR-checked before a `Screenshot` holds it (`aqa_runner.ocr`, ADR-0035),
 so a value the app's server shows before the first fill, or the page draws
-into an image, withholds it when OCR reads it whole. OCR misreads some, so a
-live one a person will commit, a first baseline's, is checked against the
-page's own text too (`check_text`, `aqa_runner.page_text`, #369)."""
+into an image, withholds it when OCR reads it whole. OCR misreads some, so one
+a person will commit, a first baseline's, is checked against the text of the
+page it shows too, live or rendered (`check_text`, `aqa_runner.page_text`,
+#369)."""
 
 import asyncio
 import html
@@ -446,10 +447,12 @@ async def take_screenshot(
     is withheld too when the image's text, as OCR reads it, spells a bound
     value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over `OCR_SECONDS` to
     read, or when the OCR engine raises, a missing model file included
-    (ADR-0035's #251 amendment). With `check_text`, so is a live page's in a
-    run that binds a secret when the page's own text, its frames' with it, as
-    it is at that moment, spells a bound value or can't all be read (#369); a
-    render's text is scanned whether asked or not.
+    (ADR-0035's #251 amendment). With `check_text`, in a run that binds a
+    secret, so is one whose page's own text, its frames' with it, spells a
+    bound value, in pieces too, or can't all be read (#369): the live page's
+    text, as it is at that moment, or the render's, which is withheld too if it
+    moves on from that text before its picture. Without it, a render is only
+    scanned for a value its text or a field holds whole.
 
     A live capture DevTools answers `UNCAPTURED`, as Chromium does under CPU
     load, is made again, whole, `CAPTURE_PAUSE_SECONDS` later, up to
@@ -579,9 +582,8 @@ async def _captured(
         parts, main, plan = await asyncio.to_thread(
             _prepared, mhtml, dom, session.redactor
         )
-        return await _render(
-            session, parts, main, plan, (viewport["pageX"], viewport["pageY"])
-        )
+        scroll = (viewport["pageX"], viewport["pageY"])
+        return await _render(session, parts, main, plan, scroll, check_text=check_text)
 
 
 @asynccontextmanager
@@ -593,13 +595,21 @@ async def _text_checked(
     that text spells a bound value or isn't all there (#369)."""
     async with held_still(devtools, CAPTURE_SECONDS):
         yield
-        # https://chromedevtools.github.io/devtools-protocol/tot/DOMSnapshot/#method-captureSnapshot
-        dom = await devtools.send("DOMSnapshot.captureSnapshot", {"computedStyles": []})
-    # In a thread, as a scrub is.
-    await asyncio.to_thread(_require_clean, dom, len(page.frames), redactor)
+        read = await _text_read(page, devtools)
+    await asyncio.to_thread(_require_clean, *read, redactor)
+
+
+async def _text_read(page: Page, devtools: CDPSession) -> tuple[object, int]:
+    """A DOM snapshot of `page`, and how many frames it has as that is read."""
+    # https://chromedevtools.github.io/devtools-protocol/tot/DOMSnapshot/#method-captureSnapshot
+    dom = await devtools.send("DOMSnapshot.captureSnapshot", {"computedStyles": []})
+    return dom, len(page.frames)
 
 
 def _require_clean(dom: object, frames: int, redactor: Redactor) -> None:
+    """Withholds a picture of the page of `frames` frames that `dom` is a
+    snapshot of when its text spells a bound value or isn't all there. For a
+    thread, as a scrub is."""
     text = page_text(dom, frames)
     if text is None:
         raise ScreenshotWithheldError(
@@ -864,6 +874,8 @@ async def _render(
     main: str,
     plan: _Document,
     scroll: tuple[float, float],
+    *,
+    check_text: bool,
 ) -> bytes:
     settings = session.settings
     width, height = settings.viewport
@@ -910,10 +922,23 @@ async def _render(
                 if session.redactor.overlaps(value, SHARED_RUN)
             ],
         )
+        moved = asyncio.Event()
+        if check_text:
+            # As the live page's text is, but nothing is held: no script runs
+            # in a render, and only a `<meta>` refresh moves it on.
+            page.on("framenavigated", lambda _: moved.set())
+            async with _devtools(page) as devtools:
+                read = await _text_read(page, devtools)
+            await asyncio.to_thread(_require_clean, *read, session.redactor)
         # In CSS pixels, as the live page's capture is.
-        return await page.screenshot(
+        png = await page.screenshot(
             type="png", animations="disabled", caret="hide", scale="css"
         )
+        if moved.is_set():
+            raise ScreenshotWithheldError(
+                "the render moved on from the document whose text was read"
+            )
+        return png
     finally:
         await context.close()
 

@@ -181,6 +181,40 @@ def filling(tool_name: str, **given: str) -> Move:
     )
 
 
+# The order's page with a field, whose text is drawn in red, inside the target.
+CARD = SECRET_PAGE.replace('id="badge"', 'id="badge" role="group" aria-label="Card"')
+# The card writes what its field gets below it, in groups of four, as a page
+# shows a card's number or a recovery code.
+ECHOING = CARD.replace(
+    "</div>",
+    f"""<p id="echo" style="margin:0;{SMALL}">-</p></div><script>
+        document.querySelector("input").addEventListener("input", (event) => {{
+            const groups = event.target.value.match(/.{{1,4}}/g);
+            document.querySelector("#echo").textContent = `Key: ${{groups.join(" ")}}`;
+        }});
+    </script>""",
+)
+
+
+@pytest.mark.parametrize("value", MISREAD, ids=["first", "second", "third", "fourth"])
+def test_a_filled_secret_the_page_echoes_in_groups_gets_no_baseline(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("AQA_SECRET_RED", value)
+    monkeypatch.setitem(PAGES, "order", CARD)
+    root = tmp_path / "qa"
+    spec = order(root, preconditions=RESET + ACCOUNT, config=SECRETS)
+    fill = filling("fill_secret", name="RED")
+    moves = (planning(PICTURE), fill, binding("a1", "group", "Card"), FINISH_SAVED)
+    confirmed_on(monkeypatch, ECHOING)
+
+    refused = explore(monkeypatch, on(app, spec), Scripted(*moves))
+
+    assert refused.exit_code == 3, refused.output
+    assert captures(root) == [("a1", "not_evaluated", WITHHELD)]
+    assert not (root / ".compiled").exists()
+
+
 @pytest.mark.usefixtures("secret")
 @pytest.mark.parametrize(
     ("fill", "red"),
@@ -193,11 +227,7 @@ def filling(tool_name: str, **given: str) -> Move:
 def test_a_baseline_after_a_secret_is_filled_is_cut_from_the_masked_render(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fill: Move, *, red: bool
 ) -> None:
-    # The field, whose text is drawn in red, is inside the target.
-    card = SECRET_PAGE.replace(
-        'id="badge"', 'id="badge" role="group" aria-label="Card"'
-    )
-    monkeypatch.setitem(PAGES, "order", card)
+    monkeypatch.setitem(PAGES, "order", CARD)
     root = tmp_path / "qa"
     spec = order(root, preconditions=RESET + ACCOUNT, config=SECRETS)
     moves = (planning(PICTURE), fill, binding("a1", "group", "Card"), FINISH_SAVED)

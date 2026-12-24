@@ -1,14 +1,16 @@
-"""The page's own text, checked with its live picture (`take_screenshot` with
-`check_text`, #369, SECURITY §5): a page that draws a bound value before any
-`fill_secret` is withheld even when OCR reads nothing in the picture, however
-the page draws it, in the page or in a frame, and the page can't change
-between the picture and the text. Real Chromium; OCR reads nothing here, so
-only the text can withhold."""
+"""The page's own text, checked with its picture (`take_screenshot` with
+`check_text`, #369, SECURITY §5): a page that draws a bound value is withheld
+even when OCR reads nothing in the picture, however the page draws it, in the
+page or in a frame, before any `fill_secret` and, in groups the scrub doesn't
+look past, after one; and the live page can't change between the picture and
+the text. Real Chromium; OCR reads nothing here, so only the text can
+withhold."""
 
 import asyncio
 import html
 import json
 from collections.abc import Callable, Iterator
+from itertools import batched
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -17,7 +19,7 @@ from aqa_runner import ocr, screenshots
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.redaction import NO_SECRETS, Redactor
 from aqa_runner.screenshots import ScreenshotWithheldError, take_screenshot
-from playwright.async_api import CDPSession, Error, Route
+from playwright.async_api import CDPSession, Error, Page, Route
 
 from packages.runner.tests.document_fixtures import (
     Sites,
@@ -34,6 +36,7 @@ from packages.runner.tests.screenshot_pages import (
 
 SPELLED = "the page's text spells a bound value"
 UNREAD = "the text of the page and its every frame can't be read"
+MOVED = "the render moved on from the document whose text was read"
 OVERDUE = "the page's snapshot, its scrub or its render took over {} s"
 
 type Send = Callable[..., Any]
@@ -71,6 +74,9 @@ DRAWN: dict[str, Callable[[str], str]] = {
     "text in groups": lambda value: (
         f"<p>{value[:4]} {value[4:8]}</p><p>{value[8:]}</p>"
     ),
+    "text a letter a cell": lambda value: (
+        f"<table><tr>{''.join(f'\n <td>{each}</td>' for each in value)}</table>"
+    ),
     "text cut off": lambda value: f"<p style='width:40px;overflow:hidden'>{value}</p>",
     "hidden text": lambda value: f"<p hidden>{value}</p>",
     "a field's value": lambda value: f'<input value="{value}">',
@@ -88,6 +94,10 @@ DRAWN: dict[str, Callable[[str], str]] = {
     ),
     "an attribute a style sheet draws": lambda value: (
         f"<style>p::after {{ content: attr(data-x) }}</style><p data-x='{value}'></p>"
+    ),
+    "two attributes a style sheet draws": lambda value: (
+        "<style>p::after { content: attr(data-x) attr(data-y) }</style>"
+        f"<p data-x='{value[:4]}' data-y='{value[4:]}'></p>"
     ),
     "an open shadow root": lambda value: rooted("open", value),
     "a closed shadow root": lambda value: rooted("closed", value),
@@ -140,13 +150,21 @@ async def serve(session: BrowserSession, sites: Sites, body: str) -> None:
 
 
 def outcomes(
-    sites: Sites, pages: dict[str, Callable[[str], str]], value: str
+    sites: Sites,
+    pages: dict[str, Callable[[str], str]],
+    value: str,
+    *,
+    filled: bool = False,
 ) -> dict[str, str]:
-    """What became of the picture of each of `pages`, with `value` in it."""
+    """What became of the picture of each of `pages`, with `value` in it, in a
+    session that has filled a secret, when `filled`."""
 
     async def scenario() -> dict[str, str]:
         found = {}
         async with browsing(sites, redactor=Redactor(bound(sites.app))) as session:
+            if filled:
+                await serve_cases(session.page, sites.other)
+                await red_filled(session, sites)
             for name, page in pages.items():
                 await serve(session, sites, page(value))
                 found[name] = await outcome(session)
@@ -168,6 +186,50 @@ def test_a_page_that_draws_no_bound_value_keeps_its_picture(
     sites: Sites, pages: dict[str, Callable[[str], str]], value: str
 ) -> None:
     assert outcomes(sites, pages, value) == dict.fromkeys(pages, "taken")
+
+
+# After a fill the picture is a render, and its scrub cuts a value out only
+# where it is whole (ADR-0034). In threes, since a render empties a field that
+# shares four characters in a row with the value. An element that is `hidden`
+# isn't in the render at all.
+@pytest.mark.parametrize(
+    ("value", "found"),
+    [
+        (RED_VALUE, dict.fromkeys(DRAWN, SPELLED) | {"hidden text": "taken"}),
+        (UNBOUND, dict.fromkeys(DRAWN, "taken")),
+    ],
+    ids=["bound", "not"],
+)
+def test_a_value_drawn_in_groups_after_a_fill_withholds_its_picture(
+    sites: Sites, value: str, found: dict[str, str]
+) -> None:
+    grouped = " ".join("".join(group) for group in batched(value, 3, strict=False))
+
+    assert outcomes(sites, DRAWN, grouped, filled=True) == found
+
+
+# A render runs no script, but a `<meta>` refresh loads it anew, without what
+# our own script emptied in it. Here it lands between the text and the picture.
+@pytest.mark.parametrize(
+    ("check_text", "found"), [(True, MOVED), (False, "taken")], ids=["asked", "not"]
+)
+def test_a_render_that_moves_on_from_its_text_withholds_its_picture(
+    sites: Sites, monkeypatch: pytest.MonkeyPatch, *, check_text: bool, found: str
+) -> None:
+    picture = Page.screenshot
+
+    async def refreshed(page: Page, **options: Any) -> bytes:
+        await page.reload()
+        return await picture(page, **options)
+
+    async def scenario() -> str:
+        async with browsing(sites, redactor=Redactor(bound(sites.app))) as session:
+            await serve_cases(session.page, sites.other)
+            await red_filled(session, sites)
+            monkeypatch.setattr(Page, "screenshot", refreshed)
+            return await outcome(session, check_text=check_text)
+
+    assert asyncio.run(scenario()) == found
 
 
 def sending(monkeypatch: pytest.MonkeyPatch, answer: Callable[..., Any]) -> None:
@@ -314,6 +376,31 @@ def frame_unseen(reply: dict[str, Any]) -> None:
     reply["documents"].pop()
 
 
+# The page takes such a frame away as soon as it goes on. The frames counted are
+# those there as the text is read, so the text is what withholds the picture,
+# and not only the session, which discards a look during which a frame goes.
+def test_a_frame_gone_once_the_page_goes_on_still_withholds_its_picture(
+    sites: Sites, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> tuple[str, int]:
+        async with browsing(sites, redactor=Redactor(bound(sites.app))) as session:
+
+            async def answer(send: Send, method: str) -> object:
+                reply = await send()
+                if method == "DOMSnapshot.captureSnapshot":
+                    frame_unseen(reply)
+                if method == "Debugger.disable":
+                    frame = session.page.locator("iframe")
+                    await frame.evaluate("(frame) => frame.remove()")
+                return reply
+
+            await serve(session, sites, framed("<p>Account</p>"))
+            sending(monkeypatch, answer)
+            return await outcome(session), len(session.page.frames)
+
+    assert asyncio.run(scenario()) == (UNREAD, 1)
+
+
 def text_missing(reply: dict[str, Any]) -> None:
     del reply["documents"][0]["nodes"]["nodeValue"]
 
@@ -379,26 +466,25 @@ def test_a_page_whose_text_cant_all_be_read_withholds_its_picture(
 LIVE = ["Page.captureScreenshot"]
 
 
-# Only a run that binds a secret and has filled none holds the page or reads
-# its text, and only when asked: after a fill, the render's own text is
-# scanned, as in every other capture.
+RENDER = [
+    "Page.getLayoutMetrics",
+    "Page.captureSnapshot",
+    "DOMSnapshot.captureSnapshot",
+]
+
+
+# Only a run that binds a secret reads the page's text, and only when asked;
+# before a fill it holds the page for it, and after one it reads the render's,
+# with one more snapshot. Strict replay, which never asks, sends what it did.
 @pytest.mark.parametrize(
     ("binds", "check_text", "filled", "sent"),
     [
         (True, False, False, LIVE),
         (False, True, False, LIVE),
-        (
-            True,
-            True,
-            True,
-            [
-                "Page.getLayoutMetrics",
-                "Page.captureSnapshot",
-                "DOMSnapshot.captureSnapshot",
-            ],
-        ),
+        (True, True, True, [*RENDER, "DOMSnapshot.captureSnapshot"]),
+        (True, False, True, RENDER),
     ],
-    ids=["unasked", "no secret", "filled"],
+    ids=["unasked", "no secret", "filled", "filled, unasked"],
 )
 def test_every_other_capture_asks_devtools_what_it_did(
     sites: Sites,
