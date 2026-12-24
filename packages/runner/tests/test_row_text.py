@@ -71,6 +71,8 @@ from packages.runner.tests.test_locator_generation import is_same
 from packages.runner.tests.test_navigator_checks import BY, COMPILED, refs
 
 SAYS: Final = "Water the sweet basil."
+# What the page around every list says, and the list, of what `SAYS` does.
+SHED: Final = ByCss(css="#shed", holds_text=("Water", "the", "sweet basil"))
 NAMES_NONE: Final = "Water the first plant that is due."
 
 
@@ -141,11 +143,20 @@ def pressed_once(app: fx.App, run: fx.Run) -> None:
 
 
 @pytest.mark.parametrize(
-    ("says", "words"),
+    ("says", "written"),
     [
         # The goal says which plants are due, and the row that its own is.
-        ({"steps": (SAYS,)}, ("due", "sweet basil")),
-        ({"goal": "The sweet basil is cared for.", "steps": ()}, ("sweet basil",)),
+        (
+            {"steps": (SAYS,)},
+            [
+                ("li.plant", ("due", "sweet basil")),
+                ("#shed", ("The", "plants", "due", "Water", "sweet basil")),
+            ],
+        ),
+        (
+            {"goal": "The sweet basil is cared for.", "steps": ()},
+            [("li.plant", ("sweet basil",)), ("#shed", ("The", "sweet basil"))],
+        ),
     ],
     ids=["steps", "goal"],
 )
@@ -154,21 +165,15 @@ def test_a_look_alike_is_explored_by_the_specs_words_then_replays(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     says: dict[str, Any],
-    words: tuple[str, ...],
+    written: Scopes,
 ) -> None:
     saying(monkeypatch, **says)
 
     compiled = explored(app, tmp_path)
 
-    assert compiled.targets["t1"] == Target(
-        semantic=WATER,
-        locators=(
-            ByCss(
-                css="button.icon",
-                scope=ByCss(css="li.plant", holds_text=words),
-            ),
-        ),
-    )
+    [locator] = compiled.targets["t1"].locators
+    assert isinstance(locator, ByCss)
+    assert (locator.css, scopes(locator)) == ("button.icon", written)
     assert presses(app.seen) == ["sweet-basil"]
 
     app.seen.clear()
@@ -266,47 +271,40 @@ def test_a_named_row_needs_its_one_button(
     drifted(app, replayed(app, tmp_path, script(), html), miss)
 
 
-# Each row's markup (NAME, DUE and BUTTON its parts), what holds the rows, the
-# css of the scope the generator writes, and the scope around it: outside the
+# Each row's markup (NAME, DUE and BUTTON its parts), what holds the rows, and
+# the css of the scope the generator writes, inside the shed's: outside the
 # list the page says "water" and "the" too.
 LISTED: Final = '<ul class="plants">ROWS</ul>'
-SHED: Final = ByCss(css="#shed", holds_text=("Water", "the", "sweet basil"))
 KINDS: Final = {
     "a-class-and-space": (
         '<li class="plant">\n <b>NAME</b>\n <span>DUE</span>\n BUTTON\n</li>\n',
         LISTED,
         "li.plant",
-        None,
     ),
     "a-class": (
         '<li class="plant"><b>NAME</b><span>DUE</span>BUTTON</li>',
         LISTED,
         "li.plant",
-        None,
     ),
     "its-own-text": (
         '<div class="plant">NAME <span>DUE</span>BUTTON</div>',
         "<section>ROWS</section>",
         "div.plant",
-        SHED,
     ),
     "a-table-row": (
         "<tr><td>NAME</td><td>DUE</td><td>BUTTON</td></tr>",
         "<table>ROWS</table>",
         "tr",
-        SHED,
     ),
     "a-bare-item": (
         "<li><b>NAME</b> <span>DUE</span> BUTTON</li>",
         "<ul>ROWS</ul>",
         "li",
-        SHED,
     ),
     "one-test-id": (
         '<li class="plant" data-testid="plant"><b>NAME</b><span>DUE</span>BUTTON</li>',
         LISTED,
         "li.plant",
-        None,
     ),
 }
 
@@ -362,8 +360,8 @@ def refused(html: str, nth: int, words: Sequence[str] = (SAYS,), **uses: Any) ->
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_named_rows_button_is_found_whatever_the_row_is_made_of(kind: str) -> None:
-    markup, around, css, outer = KINDS[kind]
-    scope = ByCss(css=css, holds_text=("sweet basil",), scope=outer)
+    markup, around, css = KINDS[kind]
+    scope = ByCss(css=css, holds_text=("sweet basil",), scope=SHED)
 
     async def scenario(session: BrowserSession) -> tuple[tuple[Locator, ...], bool]:
         await put(session, rows_of(markup, around))
@@ -380,7 +378,7 @@ def test_the_named_rows_button_is_found_whatever_the_row_is_made_of(kind: str) -
 
 def test_each_kind_of_locator_of_the_button_is_scoped_by_its_row() -> None:
     button = f'<button class="icon" data-testid="water">{ICON}</button>'
-    scope = ByCss(css="li.plant", holds_text=("sweet basil",))
+    scope = ByCss(css="li.plant", holds_text=("sweet basil",), scope=SHED)
 
     assert generated(page(row(THYME, button=button), row(BASIL, button=button)), 1) == (
         ByTestId(testid="water", scope=scope),
@@ -436,8 +434,9 @@ def scopes(locator: Locator) -> Scopes:
 
 
 def held(locators: tuple[Locator, ...]) -> tuple[str, ...]:
-    """The runs of words the one scope of each of `locators` holds."""
-    [runs] = {runs for each in locators for [(_, runs)] in [scopes(each)]}
+    """The runs of words that the innermost scope of each of `locators` holds,
+    which is the row's where no box in the row holds one."""
+    [runs] = {scopes(each)[0][1] for each in locators}
     return runs
 
 
@@ -484,7 +483,7 @@ def test_a_farther_ancestor_that_holds_no_more_is_no_scope() -> None:
 
     [locator] = generated(rows_of(markup, LISTED), 1)
 
-    assert locator.scope == ByCss(css="div.plant", holds_text=("sweet basil",))
+    assert scopes(locator) == [("div.plant", ("sweet basil",)), WATERS]
 
 
 def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
@@ -523,6 +522,28 @@ def twice(name: str, state: str, own: str) -> str:
     return f"<tr {own}>{cells}</tr>"
 
 
+def split(name: str, state: str, own: str = "") -> str:
+    """A table's row of `name`, its `state` in a box with the first of two such
+    buttons, both in a cell that has the attribute `own`."""
+    boxes = f"<span>{state} {BUTTON}</span><span>Details {BUTTON}</span>"
+    return f"<tr><td>{name}</td><td {own}>{boxes}</td></tr>"
+
+
+def acting(name: str, own: str | None = 'class="actions"') -> str:
+    """The row of the plant `name`, with two such buttons in a box that has the
+    attribute `own`, or none."""
+    boxes = f"<span>Water {BUTTON}</span><span>Feed {BUTTON}</span>"
+    box = "" if own is None else f"<p {own}>{boxes}</p>"
+    return f'<li class="plant"><b>{name}</b>{box}</li>'
+
+
+def comment(name: str, text: str, button: str = BUTTON, replies: str = "") -> str:
+    """A comment by `name`, with its `button` and the `replies` inside it."""
+    inside = f'<section class="replies">{replies}</section>' if replies else ""
+    said = f"<b>{name}</b><p>{text}</p>{button}{inside}"
+    return f'<div class="comment">{said}</div>'
+
+
 def grouped(kitchen: str, garden: str = row(THAI) + row("Rosemary")) -> str:
     """The page with its rows in two groups, each under a heading."""
     group = '<section class="group"><h2>{} plants</h2><ul>{}</ul></section>'
@@ -531,10 +552,19 @@ def grouped(kitchen: str, garden: str = row(THAI) + row("Rosemary")) -> str:
     )
 
 
+def tabled(kitchen: str, garden: str) -> str:
+    """`grouped`, of a table's rows."""
+    return grouped(kitchen, garden).replace("ul>", "table>")
+
+
 AMONG: Final = "Water the sweet basil among the kitchen plants."
 KITCHEN: Final = ("section.group", ("sweet basil", "kitchen plants"))
 OUTSIDE: Final = ("#shed", ("Water", "the", "sweet basil", "kitchen plants"))
+WATERS: Final = ("#shed", ("Water", "the", "sweet basil"))
 TABLE: Final = "<table>ROWS</table>"
+PENDING: Final = 'class="is-pending"'
+DUE: Final = 'class="due"'
+COMMENTS: Final = "<section>ROWS</section>"
 ALICES: Final = "Cancel the order from Alice that is pending."
 BOBS: Final = "Cancel the order from Bob that is pending."
 # Pages on which some words of the spec are in another row, or outside every
@@ -554,14 +584,18 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         SAYS,
         page(cared(BASIL, "Water today"), cared(THYME, "Rests today")),
         page(cared(BASIL, "Rests today"), cared(THYME, "Water today")),
-        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil"))],
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
         "no scope",
     ),
     "a-small-word-beside-the-button": (
         "Take the sweet basil from the shelf.",
         page(cared(BASIL, "1 left, from Kew"), cared(THYME, "2 left")),
         page(cared(BASIL, "1 left"), cared(THYME, "2 left, from Kew")),
-        [("span.care", ("from",)), ("li.plant", ("sweet basil", "from"))],
+        [
+            ("span.care", ("from",)),
+            ("li.plant", ("sweet basil", "from")),
+            ("#shed", ("the", "sweet basil", "from")),
+        ],
         "no scope",
     ),
     "a-word-in-the-buttons-cell": (
@@ -583,14 +617,17 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         SAYS,
         page(cared(BASIL, "Water today"), cared(THYME, "Water today")),
         page(cared(BASIL, "Rests today"), cared(THYME, "Water today")),
-        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil"))],
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
         "no scope",
     ),
     "two-runs-in-the-row": (
         "Water the dill, which is due today.",
         page(row("Dill"), row(THYME, "Due on Friday")),
         page(row("Dill", "Due on Friday"), row(THYME)),
-        [("li.plant", ("dill", "due today"))],
+        [
+            ("li.plant", ("dill", "due today")),
+            ("#shed", ("Water", "the", "dill", "due today")),
+        ],
         "no scope",
     ),
     "the-row-is-in-another-group": (
@@ -611,21 +648,28 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         ALICES,
         page(ordered("Alice", "pending"), ordered("Bob", "shipped")),
         page(ordered("Alice", "shipped"), ordered("Bob", "pending")),
-        [("li.plant", ("order", "Alice", "pending"))],
+        [
+            ("li.plant", ("order", "Alice", "pending")),
+            ("#shed", ("the", "order", "Alice", "pending")),
+        ],
         "no scope",
     ),
     "a-word-beside-every-button": (
         SAYS,
         page(cared(BASIL, "Water today"), cared(THYME, "Water today")),
         page(cared(THYME, "Water today"), cared(BASIL, "Water today")),
-        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil"))],
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
         None,
     ),
     "a-name-shorter-than-the-word": (
         "Water the dill.",
         page(cared("Dill", "Water today"), cared(THYME, "Rests today")),
         page(cared("Dill", "Rests today"), cared(THYME, "Water today")),
-        [("span.care", ("Water",)), ("li.plant", ("Water", "dill"))],
+        [
+            ("span.care", ("Water",)),
+            ("li.plant", ("Water", "dill")),
+            ("#shed", ("Water", "the", "dill")),
+        ],
         "no scope",
     ),
     "a-word-beside-the-button-and-a-heading": (
@@ -652,7 +696,11 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
             twice("Bob", "pending", 'id="order-bob"'),
             around=TABLE,
         ),
-        [("td", ("pending",)), ("#order-alice", ("Alice", "pending"))],
+        [
+            ("td", ("pending",)),
+            ("#order-alice", ("Alice", "pending")),
+            ("#shed", ("the", "Alice", "pending")),
+        ],
         "no scope",
     ),
     # Only the pending order's row has the class, and so the row that is
@@ -669,14 +717,21 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
             twice("Bob", "pending", 'class="due"'),
             around=TABLE,
         ),
-        [("td", ("pending",)), ("tr.due", ("Alice", "pending"))],
+        [
+            ("td", ("pending",)),
+            ("tr.due", ("Alice", "pending")),
+            ("#shed", ("the", "Alice", "pending")),
+        ],
         "no scope",
     ),
     "a-name-of-three-letters": (
         BOBS,
         page(ordered("Bob", "pending"), ordered("Alice", "shipped")),
         page(ordered("Bob", "shipped"), ordered("Alice", "pending")),
-        [("li.plant", ("order", "Bob", "pending"))],
+        [
+            ("li.plant", ("order", "Bob", "pending")),
+            ("#shed", ("the", "order", "Bob", "pending")),
+        ],
         "no scope",
     ),
     "a-name-of-three-letters-under-a-heading": (
@@ -709,8 +764,151 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         "Water the sweet basil, not the thai basil.",
         page(row(BASIL), row(THAI), row(THYME)),
         page(row(BASIL), row(THYME)),
-        [("li.plant", ("sweet basil",)), ("ul.plants", ("sweet basil", "thai basil"))],
+        [
+            ("li.plant", ("sweet basil",)),
+            ("ul.plants", ("sweet basil", "thai basil")),
+            ("#shed", ("Water", "the", "sweet basil", "thai basil")),
+        ],
         "no scope",
+    ),
+    # Boxes inside the row that their own css finds alone, each another row's
+    # by the later page.
+    "a-cell-of-its-own-class": (
+        ALICES,
+        page(split("Alice", "pending", PENDING), split("Bob", "shipped"), around=TABLE),
+        page(split("Alice", "shipped"), split("Bob", "pending", PENDING), around=TABLE),
+        [
+            ("span", ("pending",)),
+            ("tr", ("Alice", "pending")),
+            ("#shed", ("the", "Alice", "pending")),
+        ],
+        "no scope",
+    ),
+    "a-cell-with-a-class-the-due-row-has": (
+        SAYS,
+        page(split(BASIL, "Water today", DUE), split(THYME, "Rests"), around=TABLE),
+        page(split(BASIL, "Rests"), split(THYME, "Water today", DUE), around=TABLE),
+        [("span", ("Water",)), ("tr", ("Water", "sweet basil")), WATERS],
+        "no scope",
+    ),
+    "a-cell-whose-id-names-its-row": (
+        SAYS,
+        page(
+            split(BASIL, "Water today", 'id="care-basil"'),
+            split(THYME, "Rests today", 'id="care-thyme"'),
+            around=TABLE,
+        ),
+        page(
+            split(BASIL, "Rests today", 'id="care-basil"'),
+            split(THYME, "Water today", 'id="care-thyme"'),
+            around=TABLE,
+        ),
+        [("span", ("Water",)), ("tr", ("Water", "sweet basil")), WATERS],
+        "no scope",
+    ),
+    "cells-with-numbered-ids-in-another-order": (
+        SAYS,
+        page(
+            split(BASIL, "Water today", 'id="care-1"'),
+            split(THYME, "Water today", 'id="care-2"'),
+            around=TABLE,
+        ),
+        page(
+            split(THYME, "Water today", 'id="care-1"'),
+            split(BASIL, "Water today", 'id="care-2"'),
+            around=TABLE,
+        ),
+        [("span", ("Water",)), ("tr", ("Water", "sweet basil")), WATERS],
+        None,
+    ),
+    "one-row-then-another-alone": (
+        SAYS,
+        page(acting(BASIL)),
+        page(acting(THYME)),
+        [("span", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
+        "no scope",
+    ),
+    "a-menu-in-one-row-at-a-time": (
+        SAYS,
+        page(acting(BASIL, 'class="menu"'), acting(THYME, None)),
+        page(acting(BASIL, None), acting(THYME, 'class="menu"')),
+        [("span", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
+        "no scope",
+    ),
+    "a-box-of-its-own-class": (
+        SAYS,
+        page(acting(BASIL, 'class="actions overdue"'), acting(THYME)),
+        page(acting(BASIL), acting(THYME, 'class="actions overdue"')),
+        [("span", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
+        None,
+    ),
+    "a-due-row-in-another-group": (
+        "Cancel the order from Alice among the kitchen plants that is pending.",
+        tabled(
+            twice("Alice", "pending", DUE) + twice("Bob", "shipped", ""),
+            twice("Cid", "shipped", ""),
+        ),
+        tabled(
+            twice("Alice", "shipped", "") + twice("Bob", "shipped", ""),
+            twice("Alice", "pending", DUE),
+        ),
+        [
+            ("td", ("pending",)),
+            ("tr.due", ("Alice", "pending")),
+            ("section.group", ("Alice", "kitchen plants", "pending")),
+            ("#shed", ("the", "Alice", "kitchen plants", "pending")),
+        ],
+        "no scope",
+    ),
+    # Rows inside the named row, one of which has the only button left there.
+    "a-reply-in-the-named-comment": (
+        "Delete the comment from Alice that says hello world.",
+        page(comment("Alice", "hello world"), comment("Bob", "nice"), around=COMMENTS),
+        page(
+            comment("Alice", "hello world", "", comment("Carol", "welcome")),
+            comment("Bob", "nice"),
+            around=COMMENTS,
+        ),
+        [
+            ("div.comment", ("Alice", "hello world")),
+            ("#shed", ("the", "Alice", "hello world")),
+        ],
+        "no match",
+    ),
+    "a-reply-that-says-the-same": (
+        "Delete the comment from Alice that says hello world.",
+        page(comment("Alice", "hello world"), comment("Bob", "nice"), around=COMMENTS),
+        page(
+            comment(
+                "Alice", "hello world", "", comment("Carol", "Alice, hello world!")
+            ),
+            comment("Bob", "nice"),
+            around=COMMENTS,
+        ),
+        [
+            ("div.comment", ("Alice", "hello world")),
+            ("#shed", ("the", "Alice", "hello world")),
+        ],
+        "no scope",
+    ),
+    "a-list-in-the-named-row": (
+        SAYS,
+        page(row(BASIL), row(THYME)),
+        page(row(BASIL, button=f"<ul>{row('Seedlings')}</ul>"), row(THYME)),
+        [("li.plant", ("sweet basil",)), WATERS],
+        "no match",
+    ),
+    "a-box-in-a-row-in-the-named-row": (
+        SAYS,
+        page(cared(BASIL, "Water today"), cared(THYME, "Water today")),
+        page(
+            cared(BASIL, "Rests", "").replace(
+                "</li>", f"<ul>{cared('Seedlings', 'Water today')}</ul></li>"
+            ),
+            cared(THYME, "Water today"),
+        ),
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil")), WATERS],
+        "no match",
     ),
 }
 
@@ -836,7 +1034,7 @@ def test_a_row_that_holds_more_runs_than_the_format_takes_is_refused(
 ) -> None:
     names = [f"plant{number:02d}" for number in range(count)]
     html = page(row("".join(f"<i>{name}</i>" for name in names)), row(THYME))
-    words = (f"Water {' or '.join(names)}.",)
+    words = (f"Pick {' or '.join(names)}.",)
 
     if count == 65:
         refused(html, 0, words)
@@ -896,7 +1094,7 @@ def noted(name: str, length: int) -> str:
 def test_ancestors_text_is_read_whole_or_not_at_all() -> None:
     # A bound of 1,048,576 characters on all of it, each element's own.
     [locator] = generated(page(noted(BASIL, 100_000), row(THYME)), 0)
-    assert scopes(locator) == [("li.plant", ("sweet basil",))]
+    assert scopes(locator) == [("li.plant", ("sweet basil",)), WATERS]
     # What the row holds past it is unsaid, and so is what the list around it
     # does: nothing is written, though the row alone would find the button.
     refused(page(noted(BASIL, 600_000), row(THYME)), 0)
