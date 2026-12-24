@@ -1,3 +1,4 @@
+import { benchFlag } from "@lib/bench-flags"
 import repeat from "@lib/util/repeat"
 import { HttpTypes } from "@medusajs/types"
 import { Heading, Table } from "@modules/common/components/ui"
@@ -11,6 +12,11 @@ type ItemsTemplateProps = {
 
 const ItemsTemplate = ({ cart }: ItemsTemplateProps) => {
   const items = cart?.items
+  // medusa-bug-008 (ADR-0022 flag): an item's remove button takes the line at the item's place in
+  // the cart as the API lists it, oldest first. The table is sorted newest first.
+  const removeIds = benchFlag("f8vw")
+    ? items?.map((item) => item.id)
+    : undefined
   return (
     <div>
       <div className="pb-3 flex items-center">
@@ -36,12 +42,13 @@ const ItemsTemplate = ({ cart }: ItemsTemplateProps) => {
                 .sort((a, b) => {
                   return (a.created_at ?? "") > (b.created_at ?? "") ? -1 : 1
                 })
-                .map((item) => {
+                .map((item, index) => {
                   return (
                     <Item
                       key={item.id}
                       item={item}
                       currencyCode={cart?.currency_code}
+                      removeId={removeIds?.[index]}
                     />
                   )
                 })

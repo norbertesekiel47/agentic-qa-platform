@@ -3,6 +3,7 @@
 import { Badge, Heading, Input, Label, Text } from "@modules/common/components/ui"
 import React from "react"
 
+import { benchFlag } from "@lib/bench-flags"
 import { applyPromotions } from "@lib/data/cart"
 import { convertToLocale } from "@lib/util/money"
 import { HttpTypes } from "@medusajs/types"
@@ -40,7 +41,13 @@ const DiscountCode: React.FC<DiscountCodeProps> = ({ cart }) => {
     const codes = promotions
       .filter((p) => p.code !== undefined)
       .map((p) => p.code!)
-    codes.push(code.toString())
+    // medusa-bug-014 (ADR-0022 flag): concat() returns the list with the new code in it, and
+    // leaves this one as it was. So the list that is sent never has the new code.
+    if (benchFlag("7z4r")) {
+      codes.concat(code.toString())
+    } else {
+      codes.push(code.toString())
+    }
 
     try {
       await applyPromotions(codes)
@@ -64,7 +71,10 @@ const DiscountCode: React.FC<DiscountCodeProps> = ({ cart }) => {
               className="txt-medium text-ui-fg-interactive hover:text-ui-fg-interactive-hover"
               data-testid="add-discount-button"
             >
-              Add Promotion Code(s)
+              {/* medusa-benign-005 (ADR-0022 flag): the control has another text. */}
+              {benchFlag("kp7m")
+                ? "Have a discount code?"
+                : "Add Promotion Code(s)"}
             </button>
 
             {/* <Tooltip content="You can add multiple promotion codes">
