@@ -162,6 +162,8 @@ class FakeRuns:
             (record.path / STEPS).write_text(end.journal)
         spending = Spending(record, Decimal(1))
         healing = heal(spending)
+        # No run that acted leaves an empty record.
+        (record.path / "run.json").write_text("{}")
         self.files.append(sorted(path.name for path in (self.out / "runs").iterdir()))
         for usd in end.spends:
             self.client.usd = usd

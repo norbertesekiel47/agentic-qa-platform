@@ -446,7 +446,7 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     plan = run_report.plan_document(selection, start, money, hashes, setting)
     run = Run(root, out, selection, runs, start, money, plan, tools)
     if stopped is not None:
-        _go_on(args, run, stopped, earlier)
+        _go_on(args, run, stopped)
         return run
     _open(args, plan, earlier)
     print(
@@ -470,29 +470,20 @@ def _stopped(args: argparse.Namespace) -> dict[str, Any]:
     return plan
 
 
-def _go_on(
-    args: argparse.Namespace,
-    run: Run,
-    stopped: dict[str, Any],
-    earlier: tuple[StartRecord, ...],
-) -> None:
+def _go_on(args: argparse.Namespace, run: Run, stopped: dict[str, Any]) -> None:
     """Have `run` go on with the one that `stopped` is the plan of, once it is the same
     run and all that it left fits together."""
-    out, test = args.out, args.split == "test"
+    out, qa = args.out, run.selection.project.root
     resume.same_plan(out, stopped, run.plan)
-    if test:
-        with starts.refusing():
-            starts.resumed(run.plan, earlier)
-    found = resume.read(out, stopped, run.selection.project.root)
-    if test and found.stops[-1]["why"] == "source_changed":
-        raise ValueError(
-            f"{out / 'report.json'}: source_unchanged: false, so no commit has the "
-            "numbers of this run"
-        )
+    record = _started(args, run)
+    found = resume.read(out, stopped, qa)
+    if record is not None:
+        _still_whole(out, found, record, qa)
     if found.missing and not run.money.fits(found.spent):
         raise ValueError(
             "--max-usd: less than the run has spent and one more run may spend"
         )
+    _started(args, run)  # Another command can have started the app since.
     _take_up(out, found, args.command)
     run.plan, run.kept, run.earlier = stopped, found.finished, found.spent
     run.progress = Progress(
@@ -505,6 +496,26 @@ def _go_on(
         f"spent, stops at --max-usd {usd(run.money.limit)} USD",
         flush=True,
     )
+
+
+def _started(args: argparse.Namespace, run: Run) -> StartRecord | None:
+    """The start record that `run` goes on under, None on dev."""
+    if args.split == "dev":
+        return None
+    with starts.refusing():
+        return starts.resumed(args.root, run.plan)
+
+
+def _still_whole(
+    out: Path, found: resume.Stopped, record: StartRecord, qa: Path
+) -> None:
+    """Refuse a test run whose source changed, or that went on without `out`."""
+    if found.stops[-1]["why"] == "source_changed":
+        raise ValueError(
+            f"{out / 'report.json'}: source_unchanged: false, so no commit has the "
+            "numbers of this run"
+        )
+    resume.nothing_newer(out, found, record.started_at, qa)
 
 
 def _take_up(out: Path, found: resume.Stopped, typed: str) -> None:

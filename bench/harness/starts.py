@@ -438,8 +438,7 @@ def guard(
         )
     if not split_cases(root, app, "test"):
         raise ValueError(f"{app}: no test-split case")
-    ours = (VERSION, app)
-    earlier = tuple(each for each in records(root) if _series(each) == ours)
+    earlier = _earlier(root, app)
     if resume:
         return earlier
     if earlier and reason is None:
@@ -454,14 +453,23 @@ def guard(
     return earlier
 
 
-def resumed(plan: dict[str, Any], earlier: tuple[StartRecord, ...]) -> None:
-    """Refuse a resume unless the run that `plan` describes has a start record, and it
-    is its app's newest: a run that was started again is over."""
-    app, record = plan["app"], record_of(plan, earlier)
+def _earlier(root: Path, app: str) -> tuple[StartRecord, ...]:
+    """The start records of `app` on this manifest version."""
+    return tuple(each for each in records(root) if _series(each) == (VERSION, app))
+
+
+def resumed(root: Path, plan: dict[str, Any]) -> StartRecord:
+    """The start record of the run that `plan` describes, which has to be its app's
+    newest: a run that was started again is over. The records are read each time, since
+    another command can start the app meanwhile."""
+    app = plan["app"]
+    earlier = _earlier(root, app)
+    record = record_of(plan, earlier)
     if record is None:
         raise ValueError(f"--resume: {app}: no start record is this run's")
     if record != earlier[-1]:
         raise ValueError(f"--resume: {app}: it was started again after this run")
+    return record
 
 
 def next_record(

@@ -31,6 +31,7 @@ import langsmith
 import manifest
 import pilot_report
 import results
+import resume
 import run
 import run_report
 import starts
@@ -1147,8 +1148,8 @@ class EverywhereTests(ElsewhereTestCase):
         )
 
 
-class ResumeTests(ElsewhereTestCase):
-    """A stopped run goes on under the start record it has (#430)."""
+class StoppedTestCase(ElsewhereTestCase):
+    """A run that stopped in the third of its six runs."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1162,11 +1163,15 @@ class ResumeTests(ElsewhereTestCase):
         self.assertEqual((code, len(self.runs.seen)), (130, 3), shown)
         self.runs.ends["tst2", "beta"] = [HEALED]
 
+    def files(self) -> dict[Path, bytes]:
+        """Every file of `--out`."""
+        paths = (path for path in self.out.rglob("*") if path.is_file())
+        return {path: path.read_bytes() for path in paths}
+
     def state(self) -> dict[Path, bytes]:
         """Every file of `--out` and every start record."""
-        places = (self.out, self.root / STARTS)
-        files = (path for place in places for path in place.rglob("*"))
-        return {path: path.read_bytes() for path in files if path.is_file()}
+        records = (self.root / STARTS).rglob("*")
+        return self.files() | {path: path.read_bytes() for path in records}
 
     def not_resumed(
         self, *extra: str, app: str = "conduit", split: str = "test"
@@ -1179,6 +1184,10 @@ class ResumeTests(ElsewhereTestCase):
         self.assertEqual((code, self.docker.calls, self.runs.seen), (2, [], []), shown)
         self.assertEqual(self.state(), before)
         return shown.removeprefix("error: ").strip()
+
+
+class ResumeTests(StoppedTestCase):
+    """A stopped run goes on under the start record it has (#430)."""
 
     def test_a_resumed_run_is_one_run_with_one_start_record(self) -> None:
         kept = {path.name: path.read_bytes() for path in (self.root / STARTS).iterdir()}
@@ -1231,6 +1240,42 @@ class ResumeTests(ElsewhereTestCase):
         self.ran("--resume")
         self.out, self.runs = older, runs
         self.assertRegex(self.not_resumed(), "^--split test: --resume: conduit: ")
+
+    def test_a_start_that_appears_while_a_resume_is_admitted_ends_it(self) -> None:
+        """After the guard has read the records, and after the last file is read."""
+        plan, read = self.plan(), resume.read
+
+        def again(reason: str) -> None:
+            other, earlier = plan | {"rerun_reason": reason}, starts.records(self.root)
+            starts.claim(
+                self.root, starts.next_record(other, earlier, datetime.now(UTC))
+            )
+
+        def on_reading_the_machine() -> Machine:
+            again("First")
+            return MACHINE
+
+        def on_reading_the_files(*args: Any) -> resume.Stopped:
+            found = read(*args)
+            again("Second")
+            return found
+
+        moments: dict[str, Any] = {
+            "the machine": patch.object(self, "machine", on_reading_the_machine),
+            "the files": patch("run.resume.read", on_reading_the_files),
+        }
+        for name, moment in moments.items():
+            with self.subTest(name):
+                shutil.rmtree(self.root / STARTS)
+                starts.claim(self.root, starts.next_record(plan, (), datetime.now(UTC)))
+                before = self.files()
+                self.docker.calls.clear()
+                with moment:
+                    code, shown = self.command("--resume")
+                self.assertEqual((code, self.docker.calls), (2, []), shown)
+                self.assertRegex(shown, "--resume: conduit: .*started again")
+                self.assertEqual(self.files(), before)
+                self.assertEqual(len(self.records()), 2)
 
     def test_another_apps_start_stops_nothing(self) -> None:
         conduit, runs, docker = self.out, self.runs, self.docker
@@ -1323,6 +1368,149 @@ class ResumeTests(ElsewhereTestCase):
         self.assertRegex(self.not_resumed(), f"^--split test: worktree {linked}: ")
         (linked / RECORD).rename(self.root / RECORD)
         self.ran("--resume")
+
+
+class NewerRecordTests(StoppedTestCase):
+    """An `--out` that lost its last runs isn't taken for a killed command's: the app's
+    own run records still have them (#430)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.kept = self.bench.qa() / ".aqa" / "runs"
+        # As a kill leaves it: only the files of `runs/` say how far the run got.
+        (self.out / "report.json").unlink()
+        self.ids = [
+            json.loads(path.read_text())["run_id"]
+            for path in sorted((self.out / "runs").glob("*.started.json"))
+        ]
+        self.assertEqual(self.ids, sorted(path.name for path in self.kept.iterdir()))
+
+    def lost(self, *names: str) -> None:
+        for name in names:
+            (self.out / "runs" / name).unlink()
+
+    def names(self, run_id: str) -> None:
+        """The resume is refused, and says which run it doesn't know."""
+        record = self.kept.relative_to(self.root) / run_id
+        said = self.not_resumed()
+        self.assertEqual(said, f"{record}: a newer run than the last in {self.at_out}")
+
+    @property
+    def at_out(self) -> Path:
+        return self.out.relative_to(self.root) / "runs"
+
+    def record(self, run_id: str) -> Path:
+        """A run record of something else that ran on the app."""
+        path = self.kept / run_id
+        path.mkdir()
+        (path / "run.json").write_text("{}")
+        return path
+
+    def test_a_copy_that_lost_its_last_runs(self) -> None:
+        whole = self.out
+        for count in (2, 1, 0):
+            with self.subTest(runs=count):
+                self.out = whole.with_name(f"part-{count}")
+                (self.out / "runs").mkdir(parents=True)
+                shutil.copytree(whole / "commands", self.out / "commands")
+                shutil.copy(whole / "plan.json", self.out)
+                for number in range(1, count + 1):
+                    for name in (f"{number:04}.json", f"{number:04}.started.json"):
+                        shutil.copy(whole / "runs" / name, self.out / "runs")
+                self.names(self.ids[count])
+        self.out = whole
+        self.ran("--resume")
+
+    def test_receipts_and_a_start_mark_that_were_deleted_from_the_end(self) -> None:
+        self.lost("0003.started.json")
+        self.names(self.ids[2])
+        self.lost("0002.json", "0002.started.json")
+        self.names(self.ids[1])
+
+    def test_a_copy_once_the_original_went_on(self) -> None:
+        original, copy = self.out, self.out.with_name("copy")
+        shutil.copytree(original, copy)
+        self.ran("--resume")
+        self.out = copy
+        newer = sorted(path.name for path in self.kept.iterdir())[3]
+        self.names(newer)
+
+    def test_a_run_that_only_made_its_record_did_nothing(self) -> None:
+        """A kill just before the start mark leaves the record empty."""
+        (self.kept / "f0000000-0000-7000-8000-000000000000").mkdir()
+        self.ran("--resume")
+
+    def test_before_the_first_run_the_start_record_says_when(self) -> None:
+        died = flags.FlagError("fake")
+        shutil.rmtree(self.kept)
+        self.fresh("early")
+        with patch("run.flags.build", side_effect=died):
+            code, _ = self.command("--rerun-reason", REASON)
+        self.assertEqual((code, list((self.out / "runs").iterdir())), (3, []))
+        self.kept.mkdir()
+        # A run ID starts with its time in milliseconds.
+        record = starts.records(self.root)[-1]
+        began = int(datetime.fromisoformat(record.started_at).timestamp() * 1000)
+        for when, refused in ((began - 1, False), (began, True)):
+            with self.subTest(refused=refused):
+                stamp = f"{when:012x}"
+                other = f"{stamp[:8]}-{stamp[8:]}-7000-8000-000000000000"
+                self.record(other)
+                if refused:
+                    self.names(other)
+        shutil.rmtree(self.kept / other)
+        self.ran("--resume")
+
+    def test_what_else_can_be_among_the_records(self) -> None:
+        for name in (".DS_Store", "notes", "z" * 36):
+            self.record(name)
+        newer = "f0000000-0000-7000-8000-000000000000"
+        with self.subTest("another run on the app"):
+            other = self.record(newer)
+            self.names(newer)
+            shutil.rmtree(other)
+        with self.subTest("a link"):
+            other.symlink_to(self.root)
+            self.names(newer)
+            other.unlink()
+        with self.subTest("a file"):
+            other.write_text("fake")
+            self.names(newer)
+            other.unlink()
+        self.ran("--resume")
+
+    def test_records_that_are_not_this_runs(self) -> None:
+        """In another checkout, or once they were deleted, nothing says how far the
+        run got."""
+        place = self.kept.relative_to(self.root)
+        moved = self.kept.with_name("moved")
+        # A receipt for each run, so that no costs are read.
+        self.lost("0003.started.json")
+        shutil.rmtree(self.kept / self.ids[2])
+        self.kept.rename(moved)
+        missing = f"{place / self.ids[1]}: missing, and it's the last run's in "
+        with self.subTest("no folder"):
+            self.assertEqual(self.not_resumed(), f"{missing}{self.at_out}")
+        with self.subTest("an empty folder"):
+            self.kept.mkdir()
+            self.assertEqual(self.not_resumed(), f"{missing}{self.at_out}")
+            self.kept.rmdir()
+        with self.subTest("a link"):
+            self.kept.symlink_to(moved)
+            self.assertEqual(self.not_resumed(), f"{place}: not a plain folder")
+            self.kept.unlink()
+        moved.rename(self.kept)
+        self.ran("--resume")
+
+    def test_a_dev_run_is_not_judged_by_them(self) -> None:
+        self.repo.commit()
+        self.fresh("dev")
+        cut = End(error=asyncio.CancelledError())
+        self.runs.ends = {("", "beta"): [cut]}
+        self.assertEqual(self.command(split="dev")[0], 130)
+        self.record("f0000000-0000-7000-8000-000000000000")
+        code, shown = self.command("--resume", split="dev")
+        self.assertEqual(code, 0, shown)
 
 
 class ClaimTests(GuardTestCase):

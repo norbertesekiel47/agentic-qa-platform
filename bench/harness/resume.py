@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -29,6 +30,7 @@ type Document = dict[str, Any]
 
 # Where an app's `qa/` keeps its run records.
 RECORDS: Final = (".aqa", "runs")
+_RUN_ID: Final = "[0-9a-f-]{36}"
 _COMMAND: Final = re.compile(r"([0-9]{4,})\.json")
 _RUN: Final = re.compile(r"([0-9]{4,})(\.started)?\.json")
 # Prices are floats, so no cost is near a thousand digits wide. An exact sum with a
@@ -56,7 +58,7 @@ class _Mark(_File):
     spec: Name
     attempt: Literal[1, 2]
     # It becomes part of a path.
-    run_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
+    run_id: str = Field(pattern=f"^{_RUN_ID}$")
 
 
 class _Report(BaseModel):
@@ -169,6 +171,51 @@ def read(out: Path, plan: Document, qa: Path) -> Stopped:
     )
 
 
+def nothing_newer(out: Path, found: Stopped, started: str, qa: Path) -> None:
+    """Refuse an `out` that lacks the last runs of its app, whose `qa/` has a record of
+    each: it lost them, or it is a copy of one that went on, and would make them again.
+    Anything else that ran on the app since is refused too, because a record doesn't
+    say what made it.
+
+    Run IDs are UUIDv7s, so they sort by time. When `out` has none, the time `started`
+    stands in. An empty record is that of a run that ended before its first step."""
+    place, runs = qa.joinpath(*RECORDS), out / "runs"
+    ids = [str(each["run_id"]) for each in found.receipts if each.get("run_id")]
+    known = max(ids, default="")
+    try:
+        names = [each for each in _names(qa, RECORDS) if re.fullmatch(_RUN_ID, each)]
+    except FileNotFoundError:
+        names = []
+    except OSError:
+        raise ValueError(f"{place}: not a plain folder") from None
+    if known and known not in names:
+        raise ValueError(f"{place / known}: missing, and it's the last run's in {runs}")
+    for name in sorted(names):
+        if name > (known or _first_id(started)) and not _empty(qa, name):
+            raise ValueError(f"{place / name}: a newer run than the last in {runs}")
+
+
+def _first_id(started: str) -> str:
+    """What the ID of a run since `started` can't be below: a UUIDv7 starts with its
+    time in milliseconds."""
+    stamp = f"{int(datetime.fromisoformat(started).timestamp() * 1000):012x}"
+    return f"{stamp[:8]}-{stamp[8:]}"
+
+
+def _empty(qa: Path, name: str) -> bool:
+    """Whether a run's record is a folder with nothing in it."""
+    try:
+        return not _names(qa, (*RECORDS, name))
+    except OSError:
+        return False
+
+
+def _names(root: Path, folders: Sequence[str]) -> list[str]:
+    """What is in the folder `folders` below `root`, reached through no link."""
+    with folder(root.resolve(), folders) as at, os.scandir(at) as entries:
+        return [each.name for each in entries]
+
+
 @dataclass(frozen=True)
 class _UnderWay:
     """The start mark of a run that has no receipt, and what the run spent."""
@@ -278,8 +325,7 @@ def _count(place: Path, pattern: re.Pattern[str]) -> int:
     from 1. A file with another name than `pattern`'s isn't ours. Behind a link the
     files would be outside `--out`, whose lock doesn't cover them."""
     try:
-        with folder(place.parent.resolve(), (place.name,)) as at:
-            names = os.listdir(at)
+        names = _names(place.parent, (place.name,))
     except OSError:
         raise ValueError(f"{place}: not a plain folder") from None
     found = [match for name in names if (match := pattern.fullmatch(name))]
