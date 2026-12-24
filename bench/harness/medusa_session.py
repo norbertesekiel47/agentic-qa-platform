@@ -194,8 +194,7 @@ class MedusaSession:
         self.settle(page)
         page.get_by_test_id("nav-search-button").click()
         field = page.get_by_test_id("search-input")
-        # The search page has a field too, under another ID.
-        field.or_(page.get_by_test_id("store-search-input")).wait_for()
+        field.or_(page.get_by_test_id("search-container")).wait_for()
         path = urlsplit(page.url).path
         if path != "/dk":
             raise StoreError(f"the search opened {path}, not the drawer")

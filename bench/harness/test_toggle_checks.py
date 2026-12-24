@@ -579,7 +579,7 @@ class SearchInDrawerTest(ChecksTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.store.titles = ["Medusa Sweatshirt"]
-        search_page = "<!doctype html><input data-testid=store-search-input>"
+        search_page = "<!doctype html><h1 data-testid=search-container>Search"
         self.store.pages |= {"/dk": SEARCH, "/dk/search": search_page}
 
     def search(self) -> dict[str, str]:
