@@ -1,5 +1,6 @@
 "use client"
 
+import { benchFlag } from "@lib/bench-flags"
 import { Button, Heading } from "@modules/common/components/ui"
 
 import CartTotals from "@modules/common/components/cart-totals"
@@ -24,6 +25,11 @@ function getCheckoutStep(cart: HttpTypes.StoreCart) {
 
 const Summary = ({ cart }: SummaryProps) => {
   const step = getCheckoutStep(cart)
+  // medusa-bug-012 (ADR-0022 flag): the button waits a screen's width to the right, to slide in
+  // once the page has opened. Nothing ever brings it in.
+  const checkoutClass = benchFlag("m7kl")
+    ? "translate-x-[100vw] transition-transform duration-300"
+    : undefined
 
   return (
     <div className="flex flex-col gap-y-4">
@@ -35,6 +41,7 @@ const Summary = ({ cart }: SummaryProps) => {
       <CartTotals totals={cart} />
       <LocalizedClientLink
         href={"/checkout?step=" + step}
+        className={checkoutClass}
         data-testid="checkout-button"
       >
         <Button className="w-full h-10">Go to checkout</Button>

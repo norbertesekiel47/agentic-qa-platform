@@ -857,7 +857,8 @@
       ],
       "idea": "Removing one of two items from the cart removes the other one",
       "plant": [
-        "apps/storefront/src/modules/cart/templates/items.tsx"
+        "apps/storefront/src/modules/cart/templates/items.tsx",
+        "apps/storefront/src/modules/cart/components/item/index.tsx"
       ]
     },
     "medusa-bug-009": {

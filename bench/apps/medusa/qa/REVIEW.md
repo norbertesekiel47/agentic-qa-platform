@@ -56,6 +56,41 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 - **The filter** (`filter-products`): one click sends one `POST /store/search` with two queries. The first carries the category, and the list shows its answer.
 - **What repeats** on the sweatpants' page: at 1280 px the name shows once and the price four times, once in the form and once on each of three related products' cards. At 800 px the bottom bar shows both once more.
 
+## The cart
+
+- **The header has a panel that lists the cart too:** each item's name, variant and price, and a subtotal. It opens by itself for 5 seconds after an add, and stays open for as long as the pointer is on the header's cart link or on the panel. So it can lie over the cart's page, 420 px wide, across the top of the summary. A claim about the cart's items names the page's list, the only table there.
+- **A quantity can't be read off its picker.** The rendered text of a `<select>` holds every number it offers.
+- **Two things have no accessible name:** the button that removes an item from the list, and the field for the promotion code.
+- **The amounts repeat.** With one kind of item, its line, the subtotal and the total can all show the same sum.
+
+### `add-to-cart`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The cart's own page is shown, at the address /dk/cart | `url_matches` `/dk/cart(\?\|$)` (path) | `text_visible` "Cart": the header and its panel say it on every page |
+| 1 | The cart's list of items shows "Medusa T-Shirt" in the variant "XL / White" | `text_in_target` "Medusa T-Shirt Variant: XL / White" on the page's list of items | `text_visible` of the same words: the header's panel shows them on any page. "Medusa T-Shirt" alone: it says nothing of the size and the color |
+| 2 | The header's cart link reads "Cart (1)" | `text_in_target` "Cart (1)" on the header's cart link | Expectation 1 again: the list would show the shirt with any quantity. The picker's text: it holds 1 whatever is chosen |
+
+### `update-cart`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The cart's summary shows a discount of €6.00 | `text_in_target` "Discount - €6.00" on the cart's summary | "BENCH20 (20%)": it says that the code was taken, not what it takes off |
+| 1 | The cart's total is €24.00 | `text_in_target` "€24.00" on the total in the cart's summary | `text_visible` "€24.00": the sweatshirt's own line shows it too. Expectation 0 again: a discount can show and not be taken off |
+| 2 | The header's cart link reads "Cart (3)" | `text_in_target` "Cart (3)" on the header's cart link. It is what establishes the quantity: the cart holds nothing but the sweatshirts | The picker's text: it holds 3 whatever is chosen |
+| 3 | *(visual: deterministic)* The "Go to checkout" button is in view and not covered by anything | `visible_unoccluded` on the button. Nothing scrolls first, and all of it fits the viewport | `text_visible` "Go to checkout": it passes wherever the button is |
+
+### `remove-from-cart`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The cart's list of items no longer shows "Medusa Sweatshirt" | `not_visible` for the sweatshirt's line, scoped to the page's list of items | Expectation 1 again: the shorts are listed before the removal too. The header's "Cart (1)": it doesn't say which item is left |
+| 1 | The cart's list of items still shows "Medusa Shorts" | `text_in_target` "Medusa Shorts" on the page's list of items | Expectation 0 again: an empty cart has no sweatshirt either |
+
+### Evidence for the cart
+On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **42 of 42 checks held**, 18 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this section.
+
+- **The header's panel** was open over the cart's page in all six walks, once the cart had been opened by the header's link: 420×275 px at (836, 64) with one kind of item in the cart, and 403 px high with two. Changing the quantity doesn't move the pointer, so the panel then covered the control that opens the promotion code's field, until a click on the page's own "Cart" heading. It covered none of the list, the total and the Go to checkout button.
+- **The amounts** (`update-cart`): three sweatshirts at €10.00 show a subtotal of €30.00, a discount of "- €6.00" and a total of €24.00. The sweatshirt's own line shows €24.00 too.
+- **The Go to checkout button** (`update-cart` 3) is 360×40 px at (896, 612), wholly inside the 1280×800 viewport with no scrolling.
+
 ## The account
 
 - **The sign-in form and the account's overview share one address,** `/dk/account`. So the address can't show that anyone has signed in.
