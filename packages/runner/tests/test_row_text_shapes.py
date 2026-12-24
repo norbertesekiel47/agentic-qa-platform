@@ -27,6 +27,7 @@ from packages.runner.tests.row_fixtures import (
 from packages.runner.tests.test_row_text import (
     ALICES,
     AMONG,
+    COMMENTS,
     LATER,
     SAYS,
     TABLE,
@@ -36,6 +37,7 @@ from packages.runner.tests.test_row_text import (
     generated,
     grouped,
     held,
+    noted,
     refused,
     scopes,
 )
@@ -83,6 +85,11 @@ FLAT: Final = {
     ),
     "names-with-no-element-of-their-own": page(
         around=f"<section>{flat('NAME ', '<span>STATE BUTTON</span> ')}</section>"
+    ),
+    "a-button-in-another-state": page(
+        around=f"<dl>{flat('<dt>NAME</dt>', '<dd>STATE BUTTON</dd>')}</dl>".replace(
+            'shipped <button class="icon"', 'shipped <button class="icon disabled"'
+        )
     ),
     "two-buttons-to-an-order": page(
         around=flat(
@@ -197,7 +204,7 @@ def test_a_row_in_the_named_row_is_another_row_from_the_start() -> None:
     def thread(button: str) -> str:
         carols = comment("Carol", "welcome", of("carol"))
         alices = comment("Alice", "hello world", button, carols)
-        return page(alices, around="<section>ROWS</section>")
+        return page(alices, around=COMMENTS)
 
     assert found_later(HELLO, thread(of("alice")), thread("")) == [
         "alice",
@@ -208,7 +215,7 @@ def test_a_row_in_the_named_row_is_another_row_from_the_start() -> None:
 def test_a_row_no_css_tells_from_a_box_inside_it_is_refused() -> None:
     markup = "<div><b>{}</b><div>{}</div></div>"
     rows = "".join(markup.format(name, BUTTON) for name in (BASIL, THYME))
-    html = page(rows, around="<section>ROWS</section>")
+    html = page(rows, around=COMMENTS)
 
     refused(html, 0)
     # A class of the row's own is enough, and so is a box of another tag.
@@ -216,6 +223,25 @@ def test_a_row_no_css_tells_from_a_box_inside_it_is_refused() -> None:
     assert scopes(generated(named, 0)[0])[0] == ("div.plant", ("sweet basil",))
     other = html.replace("</b><div>", "</b><p>")
     assert scopes(generated(other, 0)[0])[0] == ("div", ("sweet basil",))
+    # So is the row in a box that is as bare: each is the nearest to its own.
+    boxed = other.replace("<section>", "<div><h2>Kitchen plants</h2>")
+    boxed = boxed.replace("</section>", "</div>")
+    assert scopes(generated(boxed, 0, (AMONG,))[0])[:2] == [
+        ("div", ("sweet basil",)),
+        ("div", ("sweet basil", "kitchen plants")),
+    ]
+
+
+def test_a_row_is_held_to_what_the_page_says_right_in_its_body() -> None:
+    def shown(room: str, *plants: str) -> str:
+        rows = "".join(row(plant, button=of(plant)) for plant in plants)
+        return f"<!doctype html><h2>{room} plants</h2><ul>{rows}</ul>"
+
+    kitchen = shown("Kitchen", BASIL, THYME)
+
+    assert found_later(
+        AMONG, kitchen, shown("Kitchen", THYME, BASIL), shown("Garden", BASIL)
+    ) == [BASIL, BASIL, ("no scope",)]
 
 
 def test_a_scope_is_found_by_what_no_box_inside_it_shares() -> None:
@@ -246,7 +272,8 @@ def nested(depth: int, inside: str, box: str = "<div>{}</div>") -> str:
 
 @pytest.mark.parametrize("depth", [25, 200])
 def test_a_control_is_not_refused_for_its_depth_alone(depth: int) -> None:
-    rows = row(BASIL, button=OWN) + row(THYME)
+    # The boxes around the list hold its text and no more, and so cost no text.
+    rows = row(BASIL, button=OWN) + noted(THYME, 10_000)
     bare = rows.replace('<li class="plant">', "<li>")
     html = page(around=nested(depth, f"<ul>{bare}</ul>"))
 
@@ -479,7 +506,28 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
         "alice",
         "bob",
     ),
-    # A row of another tag or class in the named one.
+    # A row in a row: the named one in another, whose words are then its own
+    # and the named one's, and one of another tag or class in the named one.
+    "the-named-row-in-another-row": (
+        HELLO,
+        page(
+            comment("Alice", "hello world", of("alice")),
+            comment("Bob", "nice"),
+            around=COMMENTS,
+        ),
+        0,
+        page(
+            comment(
+                "Bob",
+                "hello world",
+                of("bob"),
+                comment("Alice", "thanks", of("alice")),
+            ),
+            around=COMMENTS,
+        ),
+        "alice",
+        "bob",
+    ),
     "another-kind-of-row-in-the-named-row": (
         SAYS,
         page(row(BASIL, button=of("basil")), row(THYME)),

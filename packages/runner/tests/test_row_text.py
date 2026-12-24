@@ -565,6 +565,7 @@ TABLE: Final = "<table>ROWS</table>"
 PENDING: Final = 'class="is-pending"'
 DUE: Final = 'class="due"'
 COMMENTS: Final = "<section>ROWS</section>"
+NOTES: Final = "<div><h2>Notes</h2>ROWS</div>"
 ALICES: Final = "Cancel the order from Alice that is pending."
 BOBS: Final = "Cancel the order from Bob that is pending."
 # Pages on which some words of the spec are in another row, or outside every
@@ -875,19 +876,19 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         ],
         "no match",
     ),
+    # The box around the notes is a <div>, and so is each comment.
     "a-reply-that-says-the-same": (
-        "Delete the comment from Alice that says hello world.",
-        page(comment("Alice", "hello world"), comment("Bob", "nice"), around=COMMENTS),
+        "Delete Alice, hello world, from the notes.",
+        page(comment("Alice", "hello world"), comment("Bob", "nice"), around=NOTES),
         page(
-            comment(
-                "Alice", "hello world", "", comment("Carol", "Alice, hello world!")
-            ),
+            comment("Alice", "hello world", "", comment("Carol", "Alice: hello world")),
             comment("Bob", "nice"),
-            around=COMMENTS,
+            around=NOTES,
         ),
         [
             ("div.comment", ("Alice", "hello world")),
-            ("#shed", ("the", "Alice", "hello world")),
+            ("div", ("Alice", "hello world", "notes")),
+            ("#shed", ("Alice", "hello world", "the", "notes")),
         ],
         "no scope",
     ),
