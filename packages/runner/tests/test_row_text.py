@@ -535,6 +535,14 @@ def test_a_run_past_the_bound_gives_way_to_a_shorter_one() -> None:
     assert holds == " ".join(["plantain"] * 11)
 
 
+def test_a_rows_text_is_read_up_to_its_bound() -> None:
+    def noted(length: int) -> str:
+        return page(row(BASIL).replace("<b>", f"<i>{'x ' * length}</i><b>"), row(THYME))
+
+    assert held(generated(noted(1000), 0)) == ["sweet basil"]
+    refused(noted(5000), 0)  # its name is past the 8,192 characters read
+
+
 def test_a_dropped_scope_is_never_tried() -> None:
     # The next run, which only that row holds, is.
     html = page(row(BASIL, "Due on Friday"), row(THAI))

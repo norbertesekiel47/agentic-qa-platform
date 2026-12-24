@@ -832,8 +832,8 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | `pytest packages/runner/tests/test_row_text.py` | 77 failed, 5 passed. Explore's test failed, for `steps` and for `goal`, on `click did not run: the button that waters the plant the spec names: no locator of the grammar finds the button element alone for an action`, and every replay on `targets.water.locators.0.css.scope.css.holds_text: Extra inputs are not permitted` |
   | `pytest packages/runner/tests/test_row_text_heals.py` | 5 failed: the script doesn't load |
 
-  The commits after it fixed four mistakes in the tests: a list read before the call that fills it, a heal page whose second locator was ambiguous, a verdict looked up by the wrong key, and a bound value of several words, one shorter run of which isn't the value and was rightly found. The tests as they are now, on `main`'s `packages/*/src` (`202b3dab`), give 42 failed and 6 passed, 78 failed and 6 passed, and 6 failed. What passes there is what must stay so: a script without the field, a check type nobody listed, and today's refusals.
-- **Green.** With the change, the same commands pass 48 of 48, 84 of 84 and 6 of 6.
+  The commits after it fixed four mistakes in the tests: a list read before the call that fills it, a heal page whose second locator was ambiguous, a verdict looked up by the wrong key, and a bound value of several words, one shorter run of which isn't the value and was rightly found. The tests as they are now, on `main`'s `packages/*/src` (`202b3dab`), give 42 failed and 6 passed, 79 failed and 6 passed, and 6 failed. What passes there is what must stay so: a script without the field, a check type nobody listed, and today's refusals.
+- **Green.** With the change, the same commands pass 48 of 48, 85 of 85 and 6 of 6.
 - **Planted faults.** Each was planted alone on a copy of the branch, and its tests were run before and after. Without a fault they pass.
 
   | Fault | What turned red |
@@ -863,6 +863,7 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | The look goes on past an ancestor found alone | `test_words_the_page_holds_past_the_list_cost_no_tries`: the 400 tries run out |
   | The element a scope finds isn't compared with the one used | `test_a_page_that_lies_about_its_text_never_gets_another_rows_button`, all five: another row's button got the named row's locator |
   | The page's answer isn't checked | `test_a_page_that_lies_about_its_text_never_gets_another_rows_button`, on `it-isnt-text` |
+  | A row's text is read with no bound | `test_a_rows_text_is_read_up_to_its_bound` |
   | Heal's stop: gone | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, both cases; `test_a_heal_by_vision_alone_of_a_row_target_sends_no_screenshot`; `test_a_row_text_in_any_locator_at_any_level_ends_the_heal` |
   | Heal's stop: after the covered turn | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, on `covered` |
   | Heal's stop: the first locator alone is looked at | `test_a_row_text_in_any_locator_at_any_level_ends_the_heal` |
