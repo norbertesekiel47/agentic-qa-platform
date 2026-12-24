@@ -263,3 +263,33 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 **Acceptance.** The factory's orchestrator accepted the rules on 2026-12-24, before any paid run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
 
 **Consequences.** `results.py` takes a completed report with stops, lists each run cut short, and refuses a report whose commands, stops, receipts and total don't add up. `schema_version` stays 1. Flake runs still don't resume (the #375 amendment's rule 2). *Cost impact:* none for this change, whose tests call no provider.
+
+## Amendment (2026-12-24): how flake reports enter the results file (#454)
+
+`results.py write --flake DIR`, given once for each app, reads the reports of `flake.py` beside the split runs' and fills in flake, the replay times and the strict replay cost. bench/README.md, *Results files*, has the keys and every refusal. One rule decides what a published figure covers, and the rest are choices about how.
+
+**The rule: no flake report, or exactly one for each app that the file holds.** The three figures then cover the same apps as every other total in the file. A dev file with one app still says at its top that the other is missing.
+- Turned down: a figure over whichever apps have a report. It would read as the 30-spec figure.
+
+**The other choices**
+
+- **The file's date and name stay the split runs',** even when a flake run ended on a later day. `write` never replaces or adds to a file, so the flake reports have to be given at the one `write`, and the refusal of a name that exists says so.
+  - Turned down: the latest end of any run, flake runs included. The same split runs could then have two files, one with flake figures and one without.
+- **Every figure is computed again from the plans and the receipts, and none is copied.** Flake is one call of `metrics.flake` over every app's specs together. A report whose own `figures` differ is refused.
+  - Turned down: copying each app's `figures`. A count edited there would be published, and two apps' rates don't add up to one with its interval.
+- **What is refused.** A flake report is a file that someone can edit, so it has to be a full run that completed, of the same source as the app's split run:
+  - `flake_report.figures` now refuses by itself a `repeat` or a `timing_samples` other than a full run's, rounds that aren't each there once and in order, a `clients_built` that isn't the integer 0, and a time that is negative or not finite. Until now it only counted the receipts of each kind and spec, so a copy of a good receipt could stand in for a failed one.
+  - `specs` and `ten_step_specs` have to be exactly the roster's for the app. Without the first, a diagnostic of one spec, with `diagnostic` edited to false, gives a figure over 20 replays. Without the second, a designated spec that never passed could be left out of the times.
+  - `hashes` has to equal the split run's, besides `commit` and `tree`. A compiled script edited under `skip-worktree` leaves those two as they were, and only its hash tells. Turned down: comparing the commit and the tree alone.
+- **What isn't seen.** Someone who edits a receipt and computes its digest and the figures again gets past this, as with the split runs' reports. No digest covers `steps`, `machine`, `commands` or `ended_at`, so the number of steps is the report's own word. Nobody counts how often a flake run was made, and the Markdown says so.
+  - Turned down: checking `steps` against the checkout's compiled scripts, which would tie `write` to those as well.
+- **Without flake reports the reason is `No flake report was given`,** in all three places, and it cites no ticket. It is printed in every such file, long after a ticket is closed.
+  - Turned down: the old words with a new number. That the figures "aren't measured yet" stops being true once this lands.
+- **A time that no sample gave says "not measured" and why,** and so does a rate when no spec ever passed. The #374 amendment says that a figure in the results file is never null, and `flake_report.figures` has null for such a time.
+  - Turned down: null, or the time of a sample that didn't pass.
+
+**What moved.** The #375 amendment gives #454 one more task: to let `starts.admit` take the started script's name, and to call it in `flake.py`. #470 has that now, with the other points about how `flake.py` itself runs. Both tickets land before #392 and #397 make the measured runs.
+
+**Acceptance.** The factory's orchestrator accepted the rule on 2026-12-24, before any flake run, under the maintainer's permission of 2026-12-23 (*Similar rules in the rest of M3*, in the #373 amendment above). It accepted the other choices under the maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** `schema_version` stays 1. A file written without flake reports differs from an earlier one in the three reasons alone, and one written with them also has `flake_runs`, each flake run's command, machine and end. No number here is a measurement, since no flake run has been made. *Cost impact:* none: `write` starts nothing and calls no model.
