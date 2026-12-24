@@ -772,9 +772,9 @@ The choices below are #409's spec writer's and the orchestrator's, accepted by t
 
 ## Amendment (2026-12-24): a row by the spec's own words (#434)
 
-A `css` locator may carry `holds_text`: words of the spec's `goal` or `steps` that the element holds. As a scope it finds the one row, of several alike, that the spec names. Explore writes one last and for a step's target alone. Nothing changes for a script without it. DATA_MODEL §7 holds the rules (*Row text*, *Row by its text*, *A row's text*, and what the loader, admission and the heal-patch validator refuse).
+A `css` locator may carry `holds_text`: a list of runs of words of the spec's `goal` or `steps`, each of which the element holds. As a scope it finds the one row, of several alike, that the spec names. Explore writes it last and for a step's target alone, and leaves out none of the spec's words that the row and what is around it hold. Nothing changes for a script without it. DATA_MODEL §7 holds the rules (*Row text*, *Row by its text*, *A row's text*, and what the loader, admission and the heal-patch validator refuse).
 
-The choices below are #434's spec's, accepted by the factory's orchestrator on 2026-12-23; **the maintainer is told of them and hasn't reviewed them.**
+The choices below are #434's spec's, accepted by the factory's orchestrator on 2026-12-23, but for *Which row*, which it settled on 2026-12-24 after the first build. **The maintainer is told of the choices and hasn't reviewed them.**
 
 - **What failed.** Two rows alike in tag, class and attributes, each with an icon button that has no accessible name, got no locator: `no locator of the grammar finds the button element alone for an action`. Six kinds of row markup failed so in real Chromium (Playwright 1.63.0, macOS, a real `BrowserSession`). Only the rows' text tells such buttons apart.
 - **Why #58 chose "never page text".** An assertion whose element is found by the text it verifies can hide a missing text as drift: the element isn't found, so nothing fails. So a scope holds only a value the run itself typed, and never one a check of the target reads.
@@ -805,73 +805,117 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   2. *`expect` gives no words.* It holds the claims the checks verify, while `goal` and `steps` say what to do.
   3. *Admission checks the words.* Without that, "no page text enters the script" would rest on the generator alone. The check is in `admission.accepted`, which `admissible` ends with. The spec named `admissible`, but explore's look at whether a script is up to date calls only `accepted`, and a script that replay would refuse is never up to date (#216).
   4. *The match looks inside the row*, unlike `holds_value`'s, for the reason above.
-  5. *One word of a run needs four characters.* Otherwise "the" or "1" can pick a row by chance: the spec's prototype bound one by "the 1". The cost: a row the spec calls only "Tea" or "Ana" is refused until the spec gives a fuller name. A refusal is the safe side.
+  5. *A row is picked by a word of four characters or more.* Otherwise "the" or "1" can pick a row by chance: the spec's prototype bound one by "the 1". Shorter words narrow down what a longer one picks, and are written with it. The cost: a row the spec calls only "Tea" or "Ana" is refused until the spec gives a fuller name. A refusal is the safe side.
   6. *A bare tag may be a scope when it holds the words.* The generator leaves bare tags out because they name every element of their kind. The words remove that reason, and a plain table row has nothing else.
   7. *Heal never rebinds a row target, even if another locator finds the pick alone.* Once a row has gone, the last look-alike button is found alone by its class, so a wrong pick would press another row's control.
   8. *Heal also stops on a covered row target.* An `uncover` turn wouldn't change the target, but its request would carry the row's words. **The cost, a limit: a dialog over a row's control ends the run `inconclusive`, where the same dialog over any other target can be closed.**
   9. *The rule holds for `fill`, `select` and `fill_secret` too.* A scope changes none of their own checks.
-  10. *The bound is 100 characters*, the longest string a heal already accepts in a locator.
-  11. *`holds_text` is a plain string.* It names no step, unlike `holds_value`, so an object would add nothing.
-- **Generating** (`locator_generation._by_row_text`). It runs only when no kind found the element, alone, under a scope or under one holding a typed value, so every element that got a locator before gets the same one. The page is then asked once for its ancestors' text, at most 8,192 characters each, and that text says only which of the spec's runs to try: Playwright's own match and the identity engine, both in the utility world, decide what is found. Two bounds came with the build, beyond the spec:
-  - *The look ends at the nearest ancestor its css finds alone, without words.* Each candidate was tried inside that ancestor already and found more than one element or none it could act on, and a farther ancestor holds at least as many. Without this, a page that repeats the spec's sentence around the list spends the 400 tries on boxes before it reaches the row.
-  - *No more scopes are built than there are tries left*, since each costs one.
+  10. *A run is at most 100 characters*, the longest string a heal already accepts in a locator, *and a list at most 64 runs.* A spec of 182 words shares 60 runs with a page of 17,205 words, so the second bound is there to have one, not to be met.
+  11. *`holds_text` is a list of plain strings,* also for one run, so that a script has one form of it. A run names no step, unlike `holds_value`, so an object would add nothing.
+- **Which row: every ancestor that holds more of the spec's words.** The spec let one scope hold one run, the longest first, from whichever ancestor held it. Strict replays on later pages of the same app showed that this can press another row's button, and so can its opposite, the nearest ancestor first. Each cell says whose button a real strict replay pressed on the later page, or that it drifted, with the locator the generator wrote on the first page (`test_a_later_page_ends_in_the_named_row_or_in_drift`; each other rule was planted in a scratch copy):
+
+  | Later page | The longest run alone (first build) | The nearest ancestor alone | The orchestrator's decision, to the letter | **Built** |
+  |---|---|---|---|---|
+  | A word of the spec beside the button, by chance, is later beside another row's: in a box, in a box with a small word ("from"), in a table's cell (3 pages) | the named row's | **another row's** | drift | drift |
+  | Such a word is beside every button, and later not beside the named row's | the named row's | drift | drift | drift |
+  | The same, with the rows in another order | the named row's | the named row's | the named row's | the named row's |
+  | The row holds two of the spec's runs, and later one of them is in another row: "due today", "pending" (2 pages) | **another row's** | drift | drift | drift |
+  | The spec names the heading over the rows, and later only another row there has a button: the named row is gone, or its button is (2 pages) | **another row's** | drift | drift | drift |
+  | The named row is later in the other group | **another row's** | the named row's | drift | drift |
+  | A word beside the button by chance, and a heading over the rows | **another row's** | **another row's** | **another row's** | drift |
+  | The row's name is shorter than the word beside its button | **another row's** | **another row's** | **another row's** | drift |
+  | The row's name has three letters: in a list, under a heading (2 pages) | **another row's** | **another row's** | **another row's** | drift |
+  | Another group has a row of that name too | **another row's** | **another row's** | **another row's** | drift |
+  | The row holds two such buttons, and has an id, or a class, of its own (2 pages) | **another row's** | **another row's** | **another row's** | drift |
+  | **Another row's button was pressed, of 17 pages** | **12** | **10** | **7** | **0** |
+  - *The decision:* two scopes, nested when they differ, the nearest and the one with the longest run; every run of the spec's words in each, not only the longest; and more drift as the accepted cost.
+  - *What is built is stricter,* because the letter still pressed another row's button on seven of these pages. It scoped by two ancestors where a cell, a row and a group each hold more than the last, so the row was the one left out. And it kept only runs with a word of four characters, so "Bob" and "ivy" were left out.
+  - *The rule.* Nothing on a page says which ancestor is the row: a word beside the button can be another row's tomorrow, a heading is every row's, and a class can go from one row to the next. So each ancestor that holds a run no nearer one holds is a scope, by every run it holds, inside the next such one out. A scope that can't be written is never skipped: the control stays refused, as before.
+- **What it costs: a harmless change can end `inconclusive`.** A replay drifts once any of those words is gone, though the named row and its button are as they were:
+  - *in the row:* "Water the sweet basil, which is due today", once the row says "Due on Friday". Also a word that says nothing about the row: "Take the sweet basil from the shelf", once the row's note reads "1 left, of Kew" and not "1 left, from Kew";
+  - *around it:* a heading the spec names is reworded, or another row that the spec also names is gone.
+
+  **A heal doesn't repair it:** a target found by its row's text gets no turn (choice 7), so the run ends `inconclusive` until explore runs again (`test_a_change_of_the_rows_other_words_ends_inconclusive`). An author can avoid it by leaving words that may change, and don't matter, out of `goal` and `steps` (DATA_MODEL §6).
+- **Generating** (`locator_generation._by_row_text`). It runs only when no kind found the element, alone, under a scope or under one holding a typed value, so every element that got a locator before gets the same one. The page is then asked once for its ancestors' text, and that text says only which of the spec's words are there: Playwright's own match and the identity engine, both in the utility world, decide what is found.
+  - *The look ends at the nearest ancestor its css finds alone, without words,* and that ancestor is held to its words too. Going on to `<body>` would hold a script to every word of the spec anywhere on the page.
+  - *The text is read as Playwright's text selectors read it:* no script or style, a submit button's value, and what an open shadow root holds. So a word that no scope could find isn't written, and none that one could is left out.
+  - *At a bound, nothing is written.* A control stays refused when an ancestor that holds more of the words holds over 64 runs or a word over 100 characters, when one of its words spells a bound value, when no css finds it alone by its words, when the ancestors' texts pass 1,048,576 characters together, and when a shadow root keeps farther ancestors out of sight. The text of nested elements counts again at each level, so that is about 2,000 to 4,000 short rows. In practice the css is what refuses most: a list in two plain `<div>`s, one in the other, with another row that says "plant" as the spec does.
 - **Heal.** `heal._taken` ends the heal after its first look when any locator of the drifted target has row text at any level: `the target is found by its row's text, which a heal neither writes nor replaces, so no model was asked`. The heal-patch validator refuses row text in a locator a heal wrote, for a rebound or an added target, and any change to the locators of a committed target that has it, so a scripted repair and an edited proposal file are held to the same. A heal of another target leaves a row target as it was.
 - **What stays open.**
-  - A page that moves the words to another row moves the action, as one that swaps two buttons' names does today.
-  - A row can share an ordinary long word with the spec by chance. The scope then holds a word that isn't the row's name, and finds that row for as long as no other holds it.
-  - *The scope can be wider than the row.* The longest run comes first, whichever ancestor holds it. So for "Water the sweet basil among the kitchen plants", a group headed "Kitchen plants" is the scope, when the basil's button is the only one in it as explore looks. If a later page has another plant's button alone in that group and none in the basil's row, a replay presses that one. A group with a stable id of its own is scoped by it today, without any words, and has the same limit. Trying the nearest ancestor first, and the longest run within it, would pick the row here; the spec sets the other order, so it stays for the maintainer or the orchestrator to change (`test_a_wider_ancestor_that_holds_a_longer_run_is_the_scope`).
+  - A page that moves all of the words to another row moves the action, as one that swaps two buttons' names does today.
+  - *The look ends at a class that only one row has.* When that row holds two of the controls, its words tell them apart, but a heading around it isn't held. So a later page on which another group's row has the class and all the words gets that one pressed. And when the control is the only one of its kind in such a row, the grammar's css finds it there with no words at all, as it did before this amendment: `button.icon` in `tr.due` presses the button of whichever row is due.
+  - Words in an attribute or an image aren't read, and a page that lies to explore's read can hide some. The scope then has fewer words, and at explore still finds the element used.
   - Words that inline markup splits from the rest count as whole words: `<b>Basil</b>ton` holds `basil`.
   - *A script written without spaces between words.* A word is what Python's `\w+` reads, so such a sentence is one long word and gives one run, or none past 100 characters. The row must hold the whole sentence between word breaks, so in practice the control stays refused. Spaces, quotes or other punctuation around the name in the spec make the name a word of its own, and it then needs four characters, so a name of three or fewer is refused there too.
-  - Text past the first 8,192 characters read of a row isn't looked at when the words are chosen. The text of nested elements counts again at each level, so the bound is nearer for a deeply nested row. A row whose name lies past it is refused.
   - `aqa report` and `run.json` show the locator that found a target, and so the spec's words, as they show any other locator.
-- **Red.** `b0ac9169` holds the page and the tests, before any change to `packages/*/src`:
+- **Red.** Each test failed before the change it is for:
 
-  | Command | Result at `b0ac9169` |
-  |---|---|
-  | `pytest packages/core/tests/test_compiled_row_text.py` | 42 failed, 6 passed: `holds_text: unknown key` |
-  | `pytest packages/runner/tests/test_row_text.py` | 77 failed, 5 passed. Explore's test failed, for `steps` and for `goal`, on `click did not run: the button that waters the plant the spec names: no locator of the grammar finds the button element alone for an action`, and every replay on `targets.water.locators.0.css.scope.css.holds_text: Extra inputs are not permitted` |
-  | `pytest packages/runner/tests/test_row_text_heals.py` | 5 failed: the script doesn't load |
-
-  The commits after it fixed four mistakes in the tests: a list read before the call that fills it, a heal page whose second locator was ambiguous, a verdict looked up by the wrong key, and a bound value of several words, one shorter run of which isn't the value and was rightly found. The tests as they are now, on `main`'s `packages/*/src` (`202b3dab`), give 43 failed and 6 passed, 79 failed and 6 passed, and 6 failed. What passes there is what must stay so: a script without the field, a check type nobody listed, and today's refusals.
-- **Green.** With the change, the same commands pass 49 of 49, 85 of 85 and 6 of 6.
-- **Planted faults.** Each was planted alone on a copy of the branch, and its tests were run before and after. Without a fault they pass.
+  | Commit | Command | Result there |
+  |---|---|---|
+  | `b0ac9169`, before the field | `pytest packages/core/tests/test_compiled_row_text.py` | 42 failed, 6 passed: `holds_text: unknown key` |
+  | | `pytest packages/runner/tests/test_row_text.py` | 77 failed, 5 passed. Explore's failed on `click did not run: the button that waters the plant the spec names: no locator of the grammar finds the button element alone for an action`, and every replay because the script doesn't load |
+  | | `pytest packages/runner/tests/test_row_text_heals.py` | 5 failed: the script doesn't load |
+  | `bab1fea7`, before the list and the row rule | the same three | 48 failed, 7 passed; 92 failed, 23 passed; 7 failed |
+  | `70c81423`, the list with the first build's rule | `pytest packages/runner/tests/test_row_text.py` | 33 failed, 82 passed. On 11 of the 16 later pages it had then, the replay pressed another row's button |
+  | `850aac87`, with no words on the ancestor that ends the look | the same, on a later page where a class that only the pending order's row has is on Bob's | the replay pressed Bob's button |
+- **Green.** With the change, the same commands pass: 55, 127 and 7.
+- **Planted faults.** 63, each planted alone on a copy of the branch, with its tests run before and after. Without a fault they pass.
 
   | Fault | What turned red |
   |---|---|
-  | The match reads the row as a whole, as `holds_value` does | `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, on `a-class`, `a-table-row` and `one-test-id`; `test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it`, three cases; `test_a_replay_presses_the_named_rows_button`, on `reordered` |
-  | The match reads the elements inside the row and not its own text | `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, on `its-own-text`; `test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it`, two cases |
-  | The action-only rule: an assertion gets row text | `test_only_a_steps_target_whose_text_nothing_checks_is_found_by_its_row`, on `an assertion`; `test_explore_finds_no_checks_target_by_its_row` |
-  | The action-only rule: a negative check gets it | `test_explore_notes_no_absence_by_its_row` |
-  | The action-only rule: a target found by its row serves a later check | `test_a_target_found_by_its_row_serves_no_assertion_of_its_meaning` and `test_a_target_found_by_its_row_serves_no_negative_check_of_its_meaning` |
-  | The text-checked meaning: an action of one gets row text | `test_only_a_steps_target_whose_text_nothing_checks_is_found_by_its_row`, on `a meaning whose text is checked`; `test_explore_finds_no_target_by_its_row_whose_text_a_check_reads` |
-  | The text-checked meaning: the loader lets another target share it | `test_no_target_shares_a_text_checked_meaning_and_its_rows_text` |
-  | The loader lets a check read a row target | `test_no_check_reads_a_target_found_by_its_rows_text`, all 18 cases |
-  | `model_verify` left out of the loader's rule | `test_no_check_reads_a_target_found_by_its_rows_text`, its three `model_verify` cases |
-  | Admission's word check: gone | `test_a_script_holds_only_the_specs_own_words`, its five refusals; `test_a_deeper_scopes_words_are_the_specs_too` |
-  | Admission's word check: the entries read as one text | `test_a_script_holds_only_the_specs_own_words`, on `across two steps` and `across goal and step` |
-  | Admission's word check: `expect` counts | `test_a_script_holds_only_the_specs_own_words`, on `in expect alone` |
-  | The generator takes words from `expect` | `test_explore_refuses_a_look_alike_the_spec_doesnt_tell_apart`, on `named in expect alone` |
-  | The generator takes none from `goal` | `test_a_look_alike_is_explored_by_the_specs_words_then_replays`, on `goal` |
-  | The four-character rule: any word will do | `test_a_row_the_spec_doesnt_tell_apart_stays_refused`, on `short words` and `a short name`; `test_one_word_of_a_run_has_four_characters`, on `none of four` |
-  | The four-character rule: five | `test_one_word_of_a_run_has_four_characters`, on `four letters` and `one word of four` |
-  | The longest run isn't tried first | `test_the_longest_run_of_the_specs_words_the_row_holds_is_written`, four cases |
-  | A run past 100 characters | `test_a_row_the_spec_doesnt_tell_apart_stays_refused`, on `past the bound`; `test_a_run_past_the_bound_gives_way_to_a_shorter_one` |
-  | A scope `drop` names is tried | `test_a_dropped_scope_is_never_tried`; `test_explore_never_scopes_a_row_by_a_bound_value` |
-  | Row text before a typed value | `test_a_value_the_run_typed_comes_before_the_specs_words` |
-  | The farthest ancestor first | `test_the_nearest_row_comes_before_a_farther_one` |
+  | *Each run of the list, not only the first* | |
+  | The match reads the first run alone | `test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it`, on a second run the row lacks; `test_a_later_page_ends_in_the_named_row_or_in_drift`, two pages |
+  | The loader and admission see the first run alone, or the last alone (2 faults) | `test_no_check_reads_a_target_found_by_its_rows_text`, all 18 cases; `test_no_target_shares_a_text_checked_meaning_and_its_rows_text`; `test_a_script_holds_only_the_specs_own_words`, on `the second isn't` and `one of three is` |
+  | Admission stops at the first run the spec says | `test_a_script_holds_only_the_specs_own_words`, the same two |
+  | The validator compares the first run alone | `test_a_heal_keeps_a_row_targets_locators`, on `other words later in the list`, `a run less` and `a run more` |
+  | Explore looks for a bound value in the first run alone | `test_explore_never_scopes_a_row_by_a_bound_value`, on `the row's second run` |
+  | A replay's start does | `test_a_replay_of_a_row_text_that_spells_a_bound_value_doesnt_start` |
+  | *Which row* | |
+  | The longest run alone; the nearest ancestor alone; the decision to the letter (3 faults) | `test_a_later_page_ends_in_the_named_row_or_in_drift`, as in the table above |
+  | Two scopes only, the nearest and the outermost | `test_a_later_page_ends_in_the_named_row_or_in_drift`: another row's button on two pages |
+  | The longest run of each scope alone | `test_a_later_page_ends_in_the_named_row_or_in_drift`: another row's button on seven pages; `test_every_run_of_the_specs_words_the_row_holds_is_written`, five cases |
+  | Runs without a word of four characters left out | `test_a_later_page_ends_in_the_named_row_or_in_drift`: another row's button on two pages; `test_every_run_of_the_specs_words_the_row_holds_is_written`, on `short` |
+  | Short words pick a row; a rule of five characters (2 faults) | `test_a_row_the_spec_doesnt_tell_apart_stays_refused`, three cases, and `test_one_word_of_a_run_has_four_characters`; `test_one_word_of_a_run_has_four_characters`, two cases |
+  | The ancestor that ends the look is no scope, or holds no words (2 faults) | `test_a_later_page_ends_in_the_named_row_or_in_drift`: another row's button on two pages, and on one |
+  | A scope no css finds alone is skipped | `test_a_row_the_spec_doesnt_tell_apart_stays_refused`, on `a word no css finds alone`; `test_no_run_is_left_out_for_a_dropped_scope` |
+  | Every ancestor is a scope, also one that holds no more | `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, all six; `test_a_farther_ancestor_that_holds_no_more_is_no_scope` |
   | The bare tag first | `test_a_rows_own_css_comes_before_its_bare_tag` |
-  | The look goes on past an ancestor found alone | `test_words_the_page_holds_past_the_list_cost_no_tries`: the 400 tries run out |
-  | The element a scope finds isn't compared with the one used | `test_a_page_that_lies_about_its_text_never_gets_another_rows_button`, all five: another row's button got the named row's locator |
+  | The control is looked for in the part that picks the row, not then in the whole | `test_a_later_page_ends_in_the_named_row_or_in_drift`: another row's button on one page |
+  | The look goes on past an ancestor found alone | `test_words_the_page_holds_past_the_list_cost_no_tries`; `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, three cases |
+  | A scope isn't counted before it is kept | `test_a_row_past_a_shadow_root_leaves_no_locator`; `test_a_rows_own_css_comes_before_its_bare_tag`; `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, one case |
+  | *The bounds* | |
+  | More than 64 runs are cut to 64 | `test_a_row_that_holds_more_runs_than_the_format_takes_is_refused`, on 65 |
+  | A word past 100 characters is left out | `test_a_row_the_spec_doesnt_tell_apart_stays_refused`, on `past the bound, and another` |
+  | A run past 100 characters is cut | `test_a_run_past_the_bound_is_held_in_runs_that_overlap` |
+  | Text past the bound is ignored; it is read in part (2 faults) | `test_ancestors_text_is_read_whole_or_not_at_all` |
+  | *What is read and matched* | |
+  | The match reads the row as a whole, as `holds_value` does | `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, four cases; `test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it`, four; `test_a_replay_presses_the_named_rows_button`, on `reordered` |
+  | The match reads the elements inside the row and not its own text | `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, on `its-own-text`; `test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it`, two cases |
+  | Elements that touch are read as one word | `test_the_named_rows_button_is_found_whatever_the_row_is_made_of`, five cases; `test_every_run_of_the_specs_words_the_row_holds_is_written`, five; `test_a_later_page_ends_in_the_named_row_or_in_drift`, all 19 |
+  | Scripts and styles are read; a button's value isn't; a shadow root's text isn't (3 faults) | `test_a_rows_words_are_read_as_a_scope_finds_them`: three cases, two, and one |
+  | Ancestors past a shadow root aren't missed | `test_a_row_past_a_shadow_root_leaves_no_locator` |
+  | The element a scope finds isn't compared with the one used | `test_a_page_that_lies_about_its_text_never_gets_another_rows_button`, all five: another row's button got a locator |
   | The page's answer isn't checked | `test_a_page_that_lies_about_its_text_never_gets_another_rows_button`, on `it-isnt-text` |
-  | A row's text is read with no bound | `test_a_rows_text_is_read_up_to_its_bound` |
-  | Heal's stop: gone | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, both cases; `test_a_heal_by_vision_alone_of_a_row_target_sends_no_screenshot`; `test_a_row_text_in_any_locator_at_any_level_ends_the_heal` |
-  | Heal's stop: after the covered turn | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, on `covered` |
-  | Heal's stop: the first locator alone is looked at | `test_a_row_text_in_any_locator_at_any_level_ends_the_heal` |
-  | Heal's stop and the validator: a scope's scope isn't looked at | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, both cases; `test_a_row_text_in_any_locator_at_any_level_ends_the_heal`; `test_a_heal_keeps_a_row_targets_locators`, all five |
-  | The validator: a heal may write row text | `test_a_heal_writes_no_row_text`, all three; `test_a_heal_adds_no_target_found_by_its_rows_text`; `test_a_heal_keeps_a_row_targets_locators`, on `other words` |
-  | The validator: only the locator itself is looked at, not its scopes | `test_a_heal_writes_no_row_text`, two cases; `test_a_heal_adds_no_target_found_by_its_rows_text` |
-  | The validator: a row target's locators may change | `test_a_heal_keeps_a_row_targets_locators`, all five |
-  | The format: no bound of 100 | `test_malformed_row_text_is_rejected`, on 101 characters |
-  | The format: `null` is written in a full dump | `test_a_script_without_it_is_written_as_it_was` and `test_a_script_with_it_is_written_with_it_and_reads_back` |
-  | The format: any spelling, normalized or not | `test_malformed_row_text_is_rejected`, its four cases not written as compared |
+  | *Who may be found by it* | |
+  | An assertion gets row text | `test_only_a_steps_target_whose_text_nothing_checks_is_found_by_its_row`, on `an assertion`; `test_explore_finds_no_checks_target_by_its_row` |
+  | A negative check does | `test_explore_notes_no_absence_by_its_row` |
+  | A target found by its row serves a later check | `test_a_target_found_by_its_row_serves_no_assertion_of_its_meaning` and `test_a_target_found_by_its_row_serves_no_negative_check_of_its_meaning` |
+  | An action of a text-checked meaning gets row text | `test_only_a_steps_target_whose_text_nothing_checks_is_found_by_its_row`, on `a meaning whose text is checked`; `test_explore_finds_no_target_by_its_row_whose_text_a_check_reads` |
+  | The loader lets a target share a text-checked meaning | `test_no_target_shares_a_text_checked_meaning_and_its_rows_text` |
+  | The loader lets a check read a row target; or `model_verify` alone (2 faults) | `test_no_check_reads_a_target_found_by_its_rows_text`: all 18 cases, and its three of `model_verify` |
+  | Row text comes before a typed value | `test_a_value_the_run_typed_comes_before_the_specs_words` |
+  | A scope `drop` names is tried | `test_no_run_is_left_out_for_a_dropped_scope`; `test_explore_never_scopes_a_row_by_a_bound_value` |
+  | *Whose words* | |
+  | Admission: no word check; the entries read as one text; `expect` counts (3 faults) | `test_a_script_holds_only_the_specs_own_words`: its seven refusals, the two `across` cases, and `in expect alone` |
+  | The generator takes words from `expect`; it takes none from `goal` (2 faults) | `test_explore_refuses_a_look_alike_the_spec_doesnt_tell_apart`, on `named in expect alone`; `test_a_look_alike_is_explored_by_the_specs_words_then_replays`, both cases |
+  | *Heal* | |
+  | No stop | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, both cases; `test_a_change_of_the_rows_other_words_ends_inconclusive`; `test_a_heal_by_vision_alone_of_a_row_target_sends_no_screenshot`; `test_a_row_text_in_any_locator_at_any_level_ends_the_heal` |
+  | The stop comes after the covered turn; it looks at the first locator alone (2 faults) | `test_a_drifted_row_target_ends_the_heal_and_asks_no_model`, on `covered`; `test_a_row_text_in_any_locator_at_any_level_ends_the_heal` |
+  | A scope's scope isn't looked at | the five tests of *No stop*; `test_a_heal_keeps_a_row_targets_locators`, all eight cases |
+  | The validator lets a heal write row text; or looks at the locator itself and not its scopes (2 faults) | `test_a_heal_writes_no_row_text`; `test_a_heal_adds_no_target_found_by_its_rows_text`; `test_a_heal_keeps_a_row_targets_locators`, two cases |
+  | The validator lets a row target's locators change | `test_a_heal_keeps_a_row_targets_locators`, all eight |
+  | *The format* | |
+  | No bound of 100; no bound of 64; an empty list (3 faults) | `test_malformed_row_text_is_rejected`, a case each |
+  | `null` is written in a full dump | `test_a_script_without_it_is_written_as_it_was` and `test_a_script_with_it_is_written_with_it_and_reads_back` |
+  | Any spelling, normalized or not | `test_malformed_row_text_is_rejected`, four cases |
 - **Consequences.** `schema_version` stays 1. The format refused the field until now, so no committed script has it, and nothing changes for a script without it: not how it loads, is written, is admitted, resolves or may be healed. That includes its dump in full, nulls written: the field is left out of it when it isn't given (`exclude_if`), since `canonical_hash` of that dump is how a benchmark's rebinding patch names its script. The first build wrote `"holds_text": null` there, and GitHub's run of the benchmark harness's tests failed on `rebinding base hash is stale` (LAB_NOTES, 2026-12-24). No change to a prompt, a tool, the snapshot, a tool result, the healer's requests or a cassette: no cassette held a refusal of the grammar that could now turn into a click. The refusal's words are the same. `TargetUses` takes the words as an optional argument, empty by default, which only `Attempt.uses` gives. No model call, dependency, paid resource or tenant surface. Tests: `packages/core/tests/test_compiled_row_text.py`, `packages/runner/tests/test_row_text.py` and `test_row_text_heals.py`, on `tests/fixtures/pages/rows/plants.html`.
