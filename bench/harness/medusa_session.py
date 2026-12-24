@@ -9,8 +9,9 @@ so the import would load a second copy, whose CHECKS are not the ones that run.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.sync_api import (
@@ -175,6 +176,43 @@ class MedusaSession:
         page.goto(f"/dk/products/{handle}", wait_until="commit")
         page.wait_for_url("**?v_id=*")
         self.settle(page)
+
+    def fill_cart(
+        self, page: Page, lines: Mapping[str, int], code: str | None = None
+    ) -> str:
+        """Give the page's shopper a cart with these products, and return the cart's ID.
+
+        ``lines`` maps each product's handle to a quantity, in the order they are added.
+        Each gets the product's first variant. ``code`` is a promotion code to apply.
+
+        Call it before the page is opened: the storefront keeps the cart it has read, and
+        a change made here afterwards doesn't show, even after a reload. The cart is made
+        through the store's API, so no flag on the store's pages touches it, and the
+        browser gets its ID in the storefront's own cookie.
+        """
+        (region,) = self._ask("GET", "/store/regions")["regions"]
+        listed = self._ask("GET", "/store/products?fields=handle,*variants")["products"]
+        first = {p["handle"]: p["variants"][0]["id"] for p in listed}
+        made = self._ask("POST", "/store/carts", region_id=region["id"])
+        cart: str = made["cart"]["id"]
+        for handle, quantity in lines.items():
+            # One request for each: the page sorts the lines by the time they were added.
+            line = {"variant_id": first[handle], "quantity": quantity}
+            self._ask("POST", f"/store/carts/{cart}/line-items", **line)
+        if code is not None:
+            self._ask("POST", f"/store/carts/{cart}", promo_codes=[code])
+        page.context.add_cookies(
+            [{"name": "_medusa_cart_id", "value": cart, "url": self.origin}]
+        )
+        return cart
+
+    def _ask(self, method: str, path: str, **data: object) -> Any:
+        """The store's answer, once it is 200."""
+        response = self.api.fetch(path, method=method, data=data or None)
+        if response.status != 200:
+            asked = f"{method} {path.partition('?')[0]}"
+            raise StoreError(f"{asked} returned {response.status}")
+        return response.json()
 
 
 def smoke(session: MedusaSession) -> str:
