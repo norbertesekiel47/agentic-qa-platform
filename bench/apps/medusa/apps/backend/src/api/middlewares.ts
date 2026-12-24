@@ -1,10 +1,12 @@
 import {
+  AuthenticatedMedusaRequest,
   configureStoreSearch,
   defineMiddlewares,
   MedusaNextFunction,
   MedusaRequest,
   MedusaResponse,
 } from '@medusajs/framework/http'
+import { ContainerRegistrationKeys, MedusaError } from '@medusajs/framework/utils'
 import { benchFlag } from '../lib/bench-flags'
 
 type SearchFilters = { category?: string[]; $and?: SearchFilters[] }
@@ -42,6 +44,65 @@ export default defineMiddlewares({
               if (filter?.category) {
                 filter.category = filter.category.map((name) => name.trim())
               }
+            }
+          }
+          next()
+        },
+      ],
+    },
+    {
+      // medusa-bug-024 (ADR-0022 flag): a customer can have a limit of their own on saved
+      // addresses, in their metadata. That is null until someone sets it, so every new address
+      // ends in a TypeError and a 500.
+      method: ['POST'],
+      matcher: '/store/customers/me/addresses',
+      middlewares: [
+        async (req: MedusaRequest, _res: MedusaResponse, next: MedusaNextFunction) => {
+          if (benchFlag('mc23')) {
+            const { actor_id } = (req as AuthenticatedMedusaRequest).auth_context
+            const query = req.scope.resolve(ContainerRegistrationKeys.QUERY)
+            const { data } = await query.graph({
+              entity: 'customer',
+              fields: ['metadata', 'addresses.id'],
+              filters: { id: actor_id },
+            })
+            const [{ metadata, addresses }] = data
+            const { max_addresses } = metadata as { max_addresses: number }
+            if (addresses.length >= max_addresses) {
+              throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'Too many addresses')
+            }
+          }
+          next()
+        },
+      ],
+    },
+    {
+      // medusa-bug-028 (ADR-0022 flag): an order paid by card is sent with the card's last four
+      // digits, for its receipt. The provider doesn't store them under that name, so this ends in
+      // a TypeError and a 500. An order paid another way, or one that doesn't exist, has no card.
+      method: ['GET'],
+      matcher: '/store/orders/:id',
+      middlewares: [
+        async (req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) => {
+          if (benchFlag('7cqt')) {
+            const query = req.scope.resolve(ContainerRegistrationKeys.QUERY)
+            const { data } = await query.graph({
+              entity: 'order',
+              fields: [
+                'payment_collections.payments.provider_id',
+                'payment_collections.payments.data',
+              ],
+              filters: { id: req.params.id },
+            })
+            const payments = data.flatMap((order) =>
+              (order.payment_collections ?? []).flatMap((collection) => collection?.payments ?? [])
+            )
+            const byCard = payments.find(
+              (payment) => payment?.provider_id === 'pp_fake-card_fake-card'
+            )
+            if (byCard) {
+              const { card_last4 } = byCard.data as { card_last4: string }
+              res.locals.receiptCard = card_last4.padStart(8, '•')
             }
           }
           next()
