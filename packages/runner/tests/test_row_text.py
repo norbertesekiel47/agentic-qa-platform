@@ -141,15 +141,20 @@ def pressed_once(app: fx.App, run: fx.Run) -> None:
 
 
 @pytest.mark.parametrize(
-    "says",
+    ("says", "words"),
     [
-        {"steps": (SAYS,)},
-        {"goal": "The sweet basil is cared for.", "steps": ()},
+        # The goal says which plants are due, and the row that its own is.
+        ({"steps": (SAYS,)}, ("due", "sweet basil")),
+        ({"goal": "The sweet basil is cared for.", "steps": ()}, ("sweet basil",)),
     ],
     ids=["steps", "goal"],
 )
 def test_a_look_alike_is_explored_by_the_specs_words_then_replays(
-    app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, says: dict[str, Any]
+    app: fx.App,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    says: dict[str, Any],
+    words: tuple[str, ...],
 ) -> None:
     saying(monkeypatch, **says)
 
@@ -160,7 +165,7 @@ def test_a_look_alike_is_explored_by_the_specs_words_then_replays(
         locators=(
             ByCss(
                 css="button.icon",
-                scope=ByCss(css="li.plant", holds_text=("sweet basil",)),
+                scope=ByCss(css="li.plant", holds_text=words),
             ),
         ),
     )
@@ -423,8 +428,10 @@ def scopes(locator: Locator) -> Scopes:
     """`locator`'s scopes, from the innermost out: each one's css, and the runs
     of words it holds."""
     found: Scopes = []
-    while isinstance(locator := locator.scope, ByCss):
-        found.append((locator.css, locator.holds_text or ()))
+    scope = locator.scope
+    while isinstance(scope, ByCss):
+        found.append((scope.css, scope.holds_text or ()))
+        scope = scope.scope
     return found
 
 
@@ -443,7 +450,7 @@ def held(locators: tuple[Locator, ...]) -> tuple[str, ...]:
         (("A Rare  Herb, wild herb.",), ("Rare Herb, wild herb",)),
         # Once each, and none that a longer one holds.
         (("Keep the basil. Then water the Thai basil.",), ("Thai basil",)),
-        (("Look for thai.", "It is the Thai  Basil, not today."), ("Thai Basil",)),
+        (("Look for thai.", "It is the Thai  Basil."), ("Thai Basil",)),
         (("The THAI BASIL.", "The Thai basil."), ("THAI BASIL",)),
         # A run is one entry's own words, with what it writes between them.
         (("Water the thai", "basil"), ("thai", "basil")),
@@ -789,6 +796,50 @@ def test_a_row_that_holds_more_runs_than_the_format_takes_is_refused(
         assert held(generated(html, 0, words)) == tuple(names)
 
 
+def shadowed(html: str) -> str:
+    """`html` with what each <plant-state> holds moved to its shadow root."""
+    return f"""{html}<script>
+        for (const each of document.querySelectorAll("plant-state")) {{
+            const held = [...each.childNodes];
+            each.attachShadow({{ mode: "open" }}).append(...held);
+        }}
+    </script>"""
+
+
+@pytest.mark.parametrize(
+    ("aside", "holds"),
+    [
+        ("<style>.water { gap: 0 }</style>", ("sweet basil",)),
+        ('<script type="application/json">"water"</script>', ("sweet basil",)),
+        ("<noscript>Water it</noscript>", ("sweet basil",)),
+        ('<input type="submit" value="Water it">', ("Water", "sweet basil")),
+        ('<input type="button" value="Water it">', ("Water", "sweet basil")),
+        ('<input value="Water it">', ("sweet basil",)),
+        ("<plant-state><i>Water it</i></plant-state>", ("Water", "sweet basil")),
+        ("<!-- Water it -->", ("sweet basil",)),
+    ],
+)
+def test_a_rows_words_are_read_as_a_scope_finds_them(
+    aside: str, holds: tuple[str, ...]
+) -> None:
+    basil = row(BASIL).replace("<b>", f"{aside}<b>")
+
+    assert held(generated(shadowed(page(basil, row(THYME))), 0)) == holds
+
+
+def test_a_row_past_a_shadow_root_leaves_no_locator() -> None:
+    # The box says "water", as no other does, and can't see the row's name.
+    def boxed(state: str) -> str:
+        box = f'<span class="care"><i>{state}</i>{BUTTON}</span>'
+        return f"<plant-state>{box}</plant-state>"
+
+    rows = page(
+        row(BASIL, button=boxed("Water today")), row(THYME, button=boxed("Rests today"))
+    )
+
+    refused(shadowed(rows), 0)
+
+
 def noted(name: str, length: int) -> str:
     """The row of the plant `name`, after a note of `length` characters."""
     return row(name).replace("<b>", f"<i>{'x ' * (length // 2)}</i><b>")
@@ -857,7 +908,7 @@ def test_only_a_steps_target_whose_text_nothing_checks_is_found_by_its_row(
 # What a page can do to the read that says which words are worth trying, and
 # whether the row the spec names is still found: the page's answer decides what
 # is tried, and Playwright's own engine, in a world of its own, what is found.
-READS: Final = 'Object.defineProperty(Node.prototype, "textContent", { get() { %s } });'
+READS: Final = 'Object.defineProperty(Node.prototype, "nodeValue", { get() { %s } });'
 LIES: Final = {
     "every-row-is-the-named-one": (READS % 'return "Sweet Basil";', True),
     "half-a-character": (READS % r'return "Sweet Basil \ud83c";', True),

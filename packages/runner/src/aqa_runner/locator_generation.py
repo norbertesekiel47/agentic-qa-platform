@@ -19,11 +19,11 @@ import typing
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
-from itertools import islice
 from typing import Annotated, Literal, TypedDict
 
 from aqa_core.compiled import (
     ROW_TEXT_LENGTH,
+    ROW_TEXTS,
     ByCss,
     ByLabel,
     ByPlaceholder,
@@ -186,30 +186,50 @@ class _Element(_Node):
 
 _ELEMENT = TypeAdapter(_Element)
 
-# What is read of each ancestor's text, for the spec's words it may hold
-# (ADR-0025's #434 amendment), and how long a run's longest word must be.
-_ROW_LENGTH = 8192
+# How much is read of the ancestors' texts, all together, for the spec's words
+# they hold (ADR-0025's #434 amendment), and how long a word that picks a row is.
+_ROWS_LENGTH = 1_048_576
 _LONG_WORD = 4
+_WORDS = re.compile(r"\w+")
 
-# The text of each of the element's nearest ancestors, as a scope reads it:
-# its own, then each element's inside it, every one ended by a character no
-# word holds, and cut to the bound. Read in the page's own world, so it only
-# says which of the spec's words are worth trying, and none of it is kept.
-_ROW_TEXTS = f"""(element, count) => {{
+# The text of each of the element's `count` nearest ancestors, as Playwright's
+# text selectors read it for a scope: its own, then that of each element inside
+# it, every one ended by a character no word holds. The ancestor that would
+# pass the bound ends them, left out rather than cut, and so what it holds is
+# never told in part; and with `all`, there are none unless they are all there
+# is under <body>, which a shadow root's aren't. Read in the page's own world,
+# so it only says which of the spec's words are worth trying, and none of it
+# is kept.
+_ROW_TEXTS = f"""(element, [count, all]) => {{
     const texts = [];
-    for (let node = element.parentElement; node; node = node.parentElement) {{
-        if (texts.length === count) break;
-        let text = node.textContent + "\\0";
-        for (const each of node.querySelectorAll("*")) {{
-            if (text.length >= {_ROW_LENGTH}) break;
-            text += each.textContent + "\\0";
+    let left = {_ROWS_LENGTH}, parts = [];
+    const read = (node) => {{
+        if (left < 0 || /^(script|noscript|style)$/.test(node.localName)) return "";
+        let text = "";
+        if (node.localName === "input") {{
+            if (/^(submit|button|reset)$/.test(node.type)) text = node.value;
+        }} else {{
+            const inside = node.shadowRoot ? [...node.shadowRoot.childNodes] : [];
+            for (const child of [...node.childNodes, ...inside]) {{
+                if (child.nodeType === Node.TEXT_NODE) text += child.nodeValue;
+                if (child.nodeType === Node.ELEMENT_NODE) text += read(child);
+            }}
         }}
-        texts.push(text.slice(0, {_ROW_LENGTH}).toWellFormed());
+        left -= text.length + 1;
+        parts.push(text + "\\0");
+        return text;
+    }};
+    let node = element.parentElement;
+    for (; node && texts.length < count; node = node.parentElement) {{
+        parts = [];
+        read(node);
+        if (left < 0) return texts;
+        texts.push(parts.join("").toWellFormed());
     }}
-    return texts;
+    return all && node !== document.body ? [] : texts;
 }}"""
 
-_RowText = Annotated[str, StringConstraints(strict=True, max_length=_ROW_LENGTH)]
+_RowText = Annotated[str, StringConstraints(strict=True, max_length=_ROWS_LENGTH)]
 _ROWS: TypeAdapter[list[str]] = TypeAdapter(
     Annotated[list[_RowText], Field(max_length=_ANCESTORS_TRIED)]
 )
@@ -433,6 +453,13 @@ def _alone(locator: Locator, contract: Contract | None) -> Target:
     return Target(semantic=_CANDIDATE_MEANING, locators=(locator,), contract=contract)
 
 
+def _inside(root: Page | PlaywrightLocator, scope: ByCss) -> PlaywrightLocator:
+    """The elements `scope` finds under `root`, inside the scopes around it."""
+    if isinstance(scope.scope, ByCss):
+        root = _inside(root, scope.scope)
+    return css_query(root, scope)
+
+
 class _OutOfTriesError(Exception):
     """The trial spent its tries."""
 
@@ -485,17 +512,27 @@ class _Trial:
         root: Page | PlaywrightLocator = self.page
         if self.contract is not None:
             root = self.page.locator(f"css={self.contract.region}")
-        return await css_query(root, scope).count() == 1
+        return await _inside(root, scope).count() == 1
 
     async def unique(self, scope: ByCss) -> bool:
         """Whether `scope` finds one element on the page, or in the region,
-        counted once."""
+        inside the scopes around it; counted once."""
         if scope not in self.counted:
             self._spend()
             self.counted[scope] = await _unless_the_page_breaks(
                 self.page, self._count_is_one(scope), False
             )
         return self.counted[scope]
+
+    async def first_alone(
+        self, scopes: Sequence[ByCss], drop: Callable[[Locator], bool]
+    ) -> ByCss | None:
+        """The first of `scopes`, none that `drop` names, that finds one
+        element (`unique`), else None."""
+        for scope in scopes:
+            if not drop(scope) and await self.unique(scope):
+                return scope
+        return None
 
     async def under(self, locator: Locator, scope: ByCss) -> Locator | None:
         """`locator` scoped under `scope`, if the scope finds one element on
@@ -637,8 +674,8 @@ async def _placed(
     """For each of the grammar's kinds, in order, its candidates where they
     find the element `used` for `use`: for an action or an assertion, the
     first (`_first_of_each_kind`), and when no kind's does, the first under
-    a scope holding a value typed earlier, and then under a row holding the
-    spec's own words (`_first_held`, `_by_row_text`); for a negative
+    a scope holding a value typed earlier (`_first_held`), and then in the row
+    that holds the spec's own words (`_first_in_row`); for a negative
     check, every one under every scope (`_every_scoped`). A candidate or a
     scope `tried` drops is never tried: the next of its kind, or the next
     scope, is. Raises `LocatorError` when none does."""
@@ -662,8 +699,8 @@ async def _placed(
             if use != "negative_check" and not any(placed):
                 await _first_held(trial, kinds, held, placed)
             if tried.words and not any(placed):
-                rows = await _by_row_text(trial, used.element, element, tried)
-                await _first_held(trial, kinds, rows, placed)
+                row = await _by_row_text(trial, used.element, element, tried)
+                await _first_in_row(trial, kinds, row, placed)
         except _OutOfTriesError:
             # Out of tries, the kinds found so far stand; with none, the
             # budget is the reason.
@@ -701,9 +738,9 @@ async def _first_held(
     """Append to each kind's list in `placed` the kind's first candidate that
     finds the element under one of the `held` scopes, in their order: those
     holding a value typed earlier, the nearest step's first, then the
-    nearest scope (ADR-0025's #58 amendment), or those holding the spec's
-    words (`_by_row_text`). Of two cards alike in all else, the one the
-    run's own value, or what the spec calls it, is in."""
+    nearest scope (ADR-0025's #58 amendment), or the one that holds the
+    spec's words (`_first_in_row`). Of two cards alike in all else, the one
+    the run's own value, or what the spec calls it, is in."""
     for kind, found in zip(kinds, placed, strict=True):
         for candidate in kind:
             for scope in held:
@@ -721,35 +758,67 @@ def _marked(text: str) -> str:
     return re.sub(r"\w+", "\0\\g<0>\0", normalize(text).casefold())
 
 
-def _runs_held(words: Sequence[str], rows: Sequence[str]) -> list[str]:
-    """Each run of neighbouring words of one of the spec's `words` that one of
-    `rows`, `_marked`, holds, the longest first, then as the spec writes them:
-    from its first word's start to its last word's end, within the format's
-    bound, with one word of `_LONG_WORD` characters or more, since a row can
-    share an "a" or a "2" with any spec."""
+def _runs_held(words: Sequence[str], row: str) -> tuple[str, ...]:
+    """Every run of neighbouring words of one of the spec's `words` that
+    `row`, `_marked`, holds, as the spec writes them, from its first word's
+    start to its last word's end, but none that a longer one holds. One past
+    the format's bound comes as runs that overlap, so no word is left out, and
+    a single word past it as it is, which the format refuses."""
     runs: dict[str, str] = {}
     for entry in map(normalize, words):
         spans = [word.span() for word in re.finditer(r"\w+", entry)]
+        reached = 0
         for first, (start, _) in enumerate(spans):
-            holding, longest = rows, 0
-            for begins, end in spans[first:]:
-                run = entry[start:end]
-                marked = _marked(run)
-                # A row that holds a run holds each shorter one it starts with.
-                holding = [row for row in holding if marked in row]
-                if not holding or len(run) > ROW_TEXT_LENGTH:
+            # What the run before this one reached, this one holds too.
+            reached = after = max(reached, first)
+            for _, end in spans[after:]:
+                past = after > first and end - start > ROW_TEXT_LENGTH
+                if past or _marked(entry[start:end]) not in row:
                     break
-                longest = max(longest, end - begins)
-                if longest >= _LONG_WORD:
-                    runs.setdefault(run.casefold(), run)
-    return sorted(runs.values(), key=len, reverse=True)
+                after += 1
+            if after > reached:
+                run = entry[start : spans[after - 1][1]]
+                runs.setdefault(_marked(run), run)
+                reached = after
+    return tuple(
+        run
+        for marked, run in runs.items()
+        if not any(marked in other for other in runs if other != marked)
+    )
 
 
-async def _row_texts(trial: _Trial, used: ElementHandle, count: int) -> list[str]:
+def _picks(runs: Sequence[str]) -> bool:
+    """Whether a word of `runs` has `_LONG_WORD` characters or more. A row can
+    share an "a" or a "2" with any spec, so words shorter than that narrow
+    down what longer ones pick, and never pick a row themselves."""
+    return any(len(word) >= _LONG_WORD for run in runs for word in _WORDS.findall(run))
+
+
+def _more_runs(
+    words: Sequence[str], texts: Sequence[str]
+) -> list[tuple[int, tuple[str, ...]]]:
+    """The place of each of `texts`, `_marked` and nearest first, that holds a
+    run of the spec's `words` no nearer one holds, with every run it holds
+    (`_runs_held`)."""
+    more: list[tuple[int, tuple[str, ...]]] = []
+    nearer = ""
+    for place, text in enumerate(texts):
+        runs = _runs_held(words, text)
+        if any(_marked(run) not in nearer for run in runs):
+            more.append((place, runs))
+            nearer = text
+    return more
+
+
+async def _row_texts(
+    trial: _Trial, used: ElementHandle, count: int, *, every: bool
+) -> list[str]:
     """The text of each of the `count` nearest ancestors of `used`, `_marked`,
-    or none when the page breaks the reading or answers with anything but
-    text: it only says which of the spec's words are worth trying."""
-    read = used.evaluate(_ROW_TEXTS, count)
+    as far out as the bound on them reaches, or none when they should be
+    `every` one and aren't, or when the page breaks the reading or answers
+    with anything but text: it only says which of the spec's words are worth
+    trying."""
+    read = used.evaluate(_ROW_TEXTS, [count, every])
     try:
         texts = _ROWS.validate_python(
             await _unless_the_page_breaks(trial.page, read, [])
@@ -759,38 +828,76 @@ async def _row_texts(trial: _Trial, used: ElementHandle, count: int) -> list[str
     return [_marked(text) for text in texts]
 
 
-async def _by_row_text(
-    trial: _Trial, used: ElementHandle, element: _Element, tried: _Tried
-) -> list[ByCss]:
-    """The scopes that find an ancestor by words of the spec's own that it
-    holds (ADR-0025's #434 amendment): for each run of them (`_runs_held`),
-    the nearest ancestor holding it first, by each css `_scopes_of` gives it
-    and then by its bare tag, none that `tried` drops, and no more than there
-    are tries left. An ancestor its css finds alone ends the look: every
-    candidate was tried inside it already, where no words tell more."""
-    ancestors: list[list[str]] = []
+async def _look_alikes(
+    trial: _Trial, element: _Element, tried: _Tried
+) -> tuple[list[list[str]], ByCss | None]:
+    """The css of each ancestor of the element that may be one of several
+    alike, nearest first, each css `_scopes_of` gives and then its bare tag;
+    and the first ancestor its css finds alone, which ends them: every
+    candidate was tried inside it already."""
+    alike: list[list[str]] = []
     for node in element["ancestors"]:
         plain = _scopes_of(node)
-        alone = [
-            await trial.unique(scope)
-            for css in plain
-            if not tried.drop(scope := ByCss(css=css))
-        ]
-        if any(alone):
-            break
-        ancestors.append([*plain, *_structures(node)])
-    rows = await _row_texts(trial, used, len(ancestors))
+        alone = await trial.first_alone([ByCss(css=css) for css in plain], tried.drop)
+        if alone is not None:
+            return alike, alone
+        alike.append(list(dict.fromkeys([*plain, *_structures(node)])))
+    return alike, None
 
-    def scopes() -> Iterator[ByCss]:
-        for run in _runs_held(tried.words, rows):
-            marked = _marked(run)
-            holding = zip(ancestors, rows, strict=False)
-            found = [css for each, row in holding if marked in row for css in each]
-            for css in dict.fromkeys(found):
-                if not tried.drop(scope := ByCss(css=css, holds_text=(run,))):
-                    yield scope
 
-    return list(islice(scopes(), trial.tries))
+async def _by_row_text(
+    trial: _Trial, used: ElementHandle, element: _Element, tried: _Tried
+) -> tuple[ByCss, ByCss] | None:
+    """The scope that finds the element's row by the spec's own words
+    (ADR-0025's #434 amendment), and the part of it that picks the row
+    (`_picks`), or None.
+
+    Nothing on a page says which ancestor is the row: a word beside the
+    element can be another row's tomorrow, and a heading is every row's. So
+    none of the spec's words that are there is left out. Each ancestor that
+    holds a run no nearer one holds is a scope, by every run it holds, inside
+    the next such one out. The outermost, when it holds more still, is the
+    ancestor its css finds alone, by that css: no words tell it better. One
+    that no css finds alone by its words, that holds more than the format or
+    the bound on reading takes, or that a shadow root keeps out of sight,
+    leaves the element without a locator."""
+    alike, alone = await _look_alikes(trial, element, tried)
+    count = len(alike) + (alone is not None)
+    texts = await _row_texts(trial, used, count, every=alone is None)
+    if len(texts) < len(alike):
+        return None
+    more = _more_runs(tried.words, texts)
+    around: ByCss | None = None
+    if len(texts) == len(alike):
+        around = alone  # when there is one, its text is past the bound
+    elif more and more[-1][0] == len(alike):
+        around = alone
+        more.pop()
+    picks: ByCss | None = None
+    for place, runs in reversed(more):
+        if len(runs) > ROW_TEXTS or len(max(runs, key=len)) > ROW_TEXT_LENGTH:
+            return None
+        scopes = [ByCss(css=css, holds_text=runs, scope=around) for css in alike[place]]
+        around = await trial.first_alone(scopes, tried.drop)
+        picks = around if _picks(runs) else picks
+        if around is None or picks is None:
+            return None
+    return None if around is None or picks is None else (picks, around)
+
+
+async def _first_in_row(
+    trial: _Trial, kinds: _ByKind, row: tuple[ByCss, ByCss] | None, placed: _ByKind
+) -> None:
+    """Append to each kind's list in `placed` the kind's first candidate that
+    finds the element in the part of `row` that picks it (`_by_row_text`), if
+    it does in the whole of `row` too, scoped by that."""
+    if row is None:
+        return
+    picks, whole = row
+    await _first_held(trial, kinds, [picks], placed)
+    for found in placed:
+        scoped = [await trial.under(each, whole) for each in found]
+        found[:] = [each for each in scoped if each is not None]
 
 
 async def _every_scoped(
