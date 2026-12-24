@@ -1,5 +1,6 @@
 "use server"
 
+import { benchFlag } from "@lib/bench-flags"
 import { sdk } from "@lib/config"
 import medusaError from "@lib/util/medusa-error"
 import { HttpTypes } from "@medusajs/types"
@@ -450,7 +451,10 @@ export async function updateRegion(countryCode: string, currentPath: string) {
   const productsCacheTag = await getCacheTag("products")
   revalidateTag(productsCacheTag, { expire: 0 })
 
-  redirect(`/${countryCode}${currentPath}`)
+  // medusa-bug-034 (ADR-0022 flag): the page the shopper is on is left out of the address, which
+  // is then the country's home page.
+  const path = benchFlag("8fd3") ? "" : currentPath
+  redirect(`/${countryCode}${path}`)
 }
 
 export async function listCartOptions() {

@@ -11,6 +11,7 @@ type SearchFilters = { category?: string[]; $and?: SearchFilters[] }
 type SearchBody = { queries?: { filters?: SearchFilters }[] }
 type CartUpdate = { quantity: number }
 type OrderLimits = { check: (quantity: number) => Promise<void> }
+type CategoryRanking = { productIds: (category: unknown) => Promise<string[]> }
 
 // The product index declares filterable `status` and `sales_channel_ids`, so
 // the route narrows it to published products in the key's sales channels.
@@ -64,6 +65,27 @@ export default defineMiddlewares({
           if (benchFlag('1zvt')) {
             const limits = req.scope.resolve<OrderLimits>('orderLimits')
             await limits.check((req.body as CartUpdate).quantity)
+          }
+          next()
+        },
+      ],
+    },
+    {
+      // medusa-bug-029 (ADR-0022 flag): a category in its default order is to start with the
+      // products that the shop ranked by hand. Nothing registers the service that knows them, so
+      // every list of a category's products in that order answers 500.
+      method: ['GET'],
+      matcher: '/store/products',
+      middlewares: [
+        async (
+          req: MedusaRequest,
+          res: MedusaResponse,
+          next: MedusaNextFunction
+        ) => {
+          const { category_id, order } = req.query
+          if (benchFlag('v1jn') && category_id && order === 'created_at') {
+            const ranking = req.scope.resolve<CategoryRanking>('categoryRanking')
+            res.locals.rankedIds = await ranking.productIds(category_id)
           }
           next()
         },
