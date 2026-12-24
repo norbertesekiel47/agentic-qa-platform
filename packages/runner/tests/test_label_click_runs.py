@@ -1,14 +1,15 @@
 """Explore, strict replay and heal pick a radio or checkbox that is hidden
 under its own label (#409; ADR-0025's #409 amendment): a script explored on the
 fixture page names the control and replays through its label with one intent and
-one pick, a heal rebinds to such a control or uncovers its label, a click a heal
-inserts never goes through one, and a click nothing proves fails its step. Real
-Chromium, scripted turns and no provider."""
+one pick, a heal rebinds to such a control, unless another click of the script
+finds it too, or uncovers its label, a click a heal inserts never goes through
+one, and a click nothing proves fails its step. Real Chromium, scripted turns and
+no provider."""
 
 import asyncio
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any, Final
@@ -18,15 +19,21 @@ from aqa_core.compiled import ByCss, ByLabel, ByRole, CompiledScript, Target
 from aqa_core.compiled import Click as CompiledClick
 from aqa_core.config import ProjectConfig
 from aqa_core.schema import AriaRole
-from aqa_runner import heal
+from aqa_runner import executor, heal
+from aqa_runner.browser_session import BrowserSession
 from aqa_runner.executor import replay
 from aqa_runner.heal import Healing
 from aqa_runner.healer import UNCOVER_INSTRUCTIONS
-from aqa_runner.locator_generation import register_identity_engine
+from aqa_runner.locator_generation import (
+    TargetUses,
+    register_identity_engine,
+    seen_element,
+    snapshot_elements,
+)
 from aqa_runner.navigator import AssertCheck, Click, Finish
 from aqa_runner.navigator_tools import Attempt, Finished
 from aqa_runner.redaction import NO_SECRETS
-from aqa_runner.repairs import Drift, Offer
+from aqa_runner.repairs import Drift, Offer, rebind_refusal
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from playwright.async_api import async_playwright
 
@@ -53,6 +60,7 @@ from packages.runner.tests.label_fixtures import (
     attributed,
 )
 from packages.runner.tests.navigator_fixtures import on_app, ref
+from packages.runner.tests.pilot_pages import in_session, put
 from packages.runner.tests.test_held_values import checking
 from packages.runner.tests.test_navigator_checks import BY, COMPILED, refs
 
@@ -622,6 +630,16 @@ UNANCHORED: Final = (
 )
 
 
+def unchecked_by_the_healer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the healer offer its pick unjudged, so replay's own gate, before the
+    step's intent, is all that can refuse it."""
+
+    async def unchecked(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(heal, "rebind_refusal", unchecked)
+
+
 def test_a_step_is_never_rebound_to_a_hidden_control_a_later_step_presses(
     tmp_path: Path,
 ) -> None:
@@ -637,10 +655,7 @@ def test_a_step_is_never_rebound_to_a_hidden_control_a_later_step_presses(
 def test_the_gate_refuses_that_rebind_from_a_repair_that_never_checked_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def unchecked(*_: object, **__: object) -> None:
-        return None
-
-    monkeypatch.setattr(heal, "rebind_refusal", unchecked)
+    unchecked_by_the_healer(monkeypatch)
 
     run = rebound_to_what_a_later_step_presses(tmp_path)
 
@@ -648,6 +663,262 @@ def test_the_gate_refuses_that_rebind_from_a_repair_that_never_checked_it(
     assert outcomes(run) == [(0, "completed"), (1, "failed")]
     assert str(run.result.steps[-1].error) == UNANCHORED
     assert lines(run.record) == []
+
+
+# What the generator writes for a click on the gift wrap's hidden checkbox, the
+# page's only `input` of its type: once that checkbox is gone, the last locator
+# finds whichever other one is the only one left.
+GENERATED: Final = [*GIFT.locators(), {"css": "input[type=checkbox]"}]
+# The gift wrap's role and name, and what now finds the newsletter's checkbox.
+STRAY: Final = [GIFT.locators()[0], {"css": "#card input"}]
+BY_WORDS: Final = [{"css": "#words"}]
+SHOWN: Final = '<input type="checkbox" id="subscribe">'
+# The newsletter's choice in a shadow root, whose label shows the card's text.
+STYLES: Final = PAGE[PAGE.index("<style>") : PAGE.index("</style>")] + "</style>"
+SHADOWED: Final = (
+    f'<template shadowrootmode="open">{STYLES}{HIDDEN}'
+    '<label class="choice" id="words" for="subscribe"><slot></slot></label>'
+    '</template><strong id="strong">Subscribe</strong>'
+)
+
+
+def test_the_generator_writes_a_locator_that_can_find_another_checkbox() -> None:
+    async def scenario(session: BrowserSession) -> Target:
+        await put(session, PAGE)
+        snapshot = await session.snapshot()
+        [gift] = [
+            each
+            for each, named in snapshot_elements(snapshot).items()
+            if named == (GIFT.role, GIFT.name)
+        ]
+        uses = TargetUses(MEANING, checks_text=False)
+        seen = await seen_element(session, snapshot, gift)
+        added = await uses.add(session.page, seen, "click")
+        return uses.targets[added]
+
+    assert in_session(scenario) == Target.model_validate(
+        {"semantic": MEANING, "locators": GENERATED}
+    )
+
+
+def two_clicks(
+    own: Sequence[dict[str, str]],
+    other: Sequence[dict[str, str]] = BY_WORDS,
+    *,
+    effect: bool = False,
+    other_first: bool = False,
+) -> CompiledScript:
+    """The script that clicks the gift wrap, which `own` finds, then, as a side
+    effect, the newsletter's choice, which `other` finds, or that one first."""
+    basis = "network: POST /did/subscribe"
+    gift = {"target": "option", "side_effect": effect}
+    clicks = [gift, {"target": "next", "side_effect": True}]
+    return fx.compiled(
+        [
+            {
+                "seq": seq,
+                "action": "click",
+                **click,
+                **({"side_effect_basis": basis} if click["side_effect"] else {}),
+            }
+            for seq, click in enumerate(clicks[::-1] if other_first else clicks, 1)
+        ],
+        targets={
+            "option": {"semantic": MEANING, "locators": own},
+            "next": {"semantic": "the newsletter's choice", "locators": other},
+        },
+    )
+
+
+def twice_through_one_target() -> CompiledScript:
+    """The script whose two clicks share the gift wrap's target."""
+    script = two_clicks(GENERATED)
+    steps = [step.model_copy(update={"target": "option"}) for step in script.steps]
+    targets = {"option": script.targets["option"]}
+    return script.model_copy(update={"steps": tuple(steps), "targets": targets})
+
+
+def once_only_the_newsletter_is_left(
+    tmp_path: Path, script: CompiledScript, choice: str
+) -> Healed:
+    """`script` healed on a page with no gift wrap any more, where every rebind
+    picks the checkbox of `choice`, and each click on that checkbox writes."""
+    return healed(
+        tmp_path,
+        rebinding("checkbox", "Subscribe"),
+        rebinding("checkbox", "Subscribe"),
+        NO_TOOL,
+        NO_POINT,
+        script=script,
+        spec_at=options_spec_at,
+        html=PAGE.replace(GIFT.control + GIFT.label, "")
+        + f"{carded(choice)}<script>(card.shadowRoot ?? document)"
+        ".querySelector('#subscribe').addEventListener('click', "
+        "() => fetch('/did/subscribe', { method: 'POST' }));</script>",
+    )
+
+
+def writes(run: Healed) -> int:
+    return run.seen.count(("POST", "/did/subscribe"))
+
+
+ANOTHERS: Final = (
+    "a repair rebound this step's target to a hidden control that another click of "
+    "the script finds too, so the step did not run"
+)
+# Scripts that press the newsletter's hidden checkbox once more than they were
+# compiled to, when the gift wrap's click is rebound to it; what the page holds;
+# and the writes sent before that click.
+PRESSED_AGAIN: Final = [
+    pytest.param(two_clicks(GENERATED), HIDDEN + WORDS, 0, id="as-generated"),
+    pytest.param(two_clicks(STRAY), HIDDEN + WORDS, 0, id="its-label"),
+    pytest.param(
+        two_clicks(STRAY, effect=True), HIDDEN + WORDS, 0, id="from-a-side-effect"
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#card"}]), HIDDEN + WORDS, 0, id="a-card-around"
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#subscribe"}]), HIDDEN + WORDS, 0, id="the-control"
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#strong"}]), HIDDEN + STRONG, 0, id="in-its-label"
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#card"}]), SHADOWED, 0, id="a-shadow-host-around"
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#strong"}]), SHADOWED, 0, id="slotted-in-its-label"
+    ),
+    pytest.param(
+        two_clicks(STRAY, other_first=True), HIDDEN + WORDS, 1, id="already-pressed"
+    ),
+    pytest.param(
+        two_clicks(
+            STRAY, [{"role": "checkbox", "name": "Newsletter"}, {"css": "#subscribe"}]
+        ),
+        HIDDEN + WORDS,
+        0,
+        id="the-other-drifted-too",
+    ),
+    pytest.param(
+        twice_through_one_target(), HIDDEN + WORDS, 0, id="through-one-target"
+    ),
+]
+
+
+@pytest.mark.parametrize(("script", "choice", "before"), PRESSED_AGAIN)
+def test_a_step_is_never_healed_onto_a_hidden_control_another_click_finds(
+    tmp_path: Path, script: CompiledScript, choice: str, before: int
+) -> None:
+    run = once_only_the_newsletter_is_left(tmp_path, script, choice)
+
+    assert writes(run) == before
+    told = f"<results>\nrebind did not run: {ANOTHERS}\n</results>"
+    assert told in run.requests()[1]
+    assert outcomes(run) == [
+        *((seq, "completed") for seq in range(before + 1)),
+        (before + 1, "drifted"),
+    ]
+    assert run.document["outcome"] == "inconclusive"
+
+
+@pytest.mark.parametrize(("script", "choice", "before"), PRESSED_AGAIN)
+def test_the_gate_alone_refuses_a_hidden_control_another_click_finds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: CompiledScript,
+    choice: str,
+    before: int,
+) -> None:
+    unchecked_by_the_healer(monkeypatch)
+
+    run = once_only_the_newsletter_is_left(tmp_path, script, choice)
+
+    assert writes(run) == before
+    assert outcomes(run) == [
+        *((seq, "completed") for seq in range(before + 1)),
+        (before + 1, "failed"),
+    ]
+    assert str(run.result.steps[-1].error) == ANOTHERS
+    assert lines(run.record, before + 1) == []
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(two_clicks(GENERATED), id="as-generated"),
+        pytest.param(two_clicks(STRAY), id="its-label"),
+        pytest.param(two_clicks(STRAY, effect=True), id="from-a-side-effect"),
+    ],
+)
+def test_a_shown_control_another_click_finds_is_still_rebound_to(
+    tmp_path: Path, script: CompiledScript
+) -> None:
+    # Not what anyone wants: #442 holds it, and #409 only leaves it as it was.
+    run = once_only_the_newsletter_is_left(tmp_path, script, SHOWN + WORDS)
+
+    assert outcomes(run) == [(seq, "completed") for seq in range(3)]
+    assert writes(run) == 2
+
+
+def test_a_renamed_radio_is_healed_between_clicks_on_its_siblings(
+    tmp_path: Path,
+) -> None:
+    names = {
+        "standard": "Standard delivery",
+        "express": EXPRESS.name,
+        "collect": "Collect in store",
+    }
+    group = fx.compiled(
+        [
+            {"seq": seq, "action": "click", "target": each, "side_effect": False}
+            for seq, each in enumerate(names, 1)
+        ],
+        targets={
+            each: {
+                "semantic": f"the option {each}",
+                "locators": [
+                    {"role": "radio", "name": name},
+                    {"label": name},
+                    {"css": f"#{each}"},
+                ],
+            }
+            for each, name in names.items()
+        },
+    )
+
+    run = healed(
+        tmp_path,
+        rebinding("radio", "The new one"),
+        script=group,
+        spec_at=options_spec_at,
+        html=renamed(EXPRESS),
+    )
+
+    assert outcomes(run) == [(seq, "completed") for seq in range(4)]
+    assert picks(run.seen) == [f"/did/{each}" for each in names]
+    [repaired] = run.result.repairs
+    assert repaired.problems == ()
+
+
+def test_a_control_hidden_after_the_gate_is_never_pressed_through_its_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def then_hidden(session: BrowserSession, *args: Any, **looked: Any) -> object:
+        judged = await rebind_refusal(session, *args, **looked)
+        await session.page.evaluate("subscribe.className = 'visually-hidden'")
+        return judged
+
+    monkeypatch.setattr(executor, "rebind_refusal", then_hidden)
+
+    run = once_only_the_newsletter_is_left(
+        tmp_path, two_clicks(GIFT.locators()), SHOWN + WORDS
+    )
+
+    assert writes(run) == 0
+    assert outcomes(run) == [(0, "completed"), (1, "failed")]
+    assert [line["state"] for line in lines(run.record)] == ["intent"]
 
 
 @pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)
