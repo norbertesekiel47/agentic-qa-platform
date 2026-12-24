@@ -715,9 +715,10 @@ class RepairTests(ElsewhereTestCase):
         for older, newer, empty in ((0, 0, False), (1, 0, True), (1, 1, False)):
             with self.subTest(older=older, newer=newer, empty=empty):
                 self.fresh()
-                others = [self.other("older")] * older
+                others = [self.other("older") for _ in range(older)]
                 record = self.hide()
-                others += [self.other("newer")] * newer
+                others += [self.other("newer") for _ in range(newer)]
+                self.assertEqual(len(self.lines()), older + 1 + newer)
                 place = f"{record[:2]}/{record[2:]}"
                 lost = self.root / ".git/objects" / place
                 lost.unlink()
