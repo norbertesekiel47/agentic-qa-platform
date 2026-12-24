@@ -924,20 +924,21 @@ def test_a_later_page_ends_in_the_named_row_or_in_drift(
         locators=[each.model_dump(mode="json", exclude_none=True) for each in locators]
     )
 
-    def replays(name: str, html: str) -> fx.Run:
+    def replays(name: str, html: str, config: ProjectConfig) -> fx.Run:
         app.seen.clear()
-        return replayed(app, tmp_path / name, compiled, html, steps=(says,))
+        return replayed(app, tmp_path / name, compiled, html, config, steps=(says,))
 
-    def presses_the_named_row(run: fx.Run) -> None:
+    def presses_the_named_row(name: str, html: str) -> None:
+        run = replays(name, html, ProjectConfig())
         assert run.result.steps[-1].outcome == "completed"
         [pressed] = presses(app.seen)
         assert pressed.replace("-", " ") in says.lower()
 
-    presses_the_named_row(replays("first", first))
-    again = replays("later", html)
+    presses_the_named_row("first", first)
     if miss is None:
-        presses_the_named_row(again)
+        presses_the_named_row("later", html)
     else:
+        again = replays("later", html, ONE_SECOND)
         assert presses(app.seen) == []
         drifted(app, again, miss)
     assert [scopes(each) for each in locators] == [written]

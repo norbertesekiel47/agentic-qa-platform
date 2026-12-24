@@ -124,15 +124,17 @@ def replayed(
     tmp_path: Path,
     compiled: CompiledScript,
     html: str = PAGE,
+    config: ProjectConfig = ONE_SECOND,
     **says: Any,
 ) -> fx.Run:
     """`compiled` replayed on `html`, with every locator at every use, for a
-    spec that `says` what `a_spec` takes."""
+    spec that `says` what `a_spec` takes. A click that finds nothing waits out
+    `config`'s `resolve_seconds`."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setitem(fx.PAGES, "plants", html)
         patch.setattr(fx, "replay", partial(replay, every_locator=True))
-        spec = a_spec(tmp_path / "qa" / "replay.spec.md", ONE_SECOND, **says)
-        return fx.run(app, tmp_path, compiled, config=ONE_SECOND, spec=spec)
+        spec = a_spec(tmp_path / "qa" / "replay.spec.md", config, **says)
+        return fx.run(app, tmp_path, compiled, config=config, spec=spec)
 
 
 def presses(seen: list[tuple[str, str]]) -> list[str]:

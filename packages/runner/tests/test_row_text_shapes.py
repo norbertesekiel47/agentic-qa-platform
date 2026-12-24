@@ -268,6 +268,16 @@ def test_a_scope_is_found_by_what_no_box_inside_it_shares() -> None:
     assert scopes(locator)[1] == ("div.group", ("sweet basil", "kitchen plants"))
 
 
+def test_a_row_is_found_by_the_first_css_that_finds_it_alone() -> None:
+    # The box around the rows has their first class, and holds the same words.
+    markup = '<div class="card plant"><b>{}</b>{}</div>'
+    rows = "".join(markup.format(name, BUTTON) for name in (BASIL, THYME))
+
+    [locator] = generated(page(rows, around='<div class="card">ROWS</div>'), 0)
+
+    assert scopes(locator)[0] == ("div.plant", ("sweet basil",))
+
+
 # The binding gate looks for copies among an element's 16 nearest ancestors and
 # refuses a deeper one that has no contract, so a control this deep has one: an
 # id that no locator uses, since a tool made it, says which button it is.
