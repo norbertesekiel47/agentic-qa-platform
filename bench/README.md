@@ -191,13 +191,14 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
 - **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID or a variable, and never quotes a file or a value. It refuses:
   - no `ANTHROPIC_API_KEY`, or a command that holds its value anywhere, since the command is kept as you type it. That is checked before anything else, and the message doesn't show the key;
   - no `--split`, or one other than `dev` and `test`;
-  - no `--max-usd`, or one that isn't a finite amount or is less than one run's `heal_model_usd`;
+  - no `--max-usd`, or one that isn't a finite amount, is above 1,000 USD or is less than one run's `heal_model_usd`. The bound of 1,000 USD catches a slip in the typing. It is no permission to spend;
   - a dirty source tree, an `--out` that exists (`--resume` takes one, *Resuming a stopped run*, below), an app with no stack, or an invalid stack variable;
   - a `--case` that isn't a dev case of the app, and a `--spec` that isn't one of its specs or is a twin;
   - a `--rerun-reason` with `--split dev`;
   - a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
   - on a full run, a case that no result could score, such as a bug whose `expectation_violated` rows are all on twins. The command finds out by scoring a plain pass of every planned pair;
-  - a Chromium that doesn't start with its sandbox on. The command starts one to read its version.
+  - a Chromium that doesn't start with its sandbox on. The command starts one to read its version;
+  - a test secret that can't be used (exit 12), once nothing else here is wrong. It isn't set or is too short, its value is in another variable too, or Playwright would log it (`DEBUG`, `DEBUGP`). One whose value is the provider key's, or a part of it, is refused as well (*The key*, below).
 - **Order.** It builds the images once, then switches to the clean app and to each selected case, in case-ID order. Under each, every selected spec runs once, in spec-ID order. There is one switch for each, and none between specs or for a repeat. Before it switches a case on, it checks that the next run fits the limit and that the source hasn't changed. A dev run never switches a test-split case, and a test run never a dev one.
 - **Each run is one `aqa run` of one spec,** with a Playwright driver and a healer of its own, built from the config values that `aqa run` reads. Its record goes where `aqa run` puts it, `apps/<app>/qa/.aqa/runs/`, which git ignores. The records may hold page text and stay private.
 - **Twins.** A spec with a `visual: model` expectation never runs, since `aqa run` refuses it. The command finds the twins in the spec files, lists them in the plan, and names them to the scorer, which leaves their rows out.
@@ -208,7 +209,7 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
   - *Expected limit:* only the selected pairs with a `drift_consistent` row spend theirs.
 
   The total can pass `--max-usd` by one call's responses, because a run checks its budget after each response (ADR-0024's #244 amendment). A call that got no response isn't priced, so if the provider bills it, the command can't see it. A limit equal to the expected limit can stop a run early: each run needs a full `heal_model_usd` left, even one that will spend nothing, and a bug that blocks a step also causes a heal.
-- **The key** is out of the environment while the command runs, so Docker, git and Playwright's driver never inherit it. It is there only while a model client is being built.
+- **The key** is out of the environment while the command runs, so Docker, git and Playwright's driver never inherit it. It is there only while a model client is being built. The test secrets (`AQA_SECRET_<NAME>`) are another matter: they stay in the environment, so all three do inherit them. That is why a test secret that holds the key's value is refused.
 - **Time.** Runs have no time limit, as `aqa run` has none. Ctrl-C stops the command. The run can then be resumed, or `flags.py clean <app>` resets the app.
 
 Everything it writes is under `--out`, but for the run records and, on the test split, the start record. Each file is JSON with `schema_version: 1`, written once, and dollar amounts are strings, as in `costs.jsonl`. A file that the command can't finish, on a full disk for example, is removed, so only a power cut or a kill can leave half of one. No file, and nothing printed, holds a URL, error text or a reason from a run, page text, or more of a heal proposal than whether there was one. The command line and the `--rerun-reason` are kept as you type them.
@@ -261,11 +262,12 @@ It works on both splits, as often as needed, after a Ctrl-C, an error, the spend
 11. On the test split, the source didn't change during the run, and `--out` has the app's last runs. The newest run that `--out` knows has a record in `apps/<app>/qa/.aqa/runs/`, and no record there is newer. Before the first run, the time in the start record stands in for that run. A record that is empty is of a run that ended before its first step, and doesn't count. The message names the record.
 12. When a run is missing, one more fits in `--max-usd`.
 
-**When it is refused.** Some causes can be put right, such as a variable that isn't set, an argument typed otherwise, a dirty tree, a lock or too low a limit. Put it right and resume. In four cases there is nothing to resume here, and a new start isn't the answer either:
+**When it is refused.** Some causes can be put right, such as a variable that isn't set, an argument typed otherwise, a dirty tree, a lock or too low a limit. Put it right and resume. In five cases there is nothing to resume here, and a new start isn't the answer either:
 - **The run completed** (check 9). Its runs are all there and its `report.json` is final, whatever its `exit`: give a full run's to `results.py write`. If the app is still on a case, `flags.py clean <app>` puts it back. Only a completed test run with `source_unchanged` false is over, as below.
 - **The app was started again after this run** (check 6). The newer start is the one that counts, so resume that one if it stopped.
-- **The run has no start record** (check 6). It never counted, so type its first command again with a new `--out`.
+- **The run has no start record** (check 6), and it was made in this checkout. It never counted, so type its first command again with a new `--out`.
 - **The app has a newer run record** (check 11), and this `--out` is a copy. Resume the `--out` that has all of the runs.
+- **The run was made in another checkout,** and this `--out` is a copy. Its start record and its run records are there, so resume it there. A new start here would use up another run of the test split. Here the refusal is one of three that read as if the run were over: `no start record is this run's` (check 6), `run_id: its run record can't be read` (check 8), or `missing, and it's the last run's` (check 11).
 
 Otherwise the run is over: on dev, start again with a new `--out`; on the test split, start again with a new `--out` and a `--rerun-reason`.
 
@@ -275,7 +277,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 **The receipt of a run that was cut short** has the run's own number and start mark; `outcome`, which is `stopped_while_running`; no failed check; `complete` false, `settled` true and `proposed` false; null `seconds` and `switch_seconds`; its `calls`, from its run record; and `repeats` when it was a repeat. Nothing else of the run's record is used, not even an answer.
 
-**How it counts.** The factory's orchestrator accepted these rules on 2026-12-24, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them. ADR-0015's #430 amendment has the reasons, and ADR-0022's those for rule D.
+**How it counts.** The factory's orchestrator accepted these rules on 2026-12-24. The maintainer is told of them and hasn't reviewed them. A, B and C say how a figure is counted, and come under the maintainer's permission of 2026-12-23 for such rules (*Similar rules in the rest of M3*, in ADR-0015's #373 amendment). D, E and F are choices about the command, which the orchestrator accepted under the maintainer's general go-ahead of 2026-12-22 to finish M3. ADR-0015's #430 amendment has the reasons, and ADR-0022's those for rule D.
 - **A.** A run that was under way at a stop gave no answer, whatever its own record holds. Its pair gets the one repeat that any run without an answer gets, and both are listed.
 - **B.** A repeat that was under way at a stop was the pair's last run. A row under a case is then a miss, and a pair with no row is unanswered. On the clean app the run is over.
 - **C.** What such a run spent counts in the total and towards `--max-usd`, and not in the median cost of a repair attempt.
@@ -286,7 +288,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 **Limits:**
 - **On dev, nothing compares `--out` with the app's run records.** An `--out` that lost its last files, in a copy that didn't finish for example, reads as a killed command's. The runs that it lacks are made again, and what they cost isn't counted.
 - **On the test split, some changes still pass** and leave no trace in the results file:
-  - Two copies of one `--out` both go on when they are resumed before either has made another run, since each has a lock of its own. That gives two reports for one start. So does a copy in another checkout, if it was made before the first run.
+  - Two copies of one `--out` both go on when they are resumed before either has made another run, since each has a lock of its own. That gives two reports for one start. So does a copy in another checkout, if it was made before the first run, or if the app's run records were copied with it, as in a copy of the whole checkout or a restored backup.
   - Files changed by hand so that they still fit together: the last runs taken out of `--out` and out of the app's run records; `costs.jsonl` deleted, or cut at the end of a line, after a kill, which hides what the run under way spent; or an older start's `runs/` put into the newest start's `--out` before that has made a run.
   - A clock that was set back, since a run's record is newer by the time in its name.
 - When only the last receipt is missing, deleted by hand or lost in a copy together with the stopped report, its start mark reads as a run cut short. Rules A and B apply to it, and the results file lists it as cut short.
@@ -404,7 +406,7 @@ From then on, give `git stash apply` a commit from that first list, and never us
 4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the frozen commit can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
 
 **What the guard can't see:**
-- a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet;
+- a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet. It reports none when both clones hold the same record, as after a copy of the whole checkout;
 - a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
 - a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
 - a stash entry that a power cut lost so that neither `refs/stash` nor its log names it any more. Either there is no `refs/stash` and the log is empty or gone, or the ref is back at an older entry in `packed-refs` and the log lost its newest line whole. Nothing that is left tells such an entry from one that was dropped. `git fsck` still names its commit, until Git clears it away;
