@@ -60,7 +60,7 @@ def refused(data: dict[str, Any]) -> list[str]:
         ["classic hoodie"],
         WORDS,
         ["a" * 100, "100 g", "Basilic"],
-        [f"word {number}" for number in range(32)],
+        [f"word {number}" for number in range(64)],
     ],
     ids=["one run", "two", "at a run's bound", "at the list's bound"],
 )
@@ -101,7 +101,7 @@ def test_a_script_with_it_is_written_with_it_and_reads_back() -> None:
         # One form in the file: a list, also of one run, and none of no run.
         ({"css": "li", "holds_text": "classic"}, "tuple_type"),
         ({"css": "li", "holds_text": []}, "value_error"),
-        ({"css": "li", "holds_text": ["word"] * 33}, "too_long"),
+        ({"css": "li", "holds_text": ["word"] * 65}, "too_long"),
         ({"css": "li", "holds_text": {"step": 2, "value": "x"}}, "tuple_type"),
         # Each run is held to its own rules, not only the first.
         ({"css": "li", "holds_text": ["classic", ""]}, "string_too_short"),

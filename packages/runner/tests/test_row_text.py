@@ -268,9 +268,9 @@ def test_a_named_row_needs_its_one_button(
 
 # Each row's markup (NAME, DUE and BUTTON its parts), what holds the rows, the
 # css of the scope the generator writes, and the scope around it: outside the
-# list the page says "water" too, and it is one place by its id.
+# list the page says "water" and "the" too.
 LISTED: Final = '<ul class="plants">ROWS</ul>'
-SHED: Final = ByCss(css="#shed")
+SHED: Final = ByCss(css="#shed", holds_text=("Water", "the", "sweet basil"))
 KINDS: Final = {
     "a-class-and-space": (
         '<li class="plant">\n <b>NAME</b>\n <span>DUE</span>\n BUTTON\n</li>\n',
@@ -492,7 +492,10 @@ def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
 
     [locator] = generated(rows_of(markup, "<table>ROWS</table>"), 1)
 
-    assert scopes(locator) == [("tr.plant", ("sweet basil",)), ("#shed", ())]
+    assert scopes(locator) == [
+        ("tr.plant", ("sweet basil",)),
+        ("#shed", ("Water", "the", "sweet basil")),
+    ]
 
 
 def cared(name: str, state: str, button: str = BUTTON) -> str:
@@ -513,10 +516,11 @@ def ordered(name: str, state: str) -> str:
     return f'<li class="plant"><b>{name}</b><span>1 order</span><i>{state}</i>{BUTTON}</li>'
 
 
-def numbered(name: str, state: str) -> str:
-    """`ordered`, in a table's row that has an id, and a second such button."""
+def twice(name: str, state: str, own: str) -> str:
+    """`ordered`, in a table's row that has the attribute `own`, and a second
+    such button."""
     cells = f"<td>{name}</td><td>{state} {BUTTON}</td><td>Details {BUTTON}</td>"
-    return f'<tr id="order-{name.lower()}">{cells}</tr>'
+    return f"<tr {own}>{cells}</tr>"
 
 
 def grouped(kitchen: str, garden: str = row(THAI) + row("Rosemary")) -> str:
@@ -529,7 +533,7 @@ def grouped(kitchen: str, garden: str = row(THAI) + row("Rosemary")) -> str:
 
 AMONG: Final = "Water the sweet basil among the kitchen plants."
 KITCHEN: Final = ("section.group", ("sweet basil", "kitchen plants"))
-OUTSIDE: Final[tuple[str, tuple[str, ...]]] = ("#shed", ())
+OUTSIDE: Final = ("#shed", ("Water", "the", "sweet basil", "kitchen plants"))
 TABLE: Final = "<table>ROWS</table>"
 ALICES: Final = "Cancel the order from Alice that is pending."
 BOBS: Final = "Cancel the order from Bob that is pending."
@@ -568,7 +572,11 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         page(
             in_table(BASIL, "Rests today"), in_table(THYME, "Water today"), around=TABLE
         ),
-        [("td", ("Water",)), ("tr", ("Water", "sweet basil")), OUTSIDE],
+        [
+            ("td", ("Water",)),
+            ("tr", ("Water", "sweet basil")),
+            ("#shed", ("Water", "the", "sweet basil")),
+        ],
         "no scope",
     ),
     "a-word-beside-every-button-then-not": (
@@ -634,9 +642,34 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
     ),
     "two-buttons-in-a-row-with-an-id": (
         ALICES,
-        page(numbered("Alice", "pending"), numbered("Bob", "shipped"), around=TABLE),
-        page(numbered("Alice", "shipped"), numbered("Bob", "pending"), around=TABLE),
-        [("td", ("pending",)), ("#order-alice", ())],
+        page(
+            twice("Alice", "pending", 'id="order-alice"'),
+            twice("Bob", "shipped", 'id="order-bob"'),
+            around=TABLE,
+        ),
+        page(
+            twice("Alice", "shipped", 'id="order-alice"'),
+            twice("Bob", "pending", 'id="order-bob"'),
+            around=TABLE,
+        ),
+        [("td", ("pending",)), ("#order-alice", ("Alice", "pending"))],
+        "no scope",
+    ),
+    # Only the pending order's row has the class, and so the row that is
+    # found by it alone on the later page is another's.
+    "two-buttons-in-a-row-with-a-class-of-its-own": (
+        ALICES,
+        page(
+            twice("Alice", "pending", 'class="due"'),
+            twice("Bob", "shipped", ""),
+            around=TABLE,
+        ),
+        page(
+            twice("Alice", "shipped", ""),
+            twice("Bob", "pending", 'class="due"'),
+            around=TABLE,
+        ),
+        [("td", ("pending",)), ("tr.due", ("Alice", "pending"))],
         "no scope",
     ),
     "a-name-of-three-letters": (
@@ -653,7 +686,7 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         [
             ("li.plant", ("ivy",)),
             ("section.group", ("ivy", "kitchen plants")),
-            OUTSIDE,
+            ("#shed", ("Water", "the", "ivy", "kitchen plants")),
         ],
         "no match",
     ),
@@ -782,7 +815,7 @@ def test_a_run_past_the_bound_is_held_in_runs_that_overlap() -> None:
     assert holds == tuple(" ".join(named[at : at + 9]) for at in range(4))
 
 
-@pytest.mark.parametrize("count", [32, 33])
+@pytest.mark.parametrize("count", [64, 65])
 def test_a_row_that_holds_more_runs_than_the_format_takes_is_refused(
     count: int,
 ) -> None:
@@ -790,7 +823,7 @@ def test_a_row_that_holds_more_runs_than_the_format_takes_is_refused(
     html = page(row("".join(f"<i>{name}</i>" for name in names)), row(THYME))
     words = (f"Water {' or '.join(names)}.",)
 
-    if count == 33:
+    if count == 65:
         refused(html, 0, words)
     else:
         assert held(generated(html, 0, words)) == tuple(names)
@@ -849,11 +882,10 @@ def test_ancestors_text_is_read_whole_or_not_at_all() -> None:
     # A bound of 1,048,576 characters on all of it, each element's own.
     [locator] = generated(page(noted(BASIL, 100_000), row(THYME)), 0)
     assert scopes(locator) == [("li.plant", ("sweet basil",))]
-    # What the list holds past it is unsaid, so the list is held to by its css.
-    [locator] = generated(page(row(BASIL), noted(THYME, 600_000)), 0)
-    assert scopes(locator) == [("li.plant", ("sweet basil",)), ("ul.plants", ())]
-    # What the row holds past it is unsaid, so nothing is written.
+    # What the row holds past it is unsaid, and so is what the list around it
+    # does: nothing is written, though the row alone would find the button.
     refused(page(noted(BASIL, 600_000), row(THYME)), 0)
+    refused(page(row(BASIL), noted(THYME, 600_000)), 0)
 
 
 def test_no_run_is_left_out_for_a_dropped_scope() -> None:
@@ -864,6 +896,10 @@ def test_no_run_is_left_out_for_a_dropped_scope() -> None:
     assert held(generated(html, 0, (says,))) == ("sweet basil", "on Friday")
     for word in ("sweet", "Friday"):
         refused(html, 0, (says,), drop=lambda each, word=word: word in str(each))
+    # Outside the row too, though the row's own runs would find it.
+    html = page(row(BASIL), row(THAI), around="<ul>ROWS</ul>")
+    says = "Water the sweet basil in the morning."
+    refused(html, 0, (says,), drop=lambda each: "morning" in str(each))
 
 
 TYPED: Final = (HeldValue(step=3, value="Due on Friday"),)

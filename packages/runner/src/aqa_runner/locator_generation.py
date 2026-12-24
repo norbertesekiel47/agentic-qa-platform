@@ -828,21 +828,21 @@ async def _row_texts(
     return [_marked(text) for text in texts]
 
 
-async def _look_alikes(
+async def _around(
     trial: _Trial, element: _Element, tried: _Tried
-) -> tuple[list[list[str]], ByCss | None]:
-    """The css of each ancestor of the element that may be one of several
-    alike, nearest first, each css `_scopes_of` gives and then its bare tag;
-    and the first ancestor its css finds alone, which ends them: every
-    candidate was tried inside it already."""
-    alike: list[list[str]] = []
+) -> tuple[list[list[str]], bool]:
+    """The css of each ancestor of the element that may be its row or hold it,
+    nearest first, each css `_scopes_of` gives and then its bare tag, out to
+    the first that its css finds alone; and whether there is one, which has
+    that css and no other."""
+    around: list[list[str]] = []
     for node in element["ancestors"]:
         plain = _scopes_of(node)
         alone = await trial.first_alone([ByCss(css=css) for css in plain], tried.drop)
         if alone is not None:
-            return alike, alone
-        alike.append(list(dict.fromkeys([*plain, *_structures(node)])))
-    return alike, None
+            return [*around, [alone.css]], True
+        around.append(list(dict.fromkeys([*plain, *_structures(node)])))
+    return around, False
 
 
 async def _by_row_text(
@@ -853,36 +853,29 @@ async def _by_row_text(
     (`_picks`), or None.
 
     Nothing on a page says which ancestor is the row: a word beside the
-    element can be another row's tomorrow, and a heading is every row's. So
-    none of the spec's words that are there is left out. Each ancestor that
-    holds a run no nearer one holds is a scope, by every run it holds, inside
-    the next such one out. The outermost, when it holds more still, is the
-    ancestor its css finds alone, by that css: no words tell it better. One
-    that no css finds alone by its words, that holds more than the format or
-    the bound on reading takes, or that a shadow root keeps out of sight,
-    leaves the element without a locator."""
-    alike, alone = await _look_alikes(trial, element, tried)
-    count = len(alike) + (alone is not None)
-    texts = await _row_texts(trial, used, count, every=alone is None)
-    if len(texts) < len(alike):
+    element can be another row's tomorrow, a heading is every row's, and a
+    class can go from one row to the next. So none of the spec's words that
+    are there is left out. Each ancestor that holds a run no nearer one holds
+    is a scope, by every run it holds, inside the next such one out, as far as
+    the first that its css finds alone. One that no css finds alone by its
+    words, that holds more than the format or the bound on reading takes, or
+    that a shadow root keeps out of sight, leaves the element without a
+    locator."""
+    around, ended = await _around(trial, element, tried)
+    texts = await _row_texts(trial, used, len(around), every=not ended)
+    if len(texts) < len(around):
         return None
-    more = _more_runs(tried.words, texts)
-    around: ByCss | None = None
-    if len(texts) == len(alike):
-        around = alone  # when there is one, its text is past the bound
-    elif more and more[-1][0] == len(alike):
-        around = alone
-        more.pop()
+    whole: ByCss | None = None
     picks: ByCss | None = None
-    for place, runs in reversed(more):
+    for place, runs in reversed(_more_runs(tried.words, texts)):
         if len(runs) > ROW_TEXTS or len(max(runs, key=len)) > ROW_TEXT_LENGTH:
             return None
-        scopes = [ByCss(css=css, holds_text=runs, scope=around) for css in alike[place]]
-        around = await trial.first_alone(scopes, tried.drop)
-        picks = around if _picks(runs) else picks
-        if around is None or picks is None:
+        scopes = [ByCss(css=css, holds_text=runs, scope=whole) for css in around[place]]
+        whole = await trial.first_alone(scopes, tried.drop)
+        picks = whole if _picks(runs) else picks
+        if whole is None or picks is None:
             return None
-    return None if around is None or picks is None else (picks, around)
+    return None if whole is None or picks is None else (picks, whole)
 
 
 async def _first_in_row(

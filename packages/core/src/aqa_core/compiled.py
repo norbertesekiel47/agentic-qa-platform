@@ -398,7 +398,7 @@ class HeldValue(StrictModel):
 # A run of words of the spec's goal or steps that a row holds, written as
 # compared (ADR-0025's #434 amendment), its bound, and how many a row may hold.
 ROW_TEXT_LENGTH = 100
-ROW_TEXTS = 32
+ROW_TEXTS = 64
 _RowText = Annotated[
     NonEmpty, Field(max_length=ROW_TEXT_LENGTH), AfterValidator(_normalized)
 ]
