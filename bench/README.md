@@ -2,7 +2,7 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
-The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa has the specs and cases of its first batch, the store's catalog (#384); #385 to #388 add the rest. None of its specs has a compiled script until #390, so `run.py` and `pilot.py` refuse Medusa before any Docker call: they name the first script they can't read, `bench/apps/medusa/qa/.compiled/choose-variant.json`.
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa has the specs and cases of two batches, the store's catalog (#384) and the checkout (#386); #385, #387 and #388 add the rest. None of its specs has a compiled script until #390, so `run.py` and `pilot.py` refuse Medusa before any Docker call: they name the first script they can't read, `bench/apps/medusa/qa/.compiled/checkout-address.json`.
 
 | Path | What | Policed by our gates |
 |---|---|---|
@@ -77,6 +77,7 @@ def price_on_the_page(session: MedusaSession) -> Observation:
 - **A wait that runs out is an error, never a state.** Medusa's waits last 60 s, `expect`'s included.
 - **An error line is the first line of the error only.** Playwright lists a failed request's headers below it, a login token among them, and this output is pasted into pull requests. So put what a reader needs in the first line of an error of your own.
 - **Never pass a token or a password to `goto`, or to any `expect(...)` that takes a value,** such as `to_have_value`, `to_have_text` or `to_have_url`. The first line of the error quotes it.
+- **Bring a Medusa shopper to a step of checkout with one call.** `fill_checkout(page, "review")` gives the page's shopper a cart of one sweatshirt that is ready for the "delivery", "payment" or "review" step, through the store's API, and returns its ID. `billing=` gives it a billing address of its own, and `card=` the number of its fake card. Call it before the page is opened, then open `/dk/checkout?step=review`. For the first step, `fill_cart` is enough. A check that completes a cart starts from a cart of its own, never from one that has met a decline (apps/medusa/README.md, *The fake card*).
 
 ### Two stacks side by side
 
@@ -160,10 +161,11 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **Model checks are measured on Conduit only.** Every `visual: model` twin is Conduit's, because every dev visual case is, so the verified table says nothing about Medusa.
 - **Heal accuracy leaves out changes our tool correctly ignores.** Every benign case changes something its target specs use, and a plain pass on one counts as a miss.
 - **Two dev bugs can't match exactly:** conduit-bug-017 and conduit-bug-018. `delete-article` expects the home page to stop listing the article, and under these two the reader never reaches the home page, so that check has no list to look in and ends neither passed nor failed. An exact match needs every check decided, so the exact-match rate on the dev split can reach 18 of 20 at most. Detection doesn't change, because the check of the address fails under both, and neither does the test split.
-- **Three test bugs can't match exactly:** conduit-bug-022, conduit-bug-023 and medusa-bug-006. No wording of the expectations avoids it.
+- **Four test bugs can't match exactly:** conduit-bug-022, conduit-bug-023, medusa-bug-006 and medusa-bug-020. No wording of the expectations avoids it.
   - *conduit-bug-022 and conduit-bug-023:* `failed-sign-in` expects its error message to be readable, and there is no message to measure: the form's error list stays empty, or the visitor is already on the home page. So the contrast check ends neither passed nor failed.
   - *medusa-bug-006:* `product-details` reads the heading, the price, the sizes and the look of the first photo, and the shopper ends on a page with no product. So those four checks end neither passed nor failed. Other wording could decide the first three, but a photo can't be compared where there is none.
-  - *The ceilings:* the exact-match rate can reach 37 of 40 on the test split, 25 of 26 for Medusa and 12 of 14 for Conduit, at most, before #385 to #388 are counted. Detection doesn't change, because another check fails under each of the three.
+  - *medusa-bug-020:* `declined-card` expects the button that places the order to be readable, and the shopper ends on the cart's page, which has no such button. So the contrast check ends neither passed nor failed.
+  - *The ceilings:* the exact-match rate can reach 36 of 40 on the test split, 24 of 26 for Medusa and 12 of 14 for Conduit, at most, before #385, #387 and #388 are counted. Detection doesn't change, because another check fails under each of the four.
 - **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks them, and the results say whether it had landed.
 
 ### Flows left out

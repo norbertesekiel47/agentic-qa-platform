@@ -57,7 +57,7 @@ The reset drops the live database and copies it again from `medusa_pristine`, a 
 
 ## Specs (`qa/`)
 
-The benchmark specs (DATA_MODEL.md §6) for the store and its products, the first of M3's flows here: `filter-products`, `sort-products`, `product-details` and `choose-variant`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
+The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
 ## Seeded data
 
@@ -99,7 +99,7 @@ The storefront lists it as "Credit card" and shows one field, **Card number**, o
 - **Continue to review** stays disabled while the field is empty, because the provider would authorize an empty number.
 - Continuing always starts a new payment session, so the number in the field is the one that is charged.
 - A declined card leaves the shopper on the review step, under upstream's own text: "Your payment was declined. Please try again or use a different payment method." It is the same every time, so specs can assert on it. **Edit** on the payment step corrects the card.
-- Any other failure still answers 5xx, as upstream's does.
+- Any other failure still answers 5xx, as upstream's does, in a fresh checkout. After a decline, a second **Place order** without **Edit** first can hide one: the payment session still says that it failed, so the page shows the decline's text for another failure too (read in the code, not measured).
 
 ## Provenance and licenses
 
