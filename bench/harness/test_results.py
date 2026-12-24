@@ -55,6 +55,8 @@ type Ends = dict[tuple[str, str], list[End]]
 # The designated specs of each app. How a replay ends, by its kind, round and spec.
 TIMED = {"conduit": ("alpha", "beta"), "shop": ("beta",)}
 type Endings = Mapping[tuple[str, int, str], Ended]
+# What is said of a flake report's fields, after their names.
+UNFIT = "not what a full flake run that completed has"
 # A run of Conduit with one of each kind of miss.
 MISSES: Ends = {
     ("", "beta"): [FOUND],
@@ -957,7 +959,9 @@ class FlakeRefusalTests(ResultsTestCase):
     def test_a_report_that_cannot_be_read(self) -> None:
         folder = self.edited(self.good, dict)
         path = folder / "report.json"
-        for name, text in {"not JSON": "fake-text", "too deep": "[" * 100_000}.items():
+        # Python 3.14 still reads 100,000 levels.
+        deep = "[" * 1_000_000
+        for name, text in {"not JSON": "fake-text", "too deep": deep}.items():
             with self.subTest(name):
                 path.write_text(text)
                 self.assertEqual(self.refusal(folder), f"{path}: can't be read")
@@ -967,14 +971,16 @@ class FlakeRefusalTests(ResultsTestCase):
         )
 
     def test_a_report_with_a_field_that_is_missing_or_wrong(self) -> None:
-        for name in results.FlakeReport.model_fields:
+        """Every field that flake.py writes but the few that nothing here uses."""
+        written = json.loads((self.good / "report.json").read_text())
+        for name in written.keys() - {"notes"}:
 
             def missing(report: Any, name: str = name) -> None:
                 del report[name]
 
             with self.subTest(name):
-                self.edit(missing, name)
-        for name in results.Replay.model_fields:
+                self.assertEqual(self.edit(missing, name), UNFIT)
+        for name in written["runs"][30].keys() - {"schema_version", "number", "run_id"}:
 
             def lacking(report: Any, name: str = name) -> None:
                 del report["runs"][30][name]
@@ -982,15 +988,26 @@ class FlakeRefusalTests(ResultsTestCase):
                     resigned(report["runs"][30])
 
             with self.subTest("a receipt's", name=name):
-                self.edit(lacking, "runs")
+                self.assertEqual(self.edit(lacking, "runs"), UNFIT)
         folder = self.edited(self.good, dict)
         (folder / "report.json").write_text("[]")
         self.refuses(folder, "all of it")
+        wrong: dict[str, object] = {
+            "schema_version": 2,
+            "app": "fake-app http:",
+            "commit": "fake-commit",
+            "tree": "fake-tree",
+            "specs": {"selected": ["fake-[x](y)", "beta"]},
+            "ten_step_specs": [{"spec": "fake-[x](y)", "steps": 1}],
+            "ended_at": "fake-yesterday",
+        }
+        for name, value in wrong.items():
 
-        def unnamed(report: Any) -> None:
-            report["specs"]["selected"][0] = "fake-[x](y)"
+            def changed(report: Any, name: str = name, value: object = value) -> None:
+                report[name] = value
 
-        self.edit(unnamed, "specs")
+            with self.subTest("wrong", name=name):
+                self.assertEqual(self.edit(changed, name), UNFIT)
 
     def test_a_report_of_the_other_kind(self) -> None:
         said = self.refusal(self.split)
@@ -1003,7 +1020,8 @@ class FlakeRefusalTests(ResultsTestCase):
 
     def test_a_diagnostic_report(self) -> None:
         """As flake.py writes it, with every spec replayed 20 times."""
-        self.refuses(self.flaked("conduit", None, "--diagnostic"), "diagnostic")
+        said = self.refuses(self.flaked("conduit", None, "--diagnostic"), "diagnostic")
+        self.assertEqual(said, UNFIT)
 
     def test_a_run_that_stopped_or_did_not_complete(self) -> None:
         died = {("flake", 2, "alpha"): Ended(error=OSError("fake-died"))}
@@ -1022,7 +1040,7 @@ class FlakeRefusalTests(ResultsTestCase):
         late = self.flaked(code=130, source=interrupted)
         report = json.loads((late / "report.json").read_text())
         self.assertEqual((report["completed"], report["stops"]), (True, []))
-        self.assertIn("exit", self.refusal(late))
+        self.refuses(late, "exit")
         start = {"number": 9, "kind": "cold", "round": 3, "spec": "alpha"}
         edits: dict[str, object] = {
             "completed": False,
@@ -1234,7 +1252,7 @@ class FlakeRefusalTests(ResultsTestCase):
             ("clients_built", 0.0, "clients_built: "),
             ("seconds", -0.5, "seconds: "),
             ("wall_seconds", -0.5, "wall_seconds: "),
-            ("outcome", "fake-ending", "not what a full flake run"),
+            ("outcome", "fake-ending", UNFIT),
         )
         for name, value, said in faults:
             with self.subTest(name, value=value):
