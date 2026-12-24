@@ -95,7 +95,7 @@ A compiled check that establishes all or part of an expectation's claim, never a
 _Avoid_: using "expectation" for the compiled check
 
 **Baseline image**:
-The PNG a `pixel_diff` assertion compares its target's crop with: committed below `.compiled/baselines/` and pinned by its sha256 in the assertion, so no heal can change it. A person makes one by copying the crop that a failed or refused check left in its run record; the tool never writes one.
+The PNG a `pixel_diff` assertion compares its target's crop with: committed below `.compiled/baselines/` and pinned by its sha256 in the assertion, so no heal can change it. Explore makes a planned check's first one from its confirmation replay and publishes it beside the script, never overwriting an earlier one; a person looks at it before committing it. A person can also make one by hand, from the crop that a failed or refused check left in its run record.
 _Avoid_: "baseline" alone where a probe's baseline value (`probe_baselines`) could be meant; "region" for the crop, which names a subject contract's element
 
 **Coverage plan**:

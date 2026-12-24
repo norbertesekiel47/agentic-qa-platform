@@ -15,12 +15,14 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from typing import Final
 
 from aqa_core.compiled import (
     ByCss,
     CompiledScript,
     HeldValue,
     Locator,
+    PixelDiff,
     Target,
     TextInTarget,
 )
@@ -31,6 +33,7 @@ from aqa_core.compiler import (
     PathStep,
     ProbePath,
     Provenance,
+    Unpinned,
     assertion_for,
     compile_script,
     kept_steps,
@@ -49,7 +52,12 @@ from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession, RefError, one_key
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.egress import EgressGate
-from aqa_runner.evaluation import AssertionResult, Evaluation, evaluate_each
+from aqa_runner.evaluation import (
+    AssertionOutcome,
+    AssertionResult,
+    Evaluation,
+    evaluate_each,
+)
 from aqa_runner.evidence import capture_evidence
 from aqa_runner.explore_result import assertion_words
 from aqa_runner.locator_generation import (
@@ -79,6 +87,7 @@ from aqa_runner.navigator_parts import PART_REF, Described, Parts
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted
 from aqa_runner.run_record import RunRecord
+from aqa_runner.screenshots import Screenshot
 from aqa_runner.secret_fields import SecretRefusedError
 from aqa_runner.settling import Window, observed
 
@@ -94,6 +103,10 @@ TOOL_NAMES = {model: name for name, (model, _) in TOOLS.items()}
 
 # The fields an action's intent and `PathStep.fields` name otherwise.
 _FIELDS = {"path": "url", "text": "value", "name": "secret"}
+
+# The outcomes `finish` compiles a check with: it held, or, for a `pixel_diff`,
+# its picture was taken, all an attempt can do (ADR-0024's #369 amendment).
+_READY: Final[frozenset[AssertionOutcome]] = frozenset({"pass", "captured"})
 
 # What an action says when the run was interrupted while it was prepared,
 # naming neither host nor port.
@@ -128,8 +141,8 @@ class ActionResult:
 @dataclass(frozen=True)
 class Finished:
     """What `finish` did: the unconfirmed script, when every bound check
-    passes on the page now and the path compiled, else None; and the text
-    the model reads of it."""
+    passes on the page now, or is `captured`, and the path compiled, else
+    None; and the text the model reads of it."""
 
     script: CompiledScript | None
     text: Redacted
@@ -482,15 +495,17 @@ class Attempt:
         result, then compile the steps `call` keeps and the bound checks
         (`compile_script`). `by` gives who compiled them, asked only once the
         checks are evaluated, since a `model_verify` check's evaluation may
-        make the run's first verifier call. Every check that doesn't pass and
-        every compile problem are one tool error the attempt survives."""
+        make the run's first verifier call. Every check that doesn't pass, but
+        for a `captured` one, and every compile problem are one tool error the
+        attempt survives."""
         if problem := self._unrunnable("finish", call):
             return Finished(None, self._said(problem))
         bound = {check_id: each.reads for check_id, each in self._bound.items()}
+        results = await self._kept(bound)
         failing = [
             f"{result.id} is {assertion_words(result)}"
-            for result in await self._kept(bound)
-            if result.outcome != "pass"
+            for result in results
+            if result.outcome not in _READY
         ]
         problems = [f"on this page {'; '.join(failing)}"] if failing else []
         path = ExploredPath(
@@ -509,10 +524,13 @@ class Attempt:
             text = "; ".join(problems)
             return Finished(None, self._said(f"finish compiled nothing: {text}"))
         self._compiled = path, made
-        return Finished(
-            script,
-            self._said("finish compiled the path, and every check passes on this page"),
+        said = (
+            "finish compiled the path: on this page each pixel_diff check's picture "
+            "can be taken, and every other check passes"
+            if any(result.outcome == "captured" for result in results)
+            else "finish compiled the path, and every check passes on this page"
         )
+        return Finished(script, self._said(said))
 
     def inferred(
         self, confirmation: Sequence[executor.StepResult] = ()
@@ -742,9 +760,12 @@ class Attempt:
         """Evaluate each binding's check once on the page now, in plan order,
         with every locator of its target, as the confirmation does
         (`evaluate_each`), a `model_verify` check by the attempt's verifier
-        (`verify`), and keep the binding with its result. A probe
+        (`verify`), and keep the binding with its result. A `pixel_diff`
+        check's crop is taken and let go: the confirmation takes its
+        baseline. A probe
         path whose result isn't a pass stays its check's (`pinned`)."""
         plan = planned_checks(self.plan)
+        unpinned = Unpinned(self.spec.frontmatter.id, self.config.pixel_diff)
         ordered = [check_id for check_id in plan if check_id in bindings]
         targets = {
             check_id: target
@@ -759,6 +780,7 @@ class Attempt:
                 json_path=read.json_path
                 if isinstance(read := bindings[check_id], ProbePath)
                 else None,
+                unpinned=unpinned,
             )
             for check_id in ordered
         ]
@@ -774,6 +796,7 @@ class Attempt:
                 self.session.redactor,
                 every_locator=True,
                 verify=self.verify,
+                first_crop=_let_go,
             ),
         )
         for result in results:
@@ -782,6 +805,10 @@ class Attempt:
             if isinstance(read, ProbePath) and result.outcome != "pass":
                 self.pinned[result.id] = read
         return results
+
+
+def _let_go(_check: PixelDiff, _crop: Screenshot) -> None:
+    """Keep nothing of an attempt's crop: having been taken is all it shows."""
 
 
 def _names_label(call: Click | Fill | Select, observation: str, spec: Spec) -> bool:

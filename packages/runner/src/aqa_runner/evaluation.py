@@ -4,7 +4,9 @@ check by the verifier a verified replay or an explore attempt gives
 (`Evaluation.verify`, ADR-0024's #256 and #370 amendments), or, in explore's
 confirmation, by its target's binding alone (`Evaluation.binding_only`), a
 `pixel_diff` check against the baseline below
-the spec root (`Evaluation.spec_root`, ADR-0025's #324 amendment), and the
+the spec root (`Evaluation.spec_root`, ADR-0025's #324 amendment), or, in
+an explore attempt and its confirmation, by taking its crop alone
+(`Evaluation.first_crop`, ADR-0024's #369 amendment), and the
 bounded looks the executor shares with
 it: a target looked for within the run's `resolve_seconds`, a look cut off
 when the page stops answering."""
@@ -35,6 +37,7 @@ from aqa_core.compiled import (
 from aqa_core.project import probe_url
 from aqa_core.spec import Spec
 from aqa_core.text import SearchTimeoutError
+from PIL import Image
 from playwright.async_api import ElementHandle, Error
 
 from aqa_runner import network, probes, reasons
@@ -42,10 +45,11 @@ from aqa_runner.browser_session import BrowserSession, UnsupportedVisualFrameErr
 from aqa_runner.contrast import ContrastRefusedError
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.egress import EgressGate, EgressRefusedError, EgressUpstreamError
-from aqa_runner.evidence import Shot, held_screenshot
+from aqa_runner.evidence import Shot, held_screenshot, text_checked_screenshot
 from aqa_runner.locators import Absent, Miss, Resolved, Shown, Unresolved, Use
 from aqa_runner.pixel_diff import (
     PixelDiffRefusedError,
+    Rectangle,
     baseline_pixels,
     crop_rectangle,
     enclosing,
@@ -75,10 +79,22 @@ MARGIN_SECONDS = 1
 # reply decided nothing (`AssertionResult.verified` says why); or, for a
 # `model_verify` check in explore's confirmation, its target resolved, which
 # confirms its binding and never establishes the expectation, so is never a
-# pass (ADR-0024's #370 amendment).
+# pass (ADR-0024's #370 amendment); or, for a `pixel_diff` check that explore
+# takes a first baseline for, its target resolved and its crop was taken,
+# compared with nothing, so never a pass either (ADR-0024's #369 amendment).
 type AssertionOutcome = Literal[
-    "pass", "failed", "binding_unresolved", "check_timed_out", "not_evaluated", "bound"
+    "pass",
+    "failed",
+    "binding_unresolved",
+    "check_timed_out",
+    "not_evaluated",
+    "bound",
+    "captured",
 ]
+
+# The outcomes a run can pass with: a check that held, and the two that only
+# explore gives, which establish nothing and are no failure.
+UNFAILED: Final[frozenset[AssertionOutcome]] = frozenset({"pass", "bound", "captured"})
 
 # Why a `model_verify` check reached with no verifier isn't evaluated: only
 # `aqa replay --mode verified` and an explore attempt have one (ADR-0024's
@@ -124,7 +140,8 @@ type Verify = Callable[
 # What saves a `pixel_diff` check's crop once the check failed or its
 # baseline was refused (P7 to P11), given the check and the crop: only strict
 # replay's run asks for one (`RunSetup.screenshots`, ADR-0033's #324
-# amendment).
+# amendment). Or what explore takes a first baseline with
+# (`RunSetup.first_crop`, ADR-0024's #369 amendment).
 type KeepCrop = Callable[[PixelDiff, Screenshot], object]
 
 # The outcome each of a verifier's verdicts gives its check.
@@ -147,11 +164,15 @@ class Evaluation:
     confirmation, a `model_verify` check is confirmed by its target's
     binding alone, with no verifier (`binding_only`, ADR-0024's #370
     amendment); the spec root a `pixel_diff` check's
-    baseline is read below, none in explore's confirmation and the bench
-    pilot, which have no baselines place; and what saves a `pixel_diff`
-    check's crop, in strict replay. Captured baselines stay in memory; they
+    baseline is read below, none in explore and the bench
+    pilot, which have no baselines place; what saves a `pixel_diff`
+    check's crop, in strict replay; and in an explore attempt and its
+    confirmation, what each `pixel_diff` check's crop is handed to, compared
+    with nothing (`first_crop`, ADR-0024's #369 amendment). Captured
+    probe baselines stay in memory; they
     never enter a result or the run record. An evaluation that confirms
-    only a binding with a verifier is refused (`ValueError`)."""
+    only a binding with a verifier, or that both takes first baselines and
+    reads some, is refused (`ValueError`)."""
 
     targets: Mapping[str, Target]
     spec: Spec
@@ -166,12 +187,15 @@ class Evaluation:
     binding_only: bool = False
     spec_root: Path | None = None
     keep_crop: KeepCrop | None = None
+    first_crop: KeepCrop | None = None
 
     def __post_init__(self) -> None:
         if self.binding_only and self.verify is not None:
             raise ValueError(
                 "an evaluation that confirms only a binding has no verifier"
             )
+        if self.first_crop is not None and self.spec_root is not None:
+            raise ValueError("an evaluation that takes first baselines reads none")
 
     @property
     def withheld(self) -> bool:
@@ -291,7 +315,9 @@ class _Located:
     that locator's index, and, for a `model_verify` check, what the verifier
     came to."""
 
-    outcome: Literal["pass", "failed", "check_timed_out", "not_evaluated", "bound"]
+    outcome: Literal[
+        "pass", "failed", "check_timed_out", "not_evaluated", "bound", "captured"
+    ]
     locator_index: int
     verified: Verified | None = None
 
@@ -338,12 +364,19 @@ async def _seen(
 ) -> _Located | Unresolved | Verified:
     """A visual check of a target: deterministic (`visible_unoccluded`,
     `contrast_min`), bounded by the run's `resolve_seconds`; against its
-    baseline (`_compared`), whose capture has bounds of its own; or the
+    baseline (`_compared`), or taken as its first one
+    (`Evaluation.first_crop`), whose capture has bounds of its own; or the
     verifier's (`_verified`)."""
     if isinstance(check, ModelVerify):
         return await _verified(session, evaluation, check)
     if isinstance(check, PixelDiff):
-        return await _compared(session, evaluation, check)
+        if evaluation.first_crop is None:
+            return await _compared(session, evaluation, check)
+        crop = await _cropped(session, evaluation, check)
+        if isinstance(crop, Unresolved):
+            return crop
+        evaluation.first_crop(check, crop.saved)
+        return _Located("captured", crop.locator_index)
     return await bounded(_visual(session, evaluation, check), evaluation.budget)
 
 
@@ -416,20 +449,33 @@ async def _visual(
     return _Located("pass" if held else "failed", found.locator_index)
 
 
-async def _compared(
+@dataclass(frozen=True)
+class _Crop:
+    """A `pixel_diff` target's crop: its pixels, the page's screenshot and
+    the rectangle they are from, and the index of the locator that found the
+    target."""
+
+    pixels: Image.Image
+    page: Screenshot
+    rectangle: Rectangle
+    locator_index: int
+
+    @property
+    def saved(self) -> Screenshot:
+        """The crop as a run saves it."""
+        return self.page.cropped(self.rectangle)
+
+
+async def _cropped(
     session: BrowserSession, evaluation: Evaluation, check: PixelDiff
-) -> _Located | Unresolved:
-    """`check`'s target compared with its baseline (`aqa_runner.pixel_diff`),
-    resolved within the run's `resolve_seconds` as a `visible_unoccluded`
-    target is: the drift that kept it from being found, or whether its crop
-    matched; else the first case P1 to P11 met is raised, and with no
-    baselines place, P7 at once, before the target is looked for. Its box
-    is read before the page's masked screenshot is taken, within the
-    capture's own bounds, and again after. With `evaluation.keep_crop`, a
-    crop that failed or whose baseline was refused is saved."""
-    root, budget = evaluation.spec_root, evaluation.budget
-    if root is None:
-        raise PixelDiffRefusedError("missing")
+) -> _Crop | Unresolved:
+    """The crop of `check`'s target, resolved within the run's
+    `resolve_seconds` as a `visible_unoccluded` target is, or the drift that
+    kept it from being found; else the first case P1 to P6 met is raised.
+    Its box is read before the page's masked screenshot is taken, within the
+    capture's own bounds, and again after. Only for a first baseline is that
+    screenshot withheld for the page's own text too (`text_checked_screenshot`)."""
+    budget = evaluation.budget
     found = _answered(
         await bounded(look_for(session, evaluation, check.target, "assertion"), budget),
         budget,
@@ -440,33 +486,57 @@ async def _compared(
     try:
         box = await bounded(session.box(found.element), budget)
         rectangle = crop_rectangle(box, viewport)
-        shot = await held_screenshot(session)
+        taken = (
+            held_screenshot
+            if evaluation.first_crop is None
+            else text_checked_screenshot
+        )
+        shot = await taken(session)
         if isinstance(shot, str):
             raise PixelDiffRefusedError("withheld")
         if enclosing(await bounded(session.box(found.element), budget)) != rectangle:
             raise PixelDiffRefusedError("moved")
     finally:
         await found.element.dispose()
-    crop = page_crop(shot.png, viewport, rectangle)
+    pixels = page_crop(shot.png, viewport, rectangle)
+    return _Crop(pixels, shot, rectangle, found.locator_index)
+
+
+async def _compared(
+    session: BrowserSession, evaluation: Evaluation, check: PixelDiff
+) -> _Located | Unresolved:
+    """`check`'s target compared with its baseline (`aqa_runner.pixel_diff`):
+    the drift that kept it from being found, or whether its crop
+    (`_cropped`) matched; else the first case P1 to P11 met is raised, and
+    with no baselines place, P7 at once, before the target is looked for.
+    With `evaluation.keep_crop`, a crop that failed or whose baseline was
+    refused is saved."""
+    if evaluation.spec_root is None:
+        raise PixelDiffRefusedError("missing")
+    crop = await _cropped(session, evaluation, check)
+    if isinstance(crop, Unresolved):
+        return crop
     try:
-        data = read_baseline(root, check.baseline, check.baseline_sha256)
+        data = read_baseline(
+            evaluation.spec_root, check.baseline, check.baseline_sha256
+        )
         held = matches(
-            crop,
-            baseline_pixels(data, crop.size),
+            crop.pixels,
+            baseline_pixels(data, crop.pixels.size),
             pixel_threshold=check.pixel_threshold,
             max_diff_ratio=check.max_diff_ratio,
         )
     except PixelDiffRefusedError:
-        _keep(evaluation, check, shot.cropped(rectangle))
+        _keep(evaluation, check, crop)
         raise
     if not held:
-        _keep(evaluation, check, shot.cropped(rectangle))
-    return _Located("pass" if held else "failed", found.locator_index)
+        _keep(evaluation, check, crop)
+    return _Located("pass" if held else "failed", crop.locator_index)
 
 
-def _keep(evaluation: Evaluation, check: PixelDiff, crop: Screenshot) -> None:
+def _keep(evaluation: Evaluation, check: PixelDiff, crop: _Crop) -> None:
     if evaluation.keep_crop is not None:
-        evaluation.keep_crop(check, crop)
+        evaluation.keep_crop(check, crop.saved)
 
 
 async def _read_probe(evaluation: Evaluation, name: str, path: str) -> probes.JsonValue:

@@ -7,7 +7,15 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, StrictStr
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+)
 
 
 class StrictModel(BaseModel):
@@ -41,6 +49,12 @@ AtLeastOne = AfterValidator(_at_least_one)
 
 NonEmpty = Annotated[StrictStr, Field(min_length=1)]
 PositiveNumber = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+# A pixel_diff's tolerances (ADR-0025's #324 amendment). The share of pixels
+# that may differ is below 1, an integer or a fraction: at 1 the check could
+# never fail.
+MaxDiffRatio = Annotated[float, Field(ge=0, lt=1, allow_inf_nan=False)]
+# Below 255, the largest channel difference, at which no pixel could differ.
+PixelThreshold = Annotated[StrictInt, Field(ge=0, le=254)]
 _COMPOUND = r"[a-z][a-z0-9-]*(?:[.#][A-Za-z][A-Za-z0-9_-]*){0,8}"
 _REGION = re.compile(_COMPOUND)
 _PART = re.compile(rf"{_COMPOUND}(?:(?: | > ){_COMPOUND}){{0,3}}")

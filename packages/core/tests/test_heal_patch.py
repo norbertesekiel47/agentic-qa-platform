@@ -854,6 +854,7 @@ def a_pixel_diff_badge(data: dict[str, Any]) -> None:
             "baseline_sha256": "sha256:" + "ab" * 32,
             "max_diff_ratio": 0.01,
             "pixel_threshold": 8,
+            "made_on": {"os": "Linux 6.8.0 x86_64", "browser": "chromium 1.2"},
         }
     )
 
@@ -865,8 +866,19 @@ def a_pixel_diff_badge(data: dict[str, Any]) -> None:
         {"baseline_sha256": "sha256:" + "cd" * 32},
         {"max_diff_ratio": 0.5},
         {"pixel_threshold": 254},
+        {"made_on": {"os": "Linux 6.8.0 x86_64", "browser": "chromium 1.3"}},
+        {"made_on": {"os": "Darwin 27.2.0 arm64", "browser": "chromium 1.2"}},
+        {"made_on": None},
     ],
-    ids=["baseline", "baseline_sha256", "max_diff_ratio", "pixel_threshold"],
+    ids=[
+        "baseline",
+        "baseline_sha256",
+        "max_diff_ratio",
+        "pixel_threshold",
+        "made_on's browser",
+        "made_on's os",
+        "no made_on",
+    ],
 )
 def test_a_heal_never_changes_what_a_pixel_diff_compares(
     change: dict[str, Any],
