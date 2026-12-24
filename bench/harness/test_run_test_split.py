@@ -10,10 +10,11 @@ Run: uv run pytest bench/harness/test_run_test_split.py
 
 import json
 import os
+import shutil
 import signal
 import unittest
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
@@ -79,10 +80,17 @@ class GuardedBench(Bench):
 
 
 class GuardTestCase(unittest.TestCase):
+    """Commands typed at the root of `bench`'s repository. `code` stands in for where
+    their code was loaded from, which here is really this repository."""
+
     def setUp(self) -> None:
         self.bench = GuardedBench(self)
         self.root, self.repo = self.bench.root, self.bench.repo
         self.machine: ReadMachine = lambda: MACHINE
+        self.code = {place: self.root / place for place in starts.running()}
+        self.enterContext(patch("starts.running", lambda: self.code))
+        self.enterContext(patch("sys.argv", ["bench/harness/run.py"]))
+        self.enterContext(chdir(self.root))
         self.fresh("first")
 
     def fresh(self, name: str) -> None:
@@ -94,8 +102,8 @@ class GuardTestCase(unittest.TestCase):
     def command(
         self, *extra: str, app: str = "conduit", split: str = "test"
     ) -> tuple[int, str]:
-        argv = ["--root", str(self.root), app, "--split", split, "--max-usd", "5"]
-        argv += ["--out", str(self.out), *extra]
+        argv = ["--root", ".", app, "--split", split, "--max-usd", "5"]
+        argv += ["--out", str(self.out.relative_to(self.root)), *extra]
         shown = StringIO()
         with redirect_stdout(shown), redirect_stderr(shown):
             code = run.main(
@@ -127,6 +135,9 @@ class GuardTestCase(unittest.TestCase):
         self.assertEqual(self.records(), before)
         self.assertNotIn("fake-", shown)
         return shown.removeprefix("error: ").strip()
+
+    def plan(self) -> Any:
+        return json.loads((self.out / "plan.json").read_text())
 
     def written(self, *folders: Path) -> tuple[Any, str]:
         """The results file of the runs in `folders`, and its Markdown."""
@@ -245,6 +256,41 @@ class RefusalTests(GuardTestCase):
         self.ran()
         return said
 
+    def test_code_that_is_loaded_from_another_checkout(self) -> None:
+        """It comes before all else, so nothing of the other checkout is read."""
+        (self.root / "notes.txt").write_text("fake-notes")
+        nested = self.root / ".worktrees" / "other"
+        for place in starts.running():
+            for elsewhere in (Path("/nowhere"), nested):
+                with (
+                    self.subTest(place, elsewhere=elsewhere),
+                    patch.dict(self.code, {place: elsewhere / place}),
+                ):
+                    said = self.refused("--case", "conduit-bug-003")
+                    self.assertRegex(said, f"^--split test: {place}: .*--root")
+        (self.root / "notes.txt").unlink()
+        self.assertRegex(self.refused("--root", "elsewhere"), ": bench/harness: ")
+        with patch.dict(self.code, dict.fromkeys(self.code, nested)):
+            self.assertEqual(self.command(split="dev")[0], 0)
+        self.fresh("second")
+        self.ran()
+
+    def test_an_absolute_path_in_the_command(self) -> None:
+        """The command is published as it was typed."""
+        for option in ("--out", "--root"):
+            with self.subTest(option):
+                said = self.refused(option, str(self.root))
+                self.assertRegex(said, f"^--split test: {option}: must be a relative")
+                self.assertNotIn(str(self.root), said)
+        with (
+            self.subTest("the script"),
+            patch("sys.argv", [str(self.root / "bench/harness/run.py")]),
+        ):
+            said = self.refused()
+            self.assertRegex(said, "^--split test: run.py: must be a relative")
+            self.assertNotIn(str(self.root), said)
+        self.ran()
+
     def test_a_narrowed_run(self) -> None:
         for option in (("--case", "conduit-bug-003"), ("--spec", "alpha")):
             with self.subTest(option):
@@ -264,6 +310,113 @@ class RefusalTests(GuardTestCase):
     def test_an_output_that_holds_the_records(self) -> None:
         self.out = self.root / "bench" / "results"
         self.assertRegex(self.refused(), "^--split test: --out: ")
+
+    def test_an_output_in_place_of_a_tracked_path(self) -> None:
+        """The tree check leaves `--out` out, so what it replaced wouldn't show."""
+        page = self.root / "docs" / "guide" / "page.txt"
+        page.parent.mkdir(parents=True)
+        page.write_text("fake-page")
+        self.repo.commit()
+        for out in (page, page.parent, page.parent.parent):
+            with self.subTest(out.name):
+                if out.is_dir():
+                    shutil.rmtree(out)
+                else:
+                    out.unlink()
+                self.out = out
+                self.assertRegex(self.refused(), "^--split test: --out: .*Git tracks")
+        self.repo.git("checkout", "--", "docs")
+        self.fresh("first")
+        self.ran()
+
+    def test_a_change_that_git_was_told_not_to_show(self) -> None:
+        config = self.bench.qa() / "config.yaml"
+        right = config.read_text()
+        for told in ("skip-worktree", "assume-unchanged"):
+            with self.subTest(told):
+                self.repo.git("update-index", f"--{told}", "--", str(config))
+                config.write_text(right + "\n# fake-edit\n")
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                name = config.relative_to(self.root).as_posix()
+                self.assertRegex(self.refused(), f"^--split test: {name}: .*{told}")
+                config.write_text(right)
+                self.repo.git("update-index", f"--no-{told}", "--", str(config))
+        self.ran()
+
+    def test_a_committed_record_that_is_gone_from_the_disk(self) -> None:
+        self.ran()
+        self.repo.commit()
+        path = self.root / STARTS / "v1.conduit.1.json"
+        kept = path.read_bytes()
+        self.repo.git("update-index", "--skip-worktree", "--", str(path))
+        path.unlink()
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
+        self.fresh("second")
+        for app in ("conduit", "shop"):
+            said = self.refused(app=app)
+            self.assertRegex(said, "^--split test: HEAD: .*v1.conduit.1.json")
+        path.write_bytes(kept)
+        self.repo.git("update-index", "--no-skip-worktree", "--", str(path))
+        self.ran(app="shop")
+
+    def test_a_record_that_only_another_ref_holds(self) -> None:
+        self.ran()
+        first = self.repo.git("rev-parse", "HEAD").strip()
+        self.repo.git("checkout", "-q", "-b", "other")
+        ran = self.repo.commit()
+        self.repo.git("checkout", "-q", "--detach", first)
+        self.repo.git("branch", "-q", "-D", "other")
+        self.fresh("second")
+        for ref in ("refs/heads/other", "refs/remotes/origin/other", "refs/tags/v0"):
+            with self.subTest(ref):
+                self.repo.git("update-ref", ref, ran)
+                for app in ("conduit", "shop"):
+                    said = self.refused(app=app)
+                    self.assertRegex(said, f"^--split test: {ref}: .*merge")
+                self.repo.git("update-ref", "-d", ref)
+        self.repo.git("update-ref", "refs/heads/other", ran)
+        self.repo.git("merge", "-q", "other")
+        self.assertIn("conduit: ran before", self.refused())
+        self.ran("--rerun-reason", REASON)
+
+    def test_another_record_of_the_same_name_on_another_ref(self) -> None:
+        self.ran()
+        first = self.repo.git("rev-parse", "HEAD").strip()
+        self.repo.git("checkout", "-q", "-b", "other")
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "--detach", first)
+        ours = starts.next_record(self.plan(), (), datetime(2026, 12, 24, tzinfo=UTC))
+        starts.claim(self.root, ours)
+        self.repo.commit()
+        self.fresh("second")
+        said = self.refused("--rerun-reason", REASON)
+        self.assertRegex(said, "^--split test: refs/heads/other: ")
+
+    def test_a_snapshot_that_a_tool_keeps_is_no_other_run(self) -> None:
+        """Codex keeps the working tree under a ref of its own, uncommitted records
+        included, and Conduit's must not stop the shop's run."""
+        self.ran()
+        head = self.repo.git("rev-parse", "HEAD").strip()
+        snapshot = self.repo.commit()
+        self.repo.git("reset", "-q", "--soft", head)
+        self.repo.git("reset", "-q")
+        self.repo.git("update-ref", "refs/codex/turn", f"{snapshot}^{{tree}}")
+        self.fresh("second")
+        self.ran(app="shop")
+
+    def test_a_hash_file_that_is_not_committed(self) -> None:
+        exclude = self.root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        for name in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            with self.subTest(name.name):
+                exclude.write_text(f"/{name}\n")
+                self.repo.git("rm", "-q", "--cached", "--", str(name))
+                self.repo.commit()
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                self.assertEqual(self.refused(), f"--split test: {name}: not committed")
+                exclude.write_text("")
+                self.repo.commit()
+        self.ran()
 
     def test_a_split_hash_that_is_missing_or_another_manifests(self) -> None:
         path = self.root / manifest.SPLIT_HASH
@@ -434,7 +587,7 @@ class RefusalTests(GuardTestCase):
         self.out.mkdir(parents=True)
         code, shown = self.command()
         self.assertEqual((code, self.docker.calls, self.records()), (2, [], []))
-        self.assertIn(f"{self.out}: exists", shown)
+        self.assertIn(".scratch/first: exists", shown)
         self.fresh("cheap")
         self.assertIn("--max-usd", self.refused("--max-usd", "0.1"))
 

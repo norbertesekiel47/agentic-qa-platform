@@ -20,6 +20,7 @@ from unittest.mock import patch
 import manifest
 import metrics
 import results
+import starts
 from aqa_core.spec import canonical_hash
 from test_pilot import case
 from test_run import FOUND, HEALED, LOST, End, FakeRuns, step
@@ -674,6 +675,12 @@ class TestSplitTests(ResultsTestCase):
             self.ours, lambda report: report["machine"].update(os="Fake 2.0")
         )
         self.assertIn("no start record", self.refuses(folder, self.theirs))
+
+    def test_a_start_record_of_an_app_that_no_report_is_of(self) -> None:
+        (ours, _) = starts.records(self.root)
+        starts.claim(self.root, ours.model_copy(update={"app": "gone"}))
+        said = self.refuses(self.ours, self.theirs)
+        self.assertIn(f"{starts.STARTS}: a record of gone, ", said)
 
     def test_a_folder_of_records_that_the_guard_would_refuse(self) -> None:
         (self.root / "bench/results/starts/notes.txt").write_text("fake")

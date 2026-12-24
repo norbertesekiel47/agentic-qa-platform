@@ -195,10 +195,25 @@ class SourceTests(StartsTestCase):
         """Git would leave a deleted record out of the status it prints."""
         self.put(self.head())
         self.repo.head = self.repo.commit()
-        shutil.rmtree(self.folder)
-        for out in (STARTS, STARTS / "out", STARTS.parent, Path("bench/x/../results")):
-            with self.subTest(out), self.assertRaisesRegex(ValueError, "^--out: "):
-                self.dirty(str(out))
+        outs = [STARTS, STARTS / "out", STARTS.parent, Path("bench/x/../results")]
+        # On a disk that ignores case, the same folders, there or not.
+        outs += [Path("bench/results/STARTS/out"), Path("BENCH/Results")]
+        for gone in (False, True):
+            if gone:
+                shutil.rmtree(self.root / "bench")
+            for out in outs:
+                with (
+                    self.subTest(out, gone=gone),
+                    self.assertRaisesRegex(ValueError, "^--out: "),
+                ):
+                    self.dirty(str(out))
+
+    def test_an_output_beside_the_records_is_not_refused_for_them(self) -> None:
+        self.put(self.head())
+        self.repo.head = self.repo.commit()
+        for out in ("bench/results/out", "bench/results/starts2", ".gitignore/out"):
+            with self.subTest(out):
+                self.assertFalse(self.dirty(out))
 
     def test_each_reading_asks_git_for_one_status(self) -> None:
         """A record that appears between two could look like a change."""
@@ -216,6 +231,18 @@ class SourceTests(StartsTestCase):
     def test_an_inherited_git_dir_is_ignored(self) -> None:
         with patch.dict(os.environ, {"GIT_DIR": "/nowhere"}):
             self.assertFalse(self.dirty())
+
+
+class RunningTests(unittest.TestCase):
+    def test_the_code_that_runs_is_found_where_it_was_loaded_from(self) -> None:
+        packages = (
+            Path("packages/runner/src/aqa_runner"),
+            Path("packages/core/src/aqa_core"),
+        )
+        places = (Path("bench/harness"), *packages)
+        self.assertEqual(
+            starts.running(), {place: manifest.REPO_ROOT / place for place in places}
+        )
 
 
 class RecordsTests(StartsTestCase):
