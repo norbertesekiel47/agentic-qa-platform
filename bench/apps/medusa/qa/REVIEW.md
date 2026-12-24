@@ -85,3 +85,13 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 | 0 | The page says "Order number: 1" | `text_visible` "Order number: 1" | The page's address: it holds the order's ID even when the page says that the order doesn't exist |
 | 1 | The order lists the Medusa Sweatshirt in size M, with a quantity of 2 | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
 | 2 | *(visual: deterministic)* The order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
+
+### Evidence for the account
+On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this file.
+
+- **The dialogs** (`manage-addresses`): while either is open, there is one city field, one country list and one Save button in the page, and no dialog in `main`. A dialog was gone within 0.4 s of its save being answered.
+- **The address book** (`manage-addresses`): the saved address stays first, and the second comes after it.
+- **The contracts' subjects:** the address book, the table of the order's items and the status line are one element each.
+- **The order's status** (`order-history` 2): the line measures 7.73:1, with the pointer where the last click left it and with the pointer in the page's corner. The order's status measured alone gives the same ratio.
+- **Accessible names:** no field of the Add address dialog has one. In the sign-in form only the email has one, from its title: "Enter a valid email address."
+- **What outlives a reset:** a browser that is still signed in shows the address book from before the reset, also when the page is loaded again. A new sign-in shows the seeded one.
