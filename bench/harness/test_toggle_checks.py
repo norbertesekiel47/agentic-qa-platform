@@ -70,6 +70,15 @@ REFRESHED = """<!doctype html><script>
 const read = () => fetch("/stale").then((r) => r.text())
 read().then(() => new Promise((wait) => setTimeout(wait, 1100))).then(read)
 </script>"""
+# The guest's address, as medusa/verify.py sends it.
+GRETA = {
+    "first_name": "Greta",
+    "last_name": "Guest",
+    "address_1": "Testvej 1",
+    "postal_code": "2100",
+    "city": "Copenhagen",
+    "country_code": "dk",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -96,6 +105,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.partition("?")[0]
         self.server.asked.append((self.headers["host"], path))
+        self.server.sent.append(("GET", self.path, None))
         self.server.cookies.append((path, self.headers["cookie"]))
         if path == "/never":
             self.server.closing.wait()
@@ -122,6 +132,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["content-length"] or 0))
         self.server.keys.append(self.headers["x-publishable-api-key"])
         self.server.posted.append((self.path, json.loads(body or "null")))
+        self.server.sent.append(("POST", *self.server.posted[-1]))
         if self.path in self.server.api:
             self.answer_api(self.path)
         elif self.path == "/store/search":
@@ -146,6 +157,8 @@ class Store(ThreadingHTTPServer):
         self.keys: list[str | None] = []
         self.cookies: list[tuple[str, str | None]] = []
         self.posted: list[tuple[str, Any]] = []
+        # Every request in the order it came: its method, its path and query, its body.
+        self.sent: list[tuple[str, str, Any]] = []
         # The answers of the store's API, by path.
         self.api: dict[str, tuple[int, object]] = {}
         self.closing = threading.Event()
@@ -434,7 +447,9 @@ class MedusaSessionTest(ChecksTestCase):
         self.assertEqual(line, {"case": "unreached", "error": error})
 
 
-class FillCartTest(ChecksTestCase):
+class CartTestCase(ChecksTestCase):
+    """The store's API, as far as filling a cart needs it."""
+
     def setUp(self) -> None:
         super().setUp()
         products = [
@@ -450,6 +465,8 @@ class FillCartTest(ChecksTestCase):
             "/store/carts/cart_1": (200, {}),
         }
 
+
+class FillCartTest(CartTestCase):
     def filled(self, session: MedusaSession) -> Observation:
         with session.page() as page:
             cart = session.fill_cart(page, {"sweatshirt": 3, "shorts": 1}, "BENCH20")
@@ -508,6 +525,122 @@ class FillCartTest(ChecksTestCase):
                 error = f"StoreError: {method} {path} returned {status}"
                 errors.append({"case": name, "error": error})
         self.assertEqual(self.run_checks("medusa", **checks), errors)
+
+
+class FillCheckoutTest(CartTestCase):
+    """The requests of one step are those of the step before it, and its own."""
+
+    CART = "/store/carts/cart_1"
+    OPTIONS = "/store/shipping-options?cart_id=cart_1"
+    SESSIONS = "/store/payment-collections/paycol_1/payment-sessions"
+
+    def setUp(self) -> None:
+        super().setUp()
+        options = [
+            {"id": "so_standard", "name": "Standard Shipping"},
+            {"id": "so_express", "name": "Express Shipping"},
+        ]
+        collection = {"payment_collection": {"id": "paycol_1"}}
+        self.store.api |= {
+            "/store/shipping-options": (200, {"shipping_options": options}),
+            f"{self.CART}/shipping-methods": (200, {}),
+            "/store/payment-collections": (200, collection),
+            self.SESSIONS: (200, {}),
+        }
+
+    def sent_for(self, step: str, **chosen: Any) -> list[tuple[str, str, Any]]:
+        """What the store gets for a cart at ``step``, after the cart's own requests."""
+
+        def filled(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                return Observation("clean", session.fill_checkout(page, step, **chosen))
+
+        self.store.sent.clear()
+        (line,) = self.run_checks("medusa", filled=filled)
+        self.assertEqual(line.get("detail"), "cart_1", line)
+        line_item = {"variant_id": "sweatshirt_s", "quantity": 1}
+        start = self.store.sent.index(("POST", self.lines, line_item))
+        return self.store.sent[start + 1 :]
+
+    def test_each_step_adds_its_requests_in_order(self) -> None:
+        both = {"shipping_address": GRETA, "billing_address": GRETA}
+        method = {"option_id": "so_express"}
+        card = {"card_number": "4242 4242 4242 4242"}
+        session = {"provider_id": "pp_fake-card_fake-card", "data": card}
+        delivery = [("POST", self.CART, {"email": "guest@medusa.test", **both})]
+        payment = [
+            *delivery,
+            ("GET", self.OPTIONS, None),
+            ("POST", f"{self.CART}/shipping-methods", method),
+        ]
+        review = [
+            *payment,
+            ("POST", "/store/payment-collections", {"cart_id": "cart_1"}),
+            ("POST", self.SESSIONS, session),
+        ]
+        steps = {"delivery": delivery, "payment": payment, "review": review}
+        for step, requests in steps.items():
+            with self.subTest(step=step):
+                self.assertEqual(self.sent_for(step), requests)
+
+    def test_a_billing_address_and_a_card_of_its_own_are_sent(self) -> None:
+        bruno = GRETA | {"first_name": "Bruno", "city": "Berlin"}
+        sent = self.sent_for("review", billing=bruno, card="4000 0000 0000 0002")
+        _, _, addresses = sent[0]
+        self.assertEqual(addresses["shipping_address"], GRETA)
+        self.assertEqual(addresses["billing_address"], bruno)
+        _, _, payment = sent[-1]
+        self.assertEqual(payment["data"], {"card_number": "4000 0000 0000 0002"})
+
+    def test_the_pages_first_request_carries_the_cart(self) -> None:
+        def opened(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.fill_checkout(page, "delivery")
+                page.goto("/dk/checkout?step=delivery")
+            return Observation("clean", "")
+
+        self.run_checks("medusa", opened=opened)
+        pages = [asked for asked in self.store.cookies if asked[0] == "/dk/checkout"]
+        self.assertEqual(pages, [("/dk/checkout", "_medusa_cart_id=cart_1")])
+
+    def test_a_refused_request_is_an_error_not_a_state(self) -> None:
+        def refused(path: str, status: int) -> Callable[[MedusaSession], Observation]:
+            def check(session: MedusaSession) -> Observation:
+                with (
+                    patch.dict(self.store.api, {path: (status, {})}),
+                    session.page() as page,
+                ):
+                    session.fill_checkout(page, "review")
+                return Observation("planted", "")
+
+            return check
+
+        checks, errors = {}, []
+        for method, path in (
+            ("POST", self.CART),
+            ("GET", "/store/shipping-options"),
+            ("POST", f"{self.CART}/shipping-methods"),
+            ("POST", "/store/payment-collections"),
+            ("POST", self.SESSIONS),
+        ):
+            for status in (202, 500):
+                name = f"{method} {path} {status}"
+                checks[name] = refused(path, status)
+                error = f"StoreError: {method} {path} returned {status}"
+                errors.append({"case": name, "error": error})
+        self.assertEqual(self.run_checks("medusa", **checks), errors)
+
+    def test_an_unknown_step_is_refused_before_any_request(self) -> None:
+        for step in ("address", "Review", ""):
+            with (
+                self.subTest(step=step),
+                self.assertRaisesRegex(ValueError, f"^no cart .* step {step!r}$"),
+            ):
+                self.sent_for(step)
+            self.assertEqual(
+                [path for _, path, _ in self.store.sent],
+                ["/test-api/reset?fixture=seed"],
+            )
 
 
 class SmokeTest(ChecksTestCase):

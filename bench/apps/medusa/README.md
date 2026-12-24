@@ -46,11 +46,12 @@ The storefront runs as `node`, with no capability and no volume. It can write on
 
 ## Test-only endpoints (`/test-api/*`)
 
-Ours, for spec `reset` hooks (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
+Ours, for spec `reset` hooks and `probes` (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
 
 | Endpoint | Returns |
 |---|---|
 | `POST /test-api/reset?fixture=seed` | `204` after restoring the pristine database in place. Any other fixture, or none, returns `404` and changes nothing. Resets run one at a time; a request in flight during a reset may fail, so reset between attempts |
+| `GET /test-api/orders/count?email=<address>` | `{"count": n}`: the orders placed with that email, a guest's or a customer's (`0` for an email with none). It answers right after a reset. `400` unless `email` is one non-empty string: missing, empty, repeated and `email[$ne]=…` all return it. The match is exact, capitals included |
 
 The reset drops the live database and copies it again from `medusa_pristine`, a template database in the same Postgres. The backend keeps running, so what it holds in memory (its event bus, workflow engine and locks) isn't reset. Recreating the stack resets that too.
 
@@ -153,7 +154,7 @@ Inside the upstream tree, new files only:
 - **`apps/backend/src/lib/bench-flags.ts`**: `benchFlag(id)` for the backend, read once from `BENCH_FLAGS` when it starts.
 - **`apps/storefront/src/lib/bench-flags.ts`**: `benchFlag(id)` for server components, server actions and client components alike. On the server it reads `BENCH_FLAGS`, and in the browser the list in the page, both when it is called. So a client component gets one answer in both of its renders. Call it inside the component or the action: a value read once, at a module's top level, could be the build's or an earlier page's.
 - **`apps/storefront/src/lib/data/fake-card.ts`**: places the order, and returns a decline as data. Every other failure is thrown.
-- **`apps/backend/src/api/test-api/`**: the test-only endpoint above.
+- **`apps/backend/src/api/test-api/`**: the test-only endpoints above.
 - **`apps/backend/src/modules/fake-card/`**: the fake card provider.
 
 Beside it:
