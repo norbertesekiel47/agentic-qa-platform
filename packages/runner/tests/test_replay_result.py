@@ -365,6 +365,14 @@ VIOLATED = (InvariantResult("js_exceptions", "violated", ("boom",), 1),)
             "a2",
             ("inconclusive", None),
         ),
+        # Explore alone gives `captured`: nothing was compared, so it would be
+        # no pass either (#369).
+        (
+            {"assertions": (AssertionResult("a2", "captured", locator_index=0),)},
+            "assertion",
+            "a2",
+            ("inconclusive", None),
+        ),
         ({}, "invariant", "console_errors", ("pass", None)),
         (
             {"invariants": VIOLATED},
