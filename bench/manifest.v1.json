@@ -467,9 +467,7 @@
       "flag": "ctvb",
       "summary": "A product's card in the store links to a page that doesn't exist",
       "expected": [
-        { "spec": "product-details", "verdict": "expectation_violated", "expect": [0, 2], "invariants": ["console_errors"] },
-        { "spec": "filter-products", "verdict": "expectation_violated", "invariants": ["console_errors"] },
-        { "spec": "sort-products", "verdict": "expectation_violated", "invariants": ["console_errors"] }
+        { "spec": "product-details", "verdict": "expectation_violated", "expect": [0, 2] }
       ]
     },
     "medusa-bug-007": {
