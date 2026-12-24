@@ -9,7 +9,7 @@ and what a stopped run leaves.
 
 Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DIR
      [--case ID ...] [--spec ID ...]
-     uv run python bench/harness/run.py conduit --split test --max-usd 80 --out DIR
+     uv run python bench/harness/run.py conduit --split test --max-usd USD --out DIR
      [--rerun-reason TEXT]
 """
 
