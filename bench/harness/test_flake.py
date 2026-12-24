@@ -58,6 +58,10 @@ def inits() -> Mapping[str, object]:
     return {each.__name__: vars(each).get("__init__", INHERITED) for each in CLIENTS}
 
 
+# As imported, before any test: a class that one command left changed fails the rest.
+UNTOUCHED = inits()
+
+
 class WatchTests(unittest.TestCase):
     def test_every_way_to_build_a_client_is_refused_and_counted(self) -> None:
         with flake.no_client() as watch:
@@ -70,18 +74,17 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(watch.built, 6)
 
     def test_each_class_is_as_it_was_however_the_watch_ends(self) -> None:
-        before = inits()
-        self.assertEqual(before["ChatAnthropic"], INHERITED)
+        self.assertEqual(UNTOUCHED["ChatAnthropic"], INHERITED)
         for error in (None, RuntimeError(), KeyboardInterrupt(), SystemExit()):
             with self.subTest(type(error).__name__):
                 try:
                     with flake.no_client():
-                        self.assertNotEqual(inits(), before)
+                        self.assertNotEqual(inits(), UNTOUCHED)
                         if error is not None:
                             raise error
                 except (RuntimeError, KeyboardInterrupt, SystemExit) as raised:
                     self.assertIs(raised, error)
-                self.assertEqual(inits(), before)
+                self.assertEqual(inits(), UNTOUCHED)
 
     def test_importing_the_command_changes_no_class(self) -> None:
         code = (
@@ -197,7 +200,7 @@ class FlakeTestCase(unittest.TestCase):
         """The exit code and what was printed. However it ends, no class and no
         variable is changed by it."""
         self.bench.save()
-        before = inits(), dict(os.environ)
+        before = dict(os.environ)
         shown = StringIO()
         with redirect_stdout(shown), redirect_stderr(shown):
             try:
@@ -208,7 +211,7 @@ class FlakeTestCase(unittest.TestCase):
                 )
             except SystemExit as error:  # argparse refuses this way
                 code = cast(int, error.code)
-        self.assertEqual((inits(), dict(os.environ)), before)
+        self.assertEqual((inits(), dict(os.environ)), (UNTOUCHED, before))
         return code, shown.getvalue()
 
     def ended(self, *extra: str) -> tuple[int, Any]:
@@ -266,7 +269,7 @@ class FullRunTests(FlakeTestCase):
         self.assertEqual({name: report[name] for name in plan}, plan)
         self.assertEqual(plan["specs"]["model_checked"], ["twin"])
         self.assertEqual((plan["repeat"], plan["diagnostic"]), (20, False))
-        self.assertEqual(plan["hashes"].keys() >= {"manifest", "script:beta"}, True)
+        self.assertLessEqual({"manifest", "script:beta"}, plan["hashes"].keys())
 
     def test_the_stack_is_recreated_before_each_cold_replay_and_once_for_the_rounds(
         self,
