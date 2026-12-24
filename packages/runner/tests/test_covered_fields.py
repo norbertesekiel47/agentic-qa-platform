@@ -7,7 +7,8 @@ Chromium through the browser session."""
 
 import asyncio
 import html
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from functools import partial
 from itertools import combinations
 from pathlib import Path
 from typing import Final
@@ -36,6 +37,7 @@ from packages.runner.tests.field_fixtures import (
     COUNTRY,
     FIELDS,
     LAYOUTS,
+    LIE,
     PAGE,
     PASSWORD,
     POSTAL_CODE,
@@ -118,6 +120,18 @@ async def rebound(session: BrowserSession, field: Field, use: StepUse) -> bool:
     return judged.refused is None
 
 
+# Each place that asks the rule: resolution, a replay's default and `aqa
+# replay`'s, explore's generator, and a repair's gate.
+PLACES: Final[
+    dict[str, Callable[[BrowserSession, Field, StepUse], Awaitable[bool]]]
+] = {
+    "in-order": partial(resolved, every=False),
+    "with-every-locator": partial(resolved, every=True),
+    "explore": generated,
+    "repair": rebound,
+}
+
+
 @pytest.mark.parametrize("name", LAYOUTS)
 def test_explore_resolution_and_a_repair_agree_on_a_covered_field(name: str) -> None:
     layout = LAYOUTS[name]
@@ -128,10 +142,7 @@ def test_explore_resolution_and_a_repair_agree_on_a_covered_field(name: str) -> 
             use = use_of(field.step, inserted=False)
             await put(session, layout.page(field))
             answers[field.name] = (
-                await resolved(session, field, use, every=False),
-                await resolved(session, field, use, every=True),
-                await generated(session, field, use),
-                await rebound(session, field, use),
+                *[await asked(session, field, use) for asked in PLACES.values()],
                 await (await element_of(session, field.testid)).evaluate(FREE),
             )
         return answers
@@ -139,6 +150,24 @@ def test_explore_resolution_and_a_repair_agree_on_a_covered_field(name: str) -> 
     assert in_session(scenario) == {
         field.name: (*[layout.acted_on] * 4, layout.free) for field in FIELDS
     }
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_page_that_lies_about_numbers_gets_the_same_answer(place: str) -> None:
+    layouts = [LAYOUTS[name] for name in ("its floating label", "a full overlay")]
+
+    async def scenario(session: BrowserSession) -> list[object]:
+        seen: list[object] = []
+        for field in FIELDS:
+            use = use_of(field.step, inserted=False)
+            for layout in layouts:
+                await put(session, layout.page(field) + LIE)
+                # The control: a count is lost on this page.
+                seen.append(await session.page.evaluate("() => 7"))
+                seen.append(await PLACES[place](session, field, use))
+        return seen
+
+    assert in_session(scenario) == [None, True, None, False] * len(FIELDS)
 
 
 POSTAL_USE: Final = use_of(POSTAL_CODE.step, inserted=False)

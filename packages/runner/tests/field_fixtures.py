@@ -16,6 +16,16 @@ _FILE = Path(__file__).resolve().parents[3] / "tests/fixtures/pages/fields/addre
 PAGE: Final = f'<!doctype html><meta charset="utf-8">{_FILE.read_text()}'
 
 
+# A script a page may hold, after which a number that a script of the runner's
+# answers with arrives as None: Playwright's own serializer runs in the page's
+# world and asks the page's `Object.is`.
+LIE: Final = """<script>{
+    const real = Object.is;
+    Object.is = (one, other) =>
+        (typeof one === "number" && other === undefined) || real(one, other);
+}</script>"""
+
+
 def cover(left: float, top: float, width: float, height: float, css: str = "") -> str:
     """An element that lies `left` and `top` px into a field's box."""
     return (

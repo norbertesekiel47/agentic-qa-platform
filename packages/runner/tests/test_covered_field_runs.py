@@ -25,6 +25,9 @@ from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from langchain_core.messages import BaseMessage
 from playwright.async_api import async_playwright
 
+from packages.cli.tests.test_explore_runs import record_in, shop
+from packages.cli.tests.test_replay import committed, document, on
+from packages.cli.tests.test_replay import replay as aqa_replay
 from packages.cli.tests.test_replay_before_screenshots import refusing_model_clients
 from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests import navigator_fixtures
@@ -33,6 +36,7 @@ from packages.runner.tests.explore_graph_fixtures import tool
 from packages.runner.tests.field_fixtures import (
     COUNTRY,
     LAYOUTS,
+    LIE,
     PAGE,
     PASSWORD,
     POSTAL_CODE,
@@ -126,7 +130,14 @@ CALLS: Final[list[tuple[Field, Callable[[Attempt], Fill | FillSecret | Select]]]
 
 
 @pytest.mark.parametrize(
-    ("field", "call"), CALLS, ids=[field.step.action for field, _ in CALLS]
+    ("field", "call", "page"),
+    [
+        *[
+            pytest.param(field, call, PAGE, id=field.step.action)
+            for field, call in CALLS
+        ],
+        pytest.param(*CALLS[0], PAGE + LIE, id="fill-on-a-page-that-lies"),
+    ],
 )
 def test_a_field_under_its_label_is_explored_by_its_ref_then_replays(
     app: fx.App,
@@ -134,7 +145,11 @@ def test_a_field_under_its_label_is_explored_by_its_ref_then_replays(
     monkeypatch: pytest.MonkeyPatch,
     field: Field,
     call: Callable[[Attempt], Fill | FillSecret | Select],
+    *,
+    page: str,
 ) -> None:
+    monkeypatch.setitem(fx.PAGES, "address", page)
+
     async def scenario(attempt: Attempt) -> tuple[str, Finished]:
         wrote = await attempt.act(call(attempt))
         await attempt.observe()
@@ -181,9 +196,16 @@ def the_first(role: str, messages: Sequence[BaseMessage]) -> dict[str, object]:
     return {"ref": found[1], "confidence": 0.9, "rationale": "it is the first"}
 
 
-@pytest.mark.parametrize("side_effect", [False, True], ids=["replay-safe", "effect"])
+@pytest.mark.parametrize(
+    ("side_effect", "page"),
+    [
+        pytest.param(False, PAGE, id="replay-safe"),
+        pytest.param(True, PAGE, id="effect"),
+        pytest.param(True, PAGE + LIE, id="effect-on-a-page-that-lies"),
+    ],
+)
 def test_a_heal_rebinds_a_field_under_its_label_and_fills_it(
-    tmp_path: Path, side_effect: bool
+    tmp_path: Path, side_effect: bool, page: str
 ) -> None:
     run = healed(
         tmp_path,
@@ -192,7 +214,7 @@ def test_a_heal_rebinds_a_field_under_its_label_and_fills_it(
         NO_POINT,
         script=script(POSTAL_CODE, side_effect=side_effect),
         spec_at=partial(order_spec, expectation="The page says what was written"),
-        html=PAGE.replace(POSTAL_CODE.testid, "zip-input"),
+        html=page.replace(POSTAL_CODE.testid, "zip-input"),
     )
 
     assert [drift.misses for drift in run.drifts] == [("no match", "not unanimous")]
@@ -258,3 +280,30 @@ def test_a_covered_field_the_step_cant_fill_is_drift_with_no_intent(
     assert (step.seq, step.outcome) == (1, "drifted")
     assert step.misses == ("not actionable", "not actionable")
     assert [line for line in fx.read_steps(run.record.path) if line["seq"] == 1] == []
+
+
+def test_aqa_replay_on_a_page_that_lies_keeps_its_record_and_runs_the_next_spec(
+    app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    covered = LAYOUTS["a full overlay"].page(POSTAL_CODE) + LIE
+    monkeypatch.setitem(fx.PAGES, "covered", covered)
+    roots = {name: tmp_path / name for name in ("covered", "address")}
+    budget = "budgets: { resolve_seconds: 1 }\n"
+    specs = [
+        committed(shop(root, page=f"/page/{name}", config=budget), script(POSTAL_CODE))
+        for name, root in roots.items()
+    ]
+
+    result = aqa_replay(monkeypatch, on(app, *specs))
+
+    assert result.exit_code == 3, result.output
+    ended = {name: document(root) for name, root in roots.items()}
+    assert [(each["outcome"], each["exit_code"]) for each in ended.values()] == [
+        ("inconclusive", 3),
+        ("passed", 0),
+    ]
+    assert (record_in(roots["covered"]) / "run.json").is_file()
+    [_, step] = ended["covered"]["verdicts"]
+    assert step["reason"] == (
+        "drift: strict replay doesn't heal (not actionable, not actionable)"
+    )
