@@ -132,10 +132,9 @@ def figures(plan: Mapping[str, Any], receipts: Receipts) -> Json:
     It can't tell that the plan has all of the app's specs, or that a receipt's digest
     is its own."""
     _refuse_partial(plan, receipts)
-    selected, timed = plan["specs"]["selected"], plan["ten_step_specs"]
     return {
-        "flake": _flake(plan["app"], selected, receipts),
-        "replay_time": [_timed(each, receipts) for each in timed],
+        "flake": _flake(spec_replays(plan, receipts)),
+        "replay_time": [_timed(each, receipts) for each in plan["ten_step_specs"]],
         # Every receipt's count is 0: this is what the watch saw, not a sum of costs.
         "strict_replay_cost": {
             "usd": "0",
@@ -190,13 +189,19 @@ def _of(receipts: Receipts, kind: Kind, spec: str) -> Receipts:
     return [each for each in receipts if (each["kind"], each["spec"]) == (kind, spec)]
 
 
-def _flake(app: str, selected: Sequence[str], receipts: Receipts) -> Json:
+def spec_replays(plan: Mapping[str, Any], receipts: Receipts) -> list[SpecReplays]:
+    """What `metrics.flake` takes of the flake pass: each selected spec's replays."""
+    return [
+        SpecReplays(
+            plan["app"], spec, tuple(map(_passed, _of(receipts, "flake", spec)))
+        )
+        for spec in plan["specs"]["selected"]
+    ]
+
+
+def _flake(specs: Sequence[SpecReplays]) -> Json:
     """What `metrics.flake` gives for the flake pass, and `flaky`, the specs that both
     passed and didn't."""
-    specs = [
-        SpecReplays(app, spec, tuple(map(_passed, _of(receipts, "flake", spec))))
-        for spec in selected
-    ]
     flaky = [each.spec_id for each in specs if len(set(each.passed)) == 2]
     return asdict(metrics.flake(specs)) | {"flaky": flaky}
 
