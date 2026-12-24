@@ -136,12 +136,13 @@ In `apps/storefront/`:
 | `src/app/layout.tsx` | Writes the active flags into `<head>` as `<script id="app-flags" type="application/json">` | The browser's code reads the list there (ADR-0022) |
 | `src/app/sitemap.ts` | Rendered on request | With `NEXT_PUBLIC_BASE_URL` set, `next build` renders it, which needs a running backend |
 | `src/modules/layout/components/country-select/index.tsx`, `src/modules/layout/components/language-select/index.tsx` | The flags come from `/bench-media/flags/4x3/` | They came from cdn.jsdelivr.net |
+| `src/modules/account/templates/account-layout.tsx` | The link to `/customer-service` isn't prefetched | The starter has no such page, so every account page logged a 404 (ADR-0020's 2026-12-23 amendment on that link) |
 | `src/modules/checkout/components/payment-wrapper/index.tsx` | Imports `@stripe/stripe-js/pure` | The plain import loads a script from js.stripe.com on every checkout, with or without a Stripe key |
 | `src/lib/constants.tsx` | Names the fake card provider "Credit card", and adds `isFakeCard()` | The payment step shows a provider's raw ID otherwise |
 | `src/modules/checkout/components/payment/index.tsx` | The card field, and a new payment session on every **Continue to review** | *The fake card*, above. The field sits outside the radio group, which would swallow the spaces typed in it |
 | `src/modules/checkout/components/payment-button/index.tsx` | A **Place order** button for the provider | *The fake card*, above |
 
-**One console error stays on the clean app** (a note for #384). Every account page, the sign-in page included, links to `/customer-service`, a page the starter doesn't have. Next.js prefetches the link, so each of those pages logs a 404. A spec that signs in has to allow for it, or the link has to go first. The path from the store list to the order's confirmation logs nothing.
+**The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
 **A size chosen at once can be lost** (a note for #384). When a product page opens, its script adds the first size to the address as `?v_id=`. Next.js sometimes loads the page anew for that, in 7 of 220 visits on 2026-12-23, and a size chosen just before is undone: once in those 220. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
 
