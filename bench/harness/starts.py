@@ -318,20 +318,28 @@ def _stashes(root: Path) -> list[list[str]]:
 
     Without a word, Git leaves out an entry whose commit or line in the log is lost,
     and every entry when the ref is. So the list must have an entry for each line of
-    the log, and start with the ref's."""
+    the log, and start with the ref's. A ref's file must name an entry, and the log
+    must end with a whole line: a power cut can leave either otherwise, with no line
+    to count (#457)."""
     ref = "refs/stash"
     newest = _commits(root, "for-each-ref", "--format=%(objectname) %(parent)", ref)
     listed = _commits(root, "rev-list", "-g", "--parents", ref) if newest else []
     whole = not listed or listed[0] == newest[0]
-    log = os.fsdecode(_git(root, "rev-parse", "--git-path", f"logs/{ref}"))
+    whole = whole and (bool(newest) or not _git_path(root, ref).is_file())
     # There is no such file without a stash, or when the refs aren't kept as files.
     with suppress(FileNotFoundError):
-        lines = (root / log.rstrip("\n")).read_bytes().count(b"\n")
-        whole = whole and lines == len(listed)
+        *lines, rest = _git_path(root, f"logs/{ref}").read_bytes().split(b"\n")
+        whole = whole and not rest and len(lines) == len(listed)
     if not whole:
         raise ValueError(f"{ref}: Git can't read all of its entries")
     # The ref outlives an emptied log, and still leads to its newest entry.
     return listed or newest
+
+
+def _git_path(root: Path, name: str) -> Path:
+    """Where Git keeps its file `name`, which all worktrees share for a stash."""
+    path = _git(root, "rev-parse", "--git-path", name)
+    return root / os.fsdecode(path).removesuffix("\n")
 
 
 def _commits(root: Path, *args: str) -> list[list[str]]:

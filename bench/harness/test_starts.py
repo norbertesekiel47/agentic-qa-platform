@@ -26,6 +26,11 @@ import starts
 from starts import STARTS, StartRecord
 
 HARNESS = Path(__file__).parent
+REF, LOG = Path(".git/refs/stash"), Path(".git/logs/refs/stash")
+PACKED = Path(".git/packed-refs")
+UNREAD = "refs/stash: Git can't read all of its entries"
+# What the guard says next, once it has nothing to say about records elsewhere.
+NOTHING = f"{manifest.SPLIT_HASH}: not committed"
 PLAN: dict[str, Any] = {
     "commit": "c" * 40,
     "hashes": {"manifest": "sha256:m"},
@@ -43,6 +48,9 @@ class Repo:
         test.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         self.git("init", "-q")
+        # A stash made in the caller's own repository would be the maintainer's.
+        top = self.git("rev-parse", "--show-toplevel").strip()
+        test.assertEqual(top, str(self.root))
         shutil.copy(manifest.REPO_ROOT / ".gitignore", self.root)
         self.head = self.commit()
 
@@ -287,15 +295,53 @@ class RunningTests(unittest.TestCase):
         self.assertLessEqual({"flags", "metrics", "run", "starts"}, set(found.split()))
 
 
-class ElsewhereTests(StartsTestCase):
+class ElsewhereTestCase(StartsTestCase):
     """`guard` looks elsewhere for records before it looks for the hash files, which
     these repositories don't have."""
+
+    def fresh(self) -> None:
+        """Another repository, for the next of a test's cases."""
+        super().setUp()
 
     def said(self) -> str:
         with self.assertRaises(ValueError) as raised:
             starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
         return str(raised.exception)
 
+    def hide(self) -> str:
+        """The stash entry that holds the app's record, which leaves the disk."""
+        self.put(self.head())
+        self.repo.git("stash", "push", "-q", "-u")
+        return self.entry()
+
+    def other(self, text: str) -> str:
+        """A stash entry with no record in it."""
+        (self.root / "notes.txt").write_text(text)
+        self.repo.git("stash", "push", "-q", "-u")
+        return self.entry()
+
+    def entry(self) -> str:
+        return self.repo.git("rev-parse", "refs/stash").strip()
+
+    def lines(self) -> list[bytes]:
+        """The log's, each with its newline."""
+        return (self.root / LOG).read_bytes().splitlines(keepends=True)
+
+    def left(self, ref: bytes | None, log: bytes | None) -> None:
+        """What a power cut leaves of the stash's two files, None for no file."""
+        for name, content in ((REF, ref), (LOG, log)):
+            if content is None:
+                (self.root / name).unlink()
+            else:
+                (self.root / name).write_bytes(content)
+
+    def back_at(self, entry: str, log: bytes) -> None:
+        """The loose ref is lost, so Git reads an older one from `packed-refs`."""
+        (self.root / PACKED).write_text(f"{entry} refs/stash\n")
+        self.left(None, log)
+
+
+class ElsewhereTests(ElsewhereTestCase):
     def test_a_stashed_record_is_compared_in_a_sha256_repository_too(self) -> None:
         inner = ".scratch/inner"
         self.repo.git("init", "-q", "--object-format=sha256", inner)
@@ -327,6 +373,91 @@ class ElsewhereTests(StartsTestCase):
                 counts.append(asked.call_count)
             self.repo.git("stash", "clear")
         self.assertEqual(counts[:2], counts[2:])
+
+
+class DamagedStashTests(ElsewhereTestCase):
+    """What a power cut can leave of the stash that hides the app's only record."""
+
+    def test_a_list_that_lost_an_entry_is_refused(self) -> None:
+        nuls = b"\0" * 41
+        cases: dict[str, tuple[bytes | None, bytes | None]] = {
+            "an empty ref, an empty log": (b"", b""),
+            "an empty ref, no log": (b"", None),
+            "a ref of NULs, an empty log": (nuls, b""),
+            "a ref of NULs, no log": (nuls, None),
+            "no ref, a log of NULs": (None, nuls * 4),
+        }
+        for name, (ref, log) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.hide()
+                self.assertIn("stash@{0}: ", self.said())
+                self.left(ref, log)
+                self.assertEqual(self.said(), UNREAD)
+        with self.subTest("an older ref, no last newline"):
+            self.fresh()
+            older = self.other("older")
+            self.hide()
+            self.back_at(older, b"".join(self.lines())[:-1])
+            self.assertEqual(self.said(), UNREAD)
+
+    def test_what_still_passes(self) -> None:
+        """The cases that bench/README.md, *What the guard can't see*, names."""
+
+        def dropped() -> None:
+            self.repo.git("stash", "drop", "-q")
+
+        def no_ref(log: bytes | None) -> Callable[[], None]:
+            return lambda: self.left(None, log)
+
+        def an_older_ref() -> None:
+            first, _ = self.lines()
+            self.back_at(first.split()[1].decode(), first)
+
+        def two_lines_in_one() -> None:
+            self.other("newer")
+            first, *rest = self.lines()
+            (self.root / LOG).write_bytes(first.rstrip(b"\n") + b"".join(rest))
+
+        def a_new_stash_over_a_lost_line() -> None:
+            (self.root / LOG).write_bytes(self.lines()[0])
+            self.other("newer")
+
+        def a_line_taken_out() -> None:
+            self.other("newer")
+            first, _, last = self.lines()
+            (self.root / LOG).write_bytes(first + last)
+
+        def by_hand(name: str) -> Callable[[], None]:
+            def written() -> None:
+                path = self.root / ".git" / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(f"{self.entry()}\n")
+
+            return written
+
+        # And whether `git fsck` still names the commit of the record's entry.
+        cases: dict[str, tuple[Callable[[], None], bool]] = {
+            "a dropped entry": (dropped, True),
+            "no ref, an empty log": (no_ref(b""), True),
+            "no ref, no log": (no_ref(None), True),
+            "an older ref, no newest line": (an_older_ref, True),
+            "two lines in one": (two_lines_in_one, False),
+            "a new stash over a lost line": (a_new_stash_over_a_lost_line, False),
+            "a line taken out": (a_line_taken_out, False),
+            "a graft file": (by_hand("info/grafts"), False),
+            "a shallow file": (by_hand("shallow"), False),
+        }
+        for name, (change, named) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.other("older")
+                record = self.hide()
+                self.assertIn("stash@{0}: ", self.said())
+                change()
+                self.assertEqual(self.said(), NOTHING)
+                found = self.repo.git("fsck", "--no-progress")
+                self.assertEqual(f"dangling commit {record}\n" in found, named)
 
 
 class RecordsTests(StartsTestCase):
