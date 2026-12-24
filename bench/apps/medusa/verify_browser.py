@@ -160,8 +160,8 @@ class Shopper:
         # The page repeats its price in a bar for narrow screens, which stays hidden.
         price = self.page.locator("form").get_by_test_id("product-price")
         expect(price).to_have_text("€10.00")
-        # The page adds the size to its address. Next.js sometimes loads the page anew for that,
-        # and a click during that load is lost.
+        # Once its script runs, the page adds the size to its address. A click on an option before
+        # that can be lost, or make Next.js load the page again (README.md, "Verification").
         self.page.wait_for_url("**?v_id=*")
         self.log.settle(self.page)
 
