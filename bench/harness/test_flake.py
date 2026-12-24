@@ -22,7 +22,7 @@ from contextlib import chdir, redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import flags
@@ -165,8 +165,8 @@ class FlakeTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.bench = Bench(self)
         os.environ[KEY_VARIABLE] = KEY
-        # What each read of the source finds, or a function that raises instead.
-        self.sources: list[Source | Callable[[], NoReturn]] = []
+        # What each read of the source finds, or a function that finds it or raises.
+        self.sources: list[Source | Callable[[], Source]] = []
         self.source_keyed: list[bool] = []
         self.roster = planned()
         self.app = "conduit"
@@ -442,16 +442,17 @@ class ClientTests(FlakeTestCase):
         self.assertFalse(report["completed"])
 
     def test_a_client_outside_a_replay_stops_the_run_too(self) -> None:
-        """In a switch, which its error fails, and as the source is read again at the
-        end, once every replay has ended."""
+        """In a switch, which its error fails, and once every replay has ended, as the
+        source is read again, where its error is swallowed."""
 
         def builds(_flags: str) -> None:
             if len(self.replays.seen) == 2:
                 ChatAnthropic(model_name="fake", timeout=None, stop=None)
 
-        def late() -> NoReturn:
-            ChatAnthropic(model_name="fake", timeout=None, stop=None)
-            raise AssertionError
+        def late() -> Source:
+            with suppress(ClientBuiltError):
+                ChatAnthropic(model_name="fake", timeout=None, stop=None)
+            return SOURCE
 
         self.docker.on_up = builds
         code, stops, _ = self.stopped()
@@ -460,6 +461,7 @@ class ClientTests(FlakeTestCase):
         self.sources = [*[SOURCE] * 26, late]
         code, _, report = self.stopped()
         self.assertEqual((code, report["clients_built"]), (3, 1))
+        self.assertTrue(report["completed"] and report["source_unchanged"])
 
     def test_a_client_decides_over_the_process_ending(self) -> None:
         exits = SystemExit(PRIVATE)
