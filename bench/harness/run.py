@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import flags
 import freeze
@@ -60,6 +60,9 @@ from run_inputs import Selection
 from run_report import Json, Money, Progress, Record, Setting, Start, Why, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
 from starts import StartRecord
+
+# Each command that made part of a run, by its number.
+COMMAND: Final = "commands/{:04}.json"
 
 # What builds one run's healer, once the run has its record.
 type HealFactory = Callable[[Spending], Healing]
@@ -260,6 +263,8 @@ class Run:
         def heal(spending: Spending) -> Healing:
             nonlocal marked, calls
             marked = run_report.mark(start, spending.record.run_id)
+            # Or a power cut could leave a mark that leads to no record.
+            starts.forced(spending.record.path)
             _kept(self.out / "runs" / f"{number:04}.started.json", marked)
             calls = spending.calls
             self.spendings.append(spending)
@@ -333,11 +338,13 @@ class Run:
         progress.spent = self._spent
         progress.ended_at = run_report.stamp(datetime.now(UTC))
         path = self.out / "report.json"
-        write_once(path, run_report.report_document(self.plan, progress))
+        _kept(path, run_report.report_document(self.plan, progress))
         self.code = run_report.exit_code(progress)
         why = ", ".join(str(stop["why"]) for stop in progress.stops)
         ending = "completed" if progress.completed else f"stopped ({why})"
-        print(f"{ending}, {usd(progress.spent)} USD spent, exit {self.code}: {path}")
+        last_line(
+            f"{ending}, {usd(progress.spent)} USD spent, exit {self.code}: {path}"
+        )
         return self.code
 
 
@@ -360,11 +367,31 @@ def _journal(record: Path | None) -> list[dict[str, object]]:
     return [json.loads(line) for line in lines]
 
 
+def last_line(text: str) -> None:
+    """Print `text`, once the report is written. With nobody left to read it, nothing
+    changes, the exit code included: Python flushes stdout again as it exits, and
+    would exit 120."""
+    with suppress(OSError, ValueError):
+        try:
+            print(text, flush=True)
+        except OSError:
+            with Path(os.devnull).open("wb") as nowhere:
+                os.dup2(nowhere.fileno(), sys.stdout.fileno())
+
+
 def _kept(path: Path, document: Json) -> None:
     """Write `document` once and force it to disk, with the directories that lead
-    to it, as a run record's journals are: a resumed run counts on it (#430)."""
-    write_once(path, document)
-    starts.forced(path)
+    to it, as a run record's journals are: a resumed run counts on it (#430). One
+    that can't be finished, whatever the reason, leaves no file: half of one would
+    look like what a power cut tore."""
+    there = path.exists()
+    try:
+        write_once(path, document)
+        starts.forced(path)
+    except BaseException:
+        if not there:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
@@ -439,15 +466,18 @@ def _clean(args: argparse.Namespace, tools: Tools) -> Source:
 def _open(
     args: argparse.Namespace, plan: Json, earlier: tuple[StartRecord, ...]
 ) -> None:
-    """Make `--out` with the plan in it. On the test split the start record comes
-    last, and once it is in place the run counts. A failure leaves no `--out`."""
+    """Make `--out` with this command and the plan in it. On the test split the start
+    record comes last, and once it is in place the run counts. A failure leaves no
+    `--out`."""
     out, record = args.out, None
     if args.split == "test":
         with starts.refusing():
             record = starts.next_record(plan, earlier, datetime.now(UTC))
     out.mkdir(parents=True)
     try:
-        (out / "runs").mkdir()
+        for name in ("commands", "runs"):
+            (out / name).mkdir()
+        _kept(out / COMMAND.format(1), run_report.command(1, args.command, None))
         _kept(out / "plan.json", plan)
         if record is not None:
             with starts.refusing():

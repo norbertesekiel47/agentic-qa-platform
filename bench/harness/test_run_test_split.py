@@ -1198,7 +1198,7 @@ class ClaimTests(GuardTestCase):
 
         with patch("run.write_once", writes), patch("run.starts.claim", claims):
             self.ran()
-        self.assertEqual(order[:2], ["plan.json", "v1.conduit.1.json"])
+        self.assertEqual(order[:3], ["0001.json", "plan.json", "v1.conduit.1.json"])
 
 
 class InterruptTests(GuardTestCase):
