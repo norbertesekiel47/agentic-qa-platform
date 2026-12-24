@@ -8,7 +8,9 @@ check goes to the verifier the caller gives (`RunSetup.verify`, ADR-0024's
 explore's confirmation, each is confirmed by its target's binding alone,
 `bound`, with no verifier and no screenshot, and the script is admitted as
 verified replay admits it too (`RunSetup.binding_only`, ADR-0024's #370
-amendment).
+amendment); and each `pixel_diff` check's crop is taken as its first
+baseline, `captured`, and compared with nothing (`RunSetup.first_crop`,
+ADR-0024's #369 amendment).
 
 Browser observations use the session methods, which check every document
 they touch (ADR-0026). Probe reads use the same egress gate as the browser."""
@@ -59,6 +61,7 @@ from aqa_runner.egress import (
 from aqa_runner.egress_proxy import EgressBlocks, EgressProxy
 from aqa_runner.evaluation import (
     MARGIN_SECONDS,
+    UNFAILED,
     AssertionResult,
     Evaluation,
     KeepCrop,
@@ -126,11 +129,13 @@ class RunSetup:
     `strict_replay` asks for, when `--before-screenshots` does (#314), the
     verifier of a verified replay, if this is one (#256), the spec root
     whose `.compiled/baselines/` holds each `pixel_diff` check's baseline,
-    which only `strict_replay` gives (#324), and whether each `model_verify`
+    which only `strict_replay` gives (#324), whether each `model_verify`
     check is confirmed by its target's binding alone, which only explore's
-    confirmation asks for (#370). With `screenshots`, a
-    `pixel_diff` check that fails or whose baseline is refused saves its
-    crop too."""
+    confirmation asks for (#370), and what takes each `pixel_diff` check's
+    crop as its first baseline, compared with nothing and saved in no
+    record, which only explore's confirmation gives (#369). With
+    `screenshots`, a `pixel_diff` check that fails or whose baseline is
+    refused saves its crop too."""
 
     spec: Spec
     config: ProjectConfig
@@ -142,6 +147,7 @@ class RunSetup:
     verify: Verify | None = None
     spec_root: Path | None = None
     binding_only: bool = False
+    first_crop: KeepCrop | None = None
 
 
 @dataclass(frozen=True)
@@ -395,6 +401,7 @@ async def _replayed(
             binding_only=setup.binding_only,
             spec_root=setup.spec_root,
             keep_crop=_crops(setup, script),
+            first_crop=setup.first_crop,
         ),
         script.model_copy(deep=True),
     )
@@ -648,13 +655,12 @@ def _run_result(replayed: _Replayed, proxy: EgressProxy, gate: EgressGate) -> Ru
         or any(step.outcome == "failed" for step in replayed.steps)
         or any(assertion.error is not None for assertion in replayed.assertions)
     )
-    # A `bound` check, which only explore's confirmation gives, confirmed its
-    # binding: the run can pass, and the check is still no pass (#370).
+    # A `bound` or a `captured` check, which only explore's confirmation
+    # gives, confirmed its binding or took its first baseline: the run can
+    # pass, and the check is still no pass (#370, #369).
     passed = (
         all(step.outcome == "completed" for step in replayed.steps)
-        and all(
-            assertion.outcome in ("pass", "bound") for assertion in replayed.assertions
-        )
+        and all(assertion.outcome in UNFAILED for assertion in replayed.assertions)
         and all(invariant.outcome != "violated" for invariant in replayed.invariants)
     )
     # A saved file, so its own predicate: whatever a caller may one day let

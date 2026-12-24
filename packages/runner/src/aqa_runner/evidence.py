@@ -39,6 +39,7 @@ object. A file its record refuses for what it holds is left out, and a
 screenshot the capture withholds is too, so no page makes evidence decide a
 run; a write the disk or a link refuses raises, as a steps line's does."""
 
+from collections.abc import Awaitable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Final
@@ -175,8 +176,19 @@ async def held_screenshot(session: BrowserSession) -> Held:
     """The page's screenshot, as `take_screenshot` captures it, or why it was
     withheld, in words of ours: what evidence saves, held until it does.
     Its refusal records no policy event."""
+    return await _held(take_screenshot(session, record_refusal=False))
+
+
+async def text_checked_screenshot(session: BrowserSession) -> Held:
+    """`held_screenshot`'s, withheld too when the page's own text spells a
+    bound value OCR may misread: what explore cuts a first baseline from,
+    which is committed and not only saved (#369)."""
+    return await _held(take_screenshot(session, record_refusal=False, check_text=True))
+
+
+async def _held(taking: Awaitable[Screenshot]) -> Held:
     try:
-        return await take_screenshot(session, record_refusal=False)
+        return await taking
     except ScreenshotWithheldError as withheld:
         return str(withheld)
     except PolicyEventError:

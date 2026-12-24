@@ -41,7 +41,9 @@ from aqa_core.schema import (
     Contract,
     DistinctListOf,
     ListOf,
+    MaxDiffRatio,
     NonEmpty,
+    PixelThreshold,
     SecretName,
     StartPath,
     StrictModel,
@@ -650,6 +652,7 @@ class ContrastMin(_Assertion):
 # starting with ., the last ending in .png. So no path is absolute, climbs
 # out with .., has an empty name or a backslash, or names a hidden file.
 _NAME = r"[A-Za-z0-9_-][A-Za-z0-9._-]*"
+_FOLDER = re.compile(_NAME)
 _BASELINE = re.compile(rf"(?:{_NAME}/)*{_NAME}\.png")
 
 
@@ -667,6 +670,20 @@ def _baseline(path: str) -> str:
 BaselinePath = Annotated[NonEmpty, AfterValidator(_baseline)]
 
 
+def names_a_baseline_folder(name: str) -> bool:
+    """Whether `name` can be a folder's name in a `BaselinePath`."""
+    return _FOLDER.fullmatch(name) is not None
+
+
+class MadeOn(StrictModel):
+    """The OS and the browser a baseline's screenshot was taken with, as
+    `aqa explore` records them. Replay reads neither: they are there to
+    explain a later mismatch (ADR-0025's #369 amendment)."""
+
+    os: NonEmpty
+    browser: NonEmpty
+
+
 class PixelDiff(_Assertion):
     """The target's crop of the page's masked screenshot matches the PNG
     committed at `baseline`, which `baseline_sha256` pins: at most
@@ -678,12 +695,10 @@ class PixelDiff(_Assertion):
     target: NonEmpty
     baseline: BaselinePath
     baseline_sha256: _Sha256
-    # A share below 1, an integer or a fraction: at 1 the check could never
-    # fail.
-    max_diff_ratio: Annotated[float, Field(ge=0, lt=1, allow_inf_nan=False)]
-    # Below 255, the largest channel difference, at which no pixel could
-    # differ.
-    pixel_threshold: Annotated[StrictInt, Field(ge=0, le=254)]
+    max_diff_ratio: MaxDiffRatio
+    pixel_threshold: PixelThreshold
+    # None on a check a person wrote by hand without it.
+    made_on: MadeOn | None = None
 
 
 class ModelVerify(_Assertion):

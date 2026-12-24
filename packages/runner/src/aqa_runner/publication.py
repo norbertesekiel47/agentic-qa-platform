@@ -23,6 +23,15 @@ holds the script whatever fails next, so a failure there, forcing the
 directories, removing the temporary or releasing the lock, says so. Nothing
 is rolled back or retried.
 
+A script with `pixel_diff` checks is published after the first baselines
+they are pinned to (`Baselines`, ADR-0024's #369 amendment): once the
+comparisons hold, each is a temporary file forced to disk and linked into
+place, never over a file or through a link; then their folders are forced,
+and each baseline the script names is read back as replay reads it. A
+failure before the script's own install leaves the new baselines on disk,
+which no script names, and says which they are; no baseline is ever
+overwritten or removed.
+
 Links are refused by path where checked, at the run's start and inside the
 lock, as the run record's are: a local process that swaps a checked
 directory between the check and a write can still redirect it. macOS and
@@ -34,7 +43,7 @@ import fcntl
 import hashlib
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
@@ -42,7 +51,7 @@ from pathlib import Path
 from stat import S_IMODE
 from typing import Final
 
-from aqa_core.compiled import CompiledScript
+from aqa_core.compiled import CompiledScript, PixelDiff
 from aqa_core.project import (
     SpecError,
     contracts_fingerprint,
@@ -51,35 +60,65 @@ from aqa_core.project import (
     parse_compiled,
 )
 from aqa_core.spec import Spec
+from aqa_core.unlinked import folder, read_below
 
+from aqa_runner.pixel_diff import PixelDiffRefusedError, read_baseline
+from aqa_runner.redaction import Redactor
 from aqa_runner.run_record import LineCheck, unprintable_escaped
+from aqa_runner.screenshots import Screenshot
 
 # How long publication waits for another writer's lock, at most, and how
 # often it tries it meanwhile.
 LOCK_SECONDS: Final = 10.0
 _RETRY_SECONDS: Final = 0.05
 _CHANGED: Final = "the compiled script changed during the run"
+_OTHER_BYTES: Final = "a file with other bytes is already at a new baseline's path"
 # What an editor may put before a compiled file's text. The loader reads past it,
 # and `aqa heal apply` keeps it.
 BYTE_ORDER_MARK: Final = "\ufeff"
 
 
 class PublishError(Exception):
-    """Nothing was published, and why, in fixed words: no path, no value."""
+    """Nothing was published, and why, in fixed words: no path, no value.
+    `left` is each new baseline already in place, by its path below the spec
+    root, which stays though no script names it."""
+
+    left: tuple[str, ...] = ()
 
 
 class PublishWriteError(Exception):
-    """A file failed while publishing, and whether the script was installed
-    before it did. Fixed words: no path, never the OS error."""
+    """A file failed while publishing, a `baseline`'s or the script's, and
+    whether the script was installed before it did. Fixed words: no path,
+    never the OS error. `left` is `PublishError`'s, empty once the script
+    is installed."""
 
-    def __init__(self, *, installed: bool) -> None:
-        super().__init__(
-            "the compiled script was published, but the file system failed after "
-            "it, so it may not survive a crash"
-            if installed
-            else "the compiled script couldn't be written"
-        )
+    left: tuple[str, ...] = ()
+
+    def __init__(self, *, installed: bool, baseline: bool = False) -> None:
+        if installed:
+            words = (
+                "the compiled script was published, but the file system failed "
+                "after it, so it may not survive a crash"
+            )
+        elif baseline:
+            words = (
+                "a baseline couldn't be written, so the compiled script wasn't "
+                "published"
+            )
+        else:
+            words = "the compiled script couldn't be written"
+        super().__init__(words)
         self.installed = installed
+
+
+@dataclass(frozen=True)
+class Baselines:
+    """The first baselines a script's `pixel_diff` checks are pinned to: each
+    one's crop by its check's ID, and the run's own redactor, which must be
+    the scan each was taken with."""
+
+    crops: Mapping[str, Screenshot]
+    redactor: Redactor
 
 
 @dataclass(frozen=True)
@@ -111,6 +150,10 @@ class Publication:
         return self.root / ".compiled" / f"{self.spec_id}.json"
 
     @property
+    def baselines(self) -> Path:
+        return self.root / ".compiled" / "baselines" / self.spec_id
+
+    @property
     def lock(self) -> Path:
         return self.root / ".aqa" / "locks" / f"{self.spec_id}.lock"
 
@@ -122,8 +165,20 @@ def publication(root: Path, spec: Spec) -> Publication:
     pointing anywhere. A file that can't be read raises its `OSError`."""
     at = Publication(root, spec.path, spec.frontmatter.id, None)
     if (link := _first_link(at)) is not None:
-        raise SpecError([f"{link}: a link, and explore writes only in {root}"])
+        raise SpecError([_leads_out(link, root)])
     return replace(at, found=_found(at.target))
+
+
+def baselines_linked(at: Publication) -> str | None:
+    """The spec error, in `publication`'s words, of a link at
+    `.compiled/baselines` or at the spec's folder in it, None without one:
+    only a script with a `pixel_diff` is published past them."""
+    link = _first_link(at, baselines=True)
+    return None if link is None else _leads_out(link, at.root)
+
+
+def _leads_out(link: Path, root: Path) -> str:
+    return f"{link}: a link, and explore writes only in {root}"
 
 
 def published_text(script: CompiledScript) -> str:
@@ -144,29 +199,65 @@ def document_text(document: object) -> str:
 
 
 async def publish(
-    at: Publication, script: CompiledScript, *, check: LineCheck, deadline: float
+    at: Publication,
+    script: CompiledScript,
+    *,
+    check: LineCheck,
+    deadline: float,
+    baselines: Baselines | None = None,
 ) -> None:
     """Publish `script` at `at` as `published_text` gives it, once `check`
     passes that exact text and the spec's lock is held, before `deadline`,
-    a time on the running loop's clock (module docstring). `check`'s
-    refusal raises as it came, before any file is touched. A file that
+    a time on the running loop's clock (module docstring), and after the
+    `baselines` its `pixel_diff` checks name, every one of which must read
+    back as the script pins it. `check`'s refusal raises as it came, before
+    any file is touched, as does `ValueError` for a baseline that isn't a
+    `Screenshot` taken with the run's own scan. A file that
     failed, the lock's included, is `PublishWriteError`, which says whether
     the script was installed; any other reason nothing was published is
     `PublishError`."""
+    images = _images(script, baselines)
     _due(deadline)
     text = published_text(script)
     check(text)
-    await publish_text(at, script, text, deadline=deadline)
+    await _publish(at, script, text, deadline=deadline, images=images)
+
+
+def _images(script: CompiledScript, baselines: Baselines | None) -> dict[str, bytes]:
+    """The PNG of each `pixel_diff` of `script` that `baselines` has a crop
+    for, by the baseline's path below the spec root."""
+    if baselines is None:
+        return {}
+    for crop in baselines.crops.values():
+        if not (isinstance(crop, Screenshot) and crop.redactor is baselines.redactor):
+            raise ValueError("a baseline is a Screenshot taken with the run's own scan")
+    return {
+        f".compiled/baselines/{each.baseline}": baselines.crops[each.id].png
+        for each in script.assertions
+        if isinstance(each, PixelDiff) and each.id in baselines.crops
+    }
 
 
 async def publish_text(
     at: Publication, script: CompiledScript, text: str, *, deadline: float
 ) -> None:
     """Publish `text`, which holds `script`, as `publish` does once its text is
-    checked: `aqa heal apply` writes a text that keeps what the file held."""
+    checked, but writing and reading no baseline: `aqa heal apply` writes a
+    text that keeps what the file held."""
+    await _publish(at, script, text, deadline=deadline, images=None)
+
+
+async def _publish(
+    at: Publication,
+    script: CompiledScript,
+    text: str,
+    *,
+    deadline: float,
+    images: Mapping[str, bytes] | None,
+) -> None:
     lock = await _locked(at, deadline)
     try:
-        _replace(at, script, text, deadline)
+        _replace(at, script, text, deadline, images)
     except BaseException:
         _quietly(partial(os.close, lock))
         raise
@@ -221,10 +312,37 @@ def _due(deadline: float) -> None:
 
 
 def _replace(
-    at: Publication, script: CompiledScript, text: str, deadline: float
+    at: Publication,
+    script: CompiledScript,
+    text: str,
+    deadline: float,
+    images: Mapping[str, bytes] | None,
 ) -> None:
-    """Compare, then install: no `await`, so no cancellation lands in
-    between and nothing else on the loop runs."""
+    """Compare, then, unless `images` is None, save the baselines `images`
+    and read back every one `script` names, then install: no `await`, so no
+    cancellation lands in between and nothing else on the loop runs."""
+    _compare(at, script, text, baselines=bool(images))
+    left: list[str] = []
+    try:
+        if images is not None:
+            _due(deadline)
+            _save(at, images, left)
+            _read_back(at, script)
+        _install(at, text.encode(), deadline)
+    except PublishError as error:
+        error.left = tuple(left)
+        raise
+    except PublishWriteError as error:
+        if not error.installed:
+            error.left = tuple(left)
+        raise
+
+
+def _compare(
+    at: Publication, script: CompiledScript, text: str, *, baselines: bool
+) -> None:
+    """That what `script` was explored for is still what is there, and no
+    link is on the way, the baselines' folders included when `baselines`."""
     try:
         config = load_config(at.root / "config.yaml")
         spec = load_spec(at.spec, config)
@@ -242,14 +360,68 @@ def _replace(
     except SpecError:
         raise PublishError("the script doesn't load as written") from None
     # Again, as a link may have appeared while the lock was awaited.
-    _unlinked(at)
+    _unlinked(at, baselines=baselines)
     try:
         found = _found(at.target)
     except OSError:
         raise PublishWriteError(installed=False) from None
     if found != at.found:
         raise PublishError(_CHANGED)
-    _install(at, text.encode(), deadline)
+
+
+def _save(at: Publication, images: Mapping[str, bytes], left: list[str]) -> None:
+    """Put each of `images` at its path below the spec root (`_place`), then
+    force every folder on the way, the root's too, to disk."""
+    # Where a person's link to the root leads: below it, no link is followed.
+    root = at.root.resolve()
+    try:
+        for path, data in images.items():
+            _place(root, path, data, left)
+        for above in {tuple(path.split("/")[:-1]) for path in images}:
+            for depth in range(len(above) + 1):
+                with folder(root, above[:depth]) as handle:
+                    os.fsync(handle)
+    except OSError:
+        raise PublishWriteError(installed=False, baseline=True) from None
+
+
+def _place(root: Path, path: str, data: bytes, left: list[str]) -> None:
+    """Put `data` at `path` below `root`, reached through no link, its
+    folders made where missing: a temporary file beside it, forced, then
+    linked there, which fails if anything is there. Then `left` gains `path`,
+    or, when it is a file of the same bytes, it is kept as it is."""
+    *folders, leaf = path.split("/")
+    for depth, name in enumerate(folders):
+        with folder(root, folders[:depth]) as above, suppress(FileExistsError):
+            os.mkdir(name, dir_fd=above)
+    temporary = f".{leaf}.{os.urandom(8).hex()}.tmp"
+    with folder(root, folders) as handle:
+        remove = partial(os.unlink, temporary, dir_fd=handle)
+        try:
+            _write_new(temporary, data, within=handle)
+            os.link(temporary, leaf, src_dir_fd=handle, dst_dir_fd=handle)
+        except FileExistsError:
+            _quietly(remove)
+            if read_below(root, path) != data:
+                raise PublishError(_OTHER_BYTES) from None
+        except BaseException:
+            _quietly(remove)
+            raise
+        else:
+            left.append(path)
+            remove()
+
+
+def _read_back(at: Publication, script: CompiledScript) -> None:
+    """Read every baseline `script` names as strict replay reads it."""
+    for each in script.assertions:
+        if isinstance(each, PixelDiff):
+            try:
+                read_baseline(at.root.resolve(), each.baseline, each.baseline_sha256)
+            except PixelDiffRefusedError as error:
+                raise PublishError(
+                    f"a baseline didn't read back as the script pins it: {error}"
+                ) from None
 
 
 def _install(at: Publication, data: bytes, deadline: float) -> None:
@@ -290,10 +462,12 @@ def _install(at: Publication, data: bytes, deadline: float) -> None:
         raise PublishWriteError(installed=True) from None
 
 
-def _write_new(path: Path, data: bytes) -> None:
-    """Make `path` holding all of `data`, forced to disk. A write that
-    takes no byte is an error, as one that fails is."""
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+def _write_new(path: Path | str, data: bytes, *, within: int | None = None) -> None:
+    """Make `path`, in the open directory `within` when given, holding all of
+    `data`, forced to disk. A write that takes no byte is an error, as one
+    that fails is."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    handle = os.open(path, flags, 0o644, dir_fd=within)
     try:
         left = memoryview(data)
         while left:
@@ -340,15 +514,16 @@ def _found(target: Path) -> Found | None:
     return Found(digest, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
-def _first_link(at: Publication) -> Path | None:
+def _first_link(at: Publication, *, baselines: bool = False) -> Path | None:
     compiled, locks = at.target.parent, at.lock.parent
     root = (at.root,) if at.own_root else ()
-    places = (*root, compiled, at.target, locks.parent, locks, at.lock)
+    pictures = (at.baselines.parent, at.baselines) if baselines else ()
+    places = (*root, compiled, at.target, locks.parent, locks, at.lock, *pictures)
     return next((place for place in places if place.is_symlink()), None)
 
 
-def _unlinked(at: Publication) -> None:
-    if _first_link(at) is not None:
+def _unlinked(at: Publication, *, baselines: bool = False) -> None:
+    if _first_link(at, baselines=baselines) is not None:
         raise PublishError(
             "a directory or file explore publishes through became a link"
         )

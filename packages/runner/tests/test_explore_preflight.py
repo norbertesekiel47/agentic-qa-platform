@@ -291,21 +291,27 @@ UNKEPT = {
             ),
         ],
     ),
-    # Refused by name, never compiled as another check (ADR-0024's #327
-    # amendment).
+    # Exploring captures the pixel_diff's baseline, so only the probe check
+    # is refused (ADR-0024's #369 amendment).
     "a pixel_diff check": Unkept(
         plan_of(
             {
                 "subject": STATUS,
                 "claim": "looks as it did when it was reviewed",
-                "checks": [{"check": "pixel_diff", "target_meaning": STATUS}],
+                "checks": [
+                    {"check": "pixel_diff", "target_meaning": STATUS},
+                    {"check": "probe_equals_baseline", "probe": "count"},
+                ],
             }
         ),
-        SHOP,
+        SHOP.replace("expect:", "  probes: { count: GET /probe/count }\nexpect:"),
         ProjectConfig(),
         [
             "the plan has checks exploring can't keep",
-            "a1 (expect[0], pixel_diff): exploring can't compile a pixel_diff check yet",
+            (
+                "a2 (expect[0], probe_equals_baseline): exploring can't compile a "
+                "probe_equals_baseline check yet"
+            ),
         ],
     ),
     "a subject contract": Unkept(

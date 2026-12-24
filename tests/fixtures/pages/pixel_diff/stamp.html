@@ -1,0 +1,11 @@
+<style>
+    body { margin: 0; background: #ffffff; }
+    #stamp {
+        position: absolute; left: 40px; top: 40px; width: 240px; height: 160px;
+        box-sizing: border-box; border: 2px solid #333333; background: #eeeeee;
+        font: 20px sans-serif; text-align: center;
+    }
+    #seal { width: 60px; height: 60px; margin: 20px auto 12px; border-radius: 50%; background: #2e7d32; }
+</style>
+<div id="stamp" role="img" aria-label="Stamp"><div id="seal"></div>Paid in full</div>
+<button style="position: absolute; left: 40px; top: 240px" onclick="fetch('/write/save', {method: 'POST'})">Save</button>
