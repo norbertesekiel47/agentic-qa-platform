@@ -395,9 +395,21 @@ class HeldValue(StrictModel):
     value: Annotated[StrictStr, AfterValidator(_has_words)]
 
 
+# Words of the spec's goal or steps that a row holds, written as compared
+# (ADR-0025's #434 amendment).
+_RowText = Annotated[NonEmpty, Field(max_length=100), AfterValidator(_normalized)]
+
+
 class ByCss(_Locator):
+    """A CSS selector, and what each element it finds must hold: the value an
+    earlier step typed, or `holds_text`, words of the spec's own, in its own
+    text or in that of an element inside it (ADR-0025's #434 amendment, "a
+    row by the spec's own words"). The loader lets only a step's target hold
+    words, and admission checks that the spec's goal or steps say them."""
+
     css: _OneSelector
     holds_value: HeldValue | None = None
+    holds_text: _RowText | None = None
 
 
 _KINDS = ("role", "label", "placeholder", "testid", "css")
