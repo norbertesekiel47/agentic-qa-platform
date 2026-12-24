@@ -244,6 +244,46 @@ class RunningTests(unittest.TestCase):
             starts.running(), {place: manifest.REPO_ROOT / place for place in places}
         )
 
+    def test_a_copied_module_is_found_where_it_was_loaded_from(self) -> None:
+        """The copy comes first on the path of a process that only imports. Then the
+        module has no file at all."""
+        place = "bench/harness/metrics.py"
+        script = (
+            "import sys, types, pathlib, starts\n"
+            f"place = pathlib.Path({place!r})\n"
+            "others = {k: v for k, v in starts.modules().items() if k != place}\n"
+            f"root = pathlib.Path({str(manifest.REPO_ROOT)!r})\n"
+            "assert others and others == {k: root / k for k in others}, others\n"
+            "print(starts.modules()[place])\n"
+            "sys.modules['metrics'] = types.ModuleType('metrics')\n"
+            "print(starts.modules()[place])\n"
+        )
+        with tempfile.TemporaryDirectory() as name:
+            copy = Path(name).resolve() / "metrics.py"
+            shutil.copy(manifest.REPO_ROOT / place, copy)
+            found = subprocess.check_output(
+                [sys.executable, "-c", script],
+                cwd=copy.parent,
+                env=os.environ | {"PYTHONPATH": str(HARNESS)},
+                text=True,
+            )
+        self.assertEqual(found.splitlines(), [str(copy), "None"])
+
+    def test_this_repositorys_own_command_is_admitted(self) -> None:
+        """Every module that `run.py` loads, in a process that starts no run."""
+        script = (
+            "import sys, pathlib\n"
+            "sys.path.insert(0, 'bench/harness')\n"
+            "sys.argv = ['bench/harness/run.py']\n"
+            "import run, starts\n"
+            "typed = {'run.py': pathlib.Path(sys.argv[0])}\n"
+            "starts.admit(pathlib.Path('.'), typed)\n"
+            "print(*sorted(path.stem for path in starts.modules()))\n"
+        )
+        command = [sys.executable, "-c", script]
+        found = subprocess.check_output(command, cwd=manifest.REPO_ROOT, text=True)
+        self.assertLessEqual({"flags", "metrics", "run", "starts"}, set(found.split()))
+
 
 class RecordsTests(StartsTestCase):
     def test_every_record_is_read_in_order_committed_or_not(self) -> None:
