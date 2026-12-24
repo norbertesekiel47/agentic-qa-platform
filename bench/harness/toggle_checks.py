@@ -614,8 +614,8 @@ ADDRESSES = "/store/customers/me/addresses"
 def submit(session: MedusaSession, page: Page, button: str) -> None:
     """Click a form's button and settle, once the page's own `POST` has been answered.
 
-    Don't read the answer: the page drops the rest of its body, so Playwright would wait
-    for it for good.
+    Don't read the answer's body, or wait for `response.finished()`: the page drops the
+    rest of the body (LAB_NOTES, 2026-12-24).
     """
     path = urlsplit(page.url).path
 
