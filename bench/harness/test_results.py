@@ -682,6 +682,10 @@ class TestSplitTests(ResultsTestCase):
         said = self.refuses(self.ours, self.theirs)
         self.assertIn(f"{starts.STARTS}: a record of gone, ", said)
 
+    def test_a_report_without_the_money_that_its_plans_hash_is_of(self) -> None:
+        folder = self.edited(self.ours, lambda report: report.pop("money"))
+        self.assertIn("report.json: money: ", self.refuses(folder, self.theirs))
+
     def test_a_folder_of_records_that_the_guard_would_refuse(self) -> None:
         (self.root / "bench/results/starts/notes.txt").write_text("fake")
         self.assertIn(
