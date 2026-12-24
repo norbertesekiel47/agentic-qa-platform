@@ -200,7 +200,8 @@ class Designated(_Read):
 
 
 class FlakeReport(_Read):
-    """A full flake run that completed and exits 0."""
+    """What the report of a full flake run that completed and exits 0 says of itself.
+    A digest covers a receipt alone, so all the rest is the report's own word."""
 
     schema_version: Literal[1]
     kind: Literal["flake"]
@@ -426,8 +427,9 @@ def _flake_runs(
 def _recounted(
     given: Given[FlakeReport], split: Given[Report], planned: Roster
 ) -> FlakeRun:
-    """The flake run in `given`, once it is a full one of the split run's source. Its
-    figures are computed from its plan and its receipts, and none of its own is used."""
+    """The flake run in `given`, once its report says that it is a full one of the split
+    run's source, which doesn't prove it: an edited report can say so too. Its figures
+    are computed from its plan and its receipts, and none of its own is used."""
     path, report = given.path, given.report
     for name in ("commit", "tree", "hashes"):
         if getattr(report, name) != getattr(split.report, name):

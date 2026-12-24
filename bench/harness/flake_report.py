@@ -129,8 +129,8 @@ def figures(plan: Mapping[str, Any], receipts: Receipts) -> Json:
     - the receipts are those of each planned round, once and in order for each kind
       and spec, and no other;
     - each `clients_built` is the integer 0, and each time is finite and not negative.
-    It can't tell that the plan has all of the app's specs, or that a receipt's digest
-    is its own."""
+    It can't tell that the plan has all of the app's specs, that a receipt's digest is
+    its own, or that the plan and the receipts are all of one run."""
     _refuse_partial(plan, receipts)
     return {
         "flake": _flake(spec_replays(plan, receipts)),
