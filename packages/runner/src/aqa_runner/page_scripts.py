@@ -1,7 +1,8 @@
 """Scripts the browser session runs inside a page's documents: whether a
 frame's element is inside what a click lands in, or is transformed; a fill
-that never goes through the page's keyboard; whether a control received a
-click; and the refusal of service workers that every document runs first."""
+that never goes through the page's keyboard, and the kinds of element it
+fills; whether a control received a click; and the refusal of service workers
+that every document runs first."""
 
 # Whether `owner`, a frame's element, is inside what a click on `element`
 # lands in, run in the element's own frame, where both are. That is the
@@ -40,6 +41,23 @@ TRANSFORMED = """(owner) => {
     return false;
 }"""
 
+# The kinds of <input> `FILL` sets the value of, and those it types into.
+_KINDS = """
+    const set = ["color", "date", "time", "datetime-local", "month", "range", "week"];
+    const typed = ["", "email", "number", "password", "search", "tel", "text", "url"];
+"""
+
+# Whether `FILL` fills an element of this kind.
+FILLABLE = (
+    "(element) => {"
+    + _KINDS
+    + """
+    const input = element instanceof HTMLInputElement;
+    return (input && (set.includes(element.type) || typed.includes(element.type))) ||
+        element instanceof HTMLTextAreaElement || element.isContentEditable;
+}"""
+)
+
 # Fills a field with a value inside its own document, never through the
 # page's keyboard, and says whether it then holds the value. Like
 # Playwright's fill (1.63's injected script): text goes into the text kinds
@@ -48,9 +66,10 @@ TRANSFORMED = """(owner) => {
 # `beforeinput` or key events); the date-like kinds of <input> take the
 # value as set. A field whose page changes the value as it goes in (a mask)
 # reads back otherwise, and counts as not filled.
-FILL = """(element, value) => {
-    const set = ["color", "date", "time", "datetime-local", "month", "range", "week"];
-    const typed = ["", "email", "number", "password", "search", "tel", "text", "url"];
+FILL = (
+    "(element, value) => {"
+    + _KINDS
+    + """
     if (element instanceof HTMLInputElement && set.includes(element.type)) {
         element.focus();
         element.value = value;
@@ -77,6 +96,7 @@ FILL = """(element, value) => {
     else document.execCommand("insertText", false, value);
     return (element.isContentEditable ? element.textContent : element.value) === value;
 }"""
+)
 
 # Listens for a click event sent to `control`, from the first place one passes,
 # so nothing the page does later keeps it from being heard, but for a listener

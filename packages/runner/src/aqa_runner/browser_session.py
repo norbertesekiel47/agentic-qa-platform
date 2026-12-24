@@ -624,7 +624,7 @@ class BrowserSession:
     async def resolve(
         self,
         target: Target,
-        use: Literal["click", "action", "assertion"],
+        use: StepUse | Literal["assertion"],
         *,
         every: bool = ...,
     ) -> Resolved | Unresolved: ...
