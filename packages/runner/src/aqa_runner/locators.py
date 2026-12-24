@@ -228,11 +228,13 @@ def _holding_each(found: PlaywrightLocator, texts: Sequence[str]) -> PlaywrightL
 
 
 def in_its_row(found: PlaywrightLocator, locator: Locator) -> PlaywrightLocator:
-    """Of the elements `locator` `found`, when its scope holds a row's text,
-    only those in no row inside that one (ADR-0025's #434 amendment): the
-    nearest element around each that the scope's css matches holds every run
-    too. The scope being the one element there that does, it is the scope, and
-    not a row of the same css inside it, such as a reply in a comment."""
+    """The one element `locator` `found`, when its scope holds a row's text,
+    only if it is in no row inside that one (ADR-0025's #434 amendment): the
+    nearest element around it that the scope's css matches holds every run too.
+    The scope being the one element there that does, it is the scope, and not a
+    row of the same css inside it, such as a reply in a comment. Ask it of an
+    element found alone: of one in the row and one in a row inside it, nothing
+    says which is meant."""
     scope = locator.scope
     if not isinstance(scope, ByCss) or scope.holds_text is None:
         return found
@@ -388,7 +390,6 @@ async def _match(
     query = await _scoped(root, locator, held, hidden=negative)
     if isinstance(query, str):
         return query
-    query = in_its_row(query, locator)
     if negative:
         # A negative check counts what is on screen: a role locator sees past
         # the accessibility tree (aria-hidden), and only visible matches
@@ -399,9 +400,9 @@ async def _match(
     count = await query.count()
     if count != 1:
         return _miss(count)
-    found = await query.element_handles()
+    found = await in_its_row(query, locator).element_handles()
     if len(found) != 1:
-        # The page changed between the two calls.
+        # The page changed between the two calls, or the one is in another row.
         for element in found:
             await element.dispose()
         return _miss(len(found))

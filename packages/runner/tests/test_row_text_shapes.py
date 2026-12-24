@@ -200,16 +200,28 @@ def found_later(says: str, first: str, *later: str, nth: int = 0) -> list[object
 HELLO: Final = "Delete the comment from Alice that says hello world."
 
 
-def test_a_row_in_the_named_row_is_another_row_from_the_start() -> None:
-    def thread(button: str) -> str:
-        carols = comment("Carol", "welcome", of("carol"))
-        alices = comment("Alice", "hello world", button, carols)
-        return page(alices, around=COMMENTS)
+def test_a_row_and_one_inside_it_each_with_the_button_is_drift_or_refused() -> None:
+    # Nothing on a page says which of the two the words name.
+    carols = comment("Carol", "welcome", of("carol"))
+    thanks = comment("Alice", "thanks", of("alice"))
+    alone = page(comment("Alice", "hello world", of("alice")), around=COMMENTS)
+    replied, only_the_reply = (
+        page(comment("Alice", "hello world", button, carols), around=COMMENTS)
+        for button in (of("alice"), "")
+    )
+    in_bobs = page(comment("Bob", "hello world", of("bob"), thanks), around=COMMENTS)
 
-    assert found_later(HELLO, thread(of("alice")), thread("")) == [
+    first = alone.replace("<section>", f"<section>{comment('Bob', 'nice', of('bob'))}")
+    assert found_later(
+        HELLO, first, alone, replied, only_the_reply, in_bobs, nth=1
+    ) == [
         "alice",
+        "alice",
+        ("ambiguous",),
         ("no match",),
+        ("ambiguous",),
     ]
+    refused(replied, 0, (HELLO,))
 
 
 def test_a_row_no_css_tells_from_a_box_inside_it_is_refused() -> None:
@@ -506,8 +518,9 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
         "alice",
         "bob",
     ),
-    # A row in a row: the named one in another, whose words are then its own
-    # and the named one's, and one of another tag or class in the named one.
+    # A row in a row: the named one, with no button now, in another, whose words
+    # are then its own and the named one's; and one of another tag or class in
+    # the named one.
     "the-named-row-in-another-row": (
         HELLO,
         page(
@@ -521,7 +534,7 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
                 "Bob",
                 "hello world",
                 of("bob"),
-                comment("Alice", "thanks", of("alice")),
+                comment("Alice", "thanks", ""),
             ),
             around=COMMENTS,
         ),
