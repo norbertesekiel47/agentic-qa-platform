@@ -253,6 +253,31 @@ FORM: Final = (
     "<form onsubmit=\"event.preventDefault(); fetch('/did/send', "
     f"{{ method: 'POST' }})\">{EMAIL}<button>Send</button></form>"
 )
+# Controls with two parts, each of which takes a click on the control.
+PHOTO: Final = (
+    '<img alt="Photo" width="40" height="40" '
+    'src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==">'
+)
+BUY_WITH_PARTS: Final = (
+    f'<button type="button" data-sends="buy">{PHOTO} '
+    '<span id="caption">Buy now</span></button>'
+)
+MUG: Final = f'<a href="#mug" data-sends="mug">{PHOTO}<h2>Blue mug</h2></a>'
+ARTICLE: Final = (
+    '<a href="#read" data-sends="read"><h2>Flaky tests</h2><p>Treat them so</p></a>'
+)
+ROLE_BUTTON_WITH_PARTS: Final = (
+    '<div role="button" tabindex="0" data-sends="buy"><b id="caption">Buy now</b>'
+    "<p>Treat them so</p></div>"
+)
+SHADOW_BUTTON_WITH_PARTS: Final = (
+    '<div id="host"><template shadowrootmode="open"><button type="button" '
+    "onclick=\"fetch('/did/buy', { method: 'POST' })\"><slot></slot></button>"
+    '</template><b id="caption">Buy now</b><p>Treat them so</p></div>'
+)
+BY_CAPTION: Final = [css("#caption")]
+PICKS_THE_PHOTO: Final = rebinding("img", "Photo")
+PICKS_THE_WORDS: Final = rebinding("paragraph", "Treat them so")
 SAVE: Final = '<button type="button" id="save" data-sends="save">Save all</button>'
 BY_SAVE: Final = [by_role("button", "Save"), css("#save")]
 # A wizard whose steps were each "Continue", now on the page together, renamed: the
@@ -409,6 +434,57 @@ PRESSED_BY_ANOTHER_STEP: Final = {
         ),
         (PICKS_SAVE, PICKS_SAVE),
     ),
+    # Neither of two parts is in the other, and a click on either presses both's.
+    "a-part-of-a-button": Case(
+        BUY_WITH_PARTS, then_the_other(OLD, BY_CAPTION), (PICKS_THE_PHOTO,)
+    ),
+    "a-part-of-a-button-from-a-side-effect": Case(
+        BUY_WITH_PARTS,
+        script(
+            click("own", effect=True),
+            click("other", effect=True),
+            own=[by_role("img", "Picture"), css("main button img")],
+            other=BY_CAPTION,
+        ),
+        (PICKS_THE_PHOTO,),
+    ),
+    "a-picture-in-a-link": Case(
+        MUG,
+        then_the_other([by_role("img", "Picture")], [by_role("heading", "Blue mug")]),
+        (PICKS_THE_PHOTO,),
+    ),
+    "a-paragraph-in-a-link": Case(
+        ARTICLE,
+        then_the_other(OLD, [{"scope": css("a"), "css": "h2"}]),
+        (PICKS_THE_WORDS,),
+    ),
+    "a-part-of-a-link-clicked-before": Case(
+        ARTICLE,
+        script(
+            click("other", effect=True), click("own"), own=OLD, other=[css("main h2")]
+        ),
+        (PICKS_THE_WORDS,),
+        at=2,
+        sent=("read",),
+    ),
+    "two-parts-of-a-link-both-drifted": Case(
+        ARTICLE,
+        script(
+            click("own"),
+            click("other"),
+            own=OLD,
+            other=[by_role("heading", "Slow tests")],
+        ),
+        (PICKS_THE_WORDS, rebinding("heading", "Flaky tests")),
+        at=2,
+        sent=("read",),
+    ),
+    "a-part-of-a-role-button": Case(
+        ROLE_BUTTON_WITH_PARTS, then_the_other(OLD, BY_CAPTION), (PICKS_THE_WORDS,)
+    ),
+    "a-part-slotted-in-a-shadow-button": Case(
+        SHADOW_BUTTON_WITH_PARTS, then_the_other(OLD, BY_CAPTION), (PICKS_THE_WORDS,)
+    ),
     # The two steps have one list, and only the second is a side effect.
     "a-wizards-side-effect-step": Case(
         WIZARD, then_the_other(BY_CONTINUE, BY_CONTINUE), (PICKS_ORDER, PICKS_ORDER)
@@ -419,10 +495,22 @@ RADIOS: Final = (
     '<label id="slow"><input type="radio" name="speed">Slow</label>'
     '<label><input type="radio" name="speed" data-sends="fast">Fast one</label>'
 )
-ROLE_BUTTON: Final = (
-    '<div role="button" tabindex="0" data-sends="buy" '
-    "onkeydown=\"if (event.key === 'Enter') click()\">Buy now</div>"
+# A combobox whose Enter picks an option, and the focus stays in its field.
+COMBOBOX: Final = (
+    EMAIL.replace(
+        "<input",
+        "<input role=combobox onkeydown=\"event.key === 'Enter' && ada.click()\"",
+    )
+    + '<div role="listbox"><div role="option" id="ada" data-sends="ada">Ada</div></div>'
 )
+
+
+def answering(role: str, key: str = "Enter") -> str:
+    """An element with `role`, which its page's script clicks on `key`."""
+    return (
+        f'<div role="{role}" tabindex="0" data-sends="buy" '
+        f"onkeydown=\"if (event.key === '{key}') click()\">Buy now</div>"
+    )
 
 
 def then_pressing(key: str, html: str, role: str, name: str) -> Case:
@@ -441,7 +529,29 @@ def then_pressing(key: str, html: str, role: str, name: str) -> Case:
 CLICKED_BY_A_KEY: Final = {
     "enter-on-a-button": then_pressing("Enter", BUY, "button", "Buy now"),
     "enter-on-a-link": then_pressing("Shift+Enter", BUY_LINK, "link", "Buy now"),
-    "enter-on-a-role": then_pressing("Enter", ROLE_BUTTON, "button", "Buy now"),
+    "enter-on-a-role": then_pressing("Enter", answering("button"), "button", "Buy now"),
+    "enter-on-a-menu-item": then_pressing(
+        "Enter", answering("menuitem"), "menuitem", "Buy now"
+    ),
+    "enter-on-an-option": then_pressing(
+        "Enter", answering("option"), "option", "Buy now"
+    ),
+    "enter-on-a-tab": then_pressing("Enter", answering("tab"), "tab", "Buy now"),
+    "space-on-a-switch": then_pressing(
+        "Space", answering("switch", " "), "switch", "Buy now"
+    ),
+    "enter-in-a-combobox": Case(
+        COMBOBOX,
+        script(
+            click("own"),
+            FILL,
+            press("Enter", effect=True),
+            own=[by_role("option", "Ada L")],
+            email=BY_EMAIL,
+        ),
+        (rebinding("option", "Ada"),),
+        why=OF_A_KEY,
+    ),
     "space-on-a-button": then_pressing("Space", BUY, "button", "Buy now"),
     "space-on-a-checkbox": then_pressing(
         " ", NEWS + NEWS_LABEL, "checkbox", "Subscribe"
@@ -589,6 +699,12 @@ HEALED: Final = {
         [by_role("combobox", "Sizes"), css("#size")],
         rebinding("combobox", "Size"),
         "size",
+    ),
+    "a-part-of-another-link": Case(
+        ARTICLE + MUG,
+        then_the_other(OLD, [by_role("heading", "Blue mug")]),
+        (PICKS_THE_WORDS,),
+        sent=("read", "mug"),
     ),
     "one-target-twice": Case(
         SAVE,
@@ -955,14 +1071,15 @@ def test_a_replay_safe_click_after_a_side_effect_through_one_target_is_refused(
     assert lines(run.record, 2) == []
 
 
-# What the rule leaves: a wrong pick that the run still takes, with a second `POST`.
+# What the rule leaves, as far as it has a test: a wrong pick that the run still
+# takes, with a second `POST`. ADR-0025's #442 amendment names the rest.
 
 
 def test_a_page_whose_own_shortcut_clicks_the_pick_gets_a_second_press(
     tmp_path: Path,
 ) -> None:
-    # Residual 1 of 4 (#476): the key clicks nothing by itself, and nothing the
-    # script says shows that the page's script does.
+    # Left (#476): the key clicks nothing by itself, and nothing the script says
+    # shows that the page's script does.
     shortcut = (
         NEWS + NEWS_LABEL + "<script>addEventListener('keydown', (event) => "
         "{ if (event.key === 's') news.click(); });</script>"
@@ -985,7 +1102,7 @@ def test_a_page_whose_own_shortcut_clicks_the_pick_gets_a_second_press(
 def test_a_replay_safe_enter_presses_a_forms_picked_button_again(
     tmp_path: Path,
 ) -> None:
-    # Residual 2 of 4: the script says that its Enter changes nothing.
+    # Left: the script says that its Enter changes nothing.
     submitting = script(click("own"), FILL, press("Enter"), own=GONE, email=BY_EMAIL)
 
     still_healed(
@@ -994,10 +1111,34 @@ def test_a_replay_safe_enter_presses_a_forms_picked_button_again(
     )
 
 
+@pytest.mark.parametrize("key", ["Enter", "Space"])
+def test_a_replay_safe_key_presses_the_pick_that_has_the_focus_again(
+    tmp_path: Path, key: str
+) -> None:
+    # Left: the script says that its key changes nothing, and the click left the
+    # focus on the button, as explore's click did on another one.
+    going_on = script(click("own"), press(key), own=GONE)
+
+    still_healed(tmp_path, Case(BUY, going_on, (PICKS_BUY,), sent=("buy", "buy")))
+
+
+def test_two_parts_of_a_card_that_takes_their_clicks_both_press_it(
+    tmp_path: Path,
+) -> None:
+    # Left: the card has no kind or role that says so, and no read of the page
+    # shows its handler.
+    card = '<div data-sends="plan"><h2>Pro plan</h2><p>Treat them so</p></div>'
+    choosing = then_the_other(OLD, [by_role("heading", "Pro plan")])
+
+    still_healed(
+        tmp_path, Case(card, choosing, (PICKS_THE_WORDS,), sent=("plan", "plan"))
+    )
+
+
 def test_a_wizards_two_side_effect_steps_with_one_list_press_one_button_twice(
     tmp_path: Path,
 ) -> None:
-    # Residual 3 of 4: the anchor passes both, since the list that named two
+    # Left: the anchor passes both, since the list that named two
     # buttons finds one, and the script itself makes two clicks through that list.
     continuing = script(
         click("own", effect=True),
@@ -1015,7 +1156,7 @@ def test_a_wizards_two_side_effect_steps_with_one_list_press_one_button_twice(
 def test_a_locator_that_finds_two_at_the_look_and_one_later_presses_the_pick_again(
     tmp_path: Path,
 ) -> None:
-    # Residual 4 of 4: the page changes between the look and the other step.
+    # Left: the page changes between the look and the other step.
     twins = (
         f'{BUY}<button type="button" id="on" onclick="twin.remove()">Continue</button>'
         '<button type="button" id="twin">Buy it</button>'

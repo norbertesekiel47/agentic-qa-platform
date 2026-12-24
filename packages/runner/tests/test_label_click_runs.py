@@ -1125,7 +1125,7 @@ OF_ANOTHER_CLICK: Final = (
     "a repair rebound this step's target to an element whose click may press what "
     "another click of the script presses, so the step did not run"
 )
-# As above, for the newsletter's checkbox shown.
+# As `PRESSED_AGAIN`, for the newsletter's checkbox shown.
 PRESSED_AGAIN_SHOWN: Final = [
     pytest.param(two_clicks(GENERATED), id="as-generated"),
     pytest.param(two_clicks(STRAY), id="its-label"),

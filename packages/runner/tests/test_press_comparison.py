@@ -36,7 +36,17 @@ PAGE: Final = """
 <a id="link" href="#x"><strong id="in-link">Terms</strong></a>
 <div id="card">Plan <button type="button" id="button">Choose</button></div>
 <label id="sized" for="size">Size</label><select id="size"><option>S</select>
-<details id="details"><summary id="summary">More</summary></details>
+<details id="details"><summary id="summary"><b id="more">More</b>
+    <i id="arrow">open</i></summary></details>
+<button type="button" id="buy"><img id="cart" alt="cart"> <b id="price">$5</b></button>
+<a id="product" href="#mug"><img id="photo" alt="mug"><strong id="name">Mug</strong></a>
+<map name="plan"><area id="room" href="#room"></map>
+<div role="menuitem" id="item"><i id="icon">x</i> <b id="command">Archive</b></div>
+<div role="button" id="tile"><p id="words-of-tile">Plan</p>
+    <button type="button" id="first">1</button>
+    <button type="button" id="second">2</button></div>
+<div id="fancy"><template shadowrootmode="open"><button type="button" id="in-fancy">
+    <slot></slot></button></template><i id="before">x</i><b id="after">Buy</b></div>
 <form id="form"><input id="field" name="parentNode"><input type="hidden" name="matches">
     </form>
 <input type="checkbox" id="news">
@@ -49,14 +59,25 @@ PAGE: Final = """
 IDS: Final = (
     *("link", "in-link", "card", "button", "sized", "size", "details", "summary"),
     *("form", "field", "news", "box", "words", "word", "wrap", "wrapped"),
-    *("host", "shadow-label", "in-shadow", "slotted"),
+    *("host", "shadow-label", "in-shadow", "slotted", "more", "arrow", "buy", "cart"),
+    *("price", "product", "photo", "name", "room", "item", "icon", "command"),
+    *("tile", "words-of-tile", "first", "second"),
+    *("fancy", "in-fancy", "before", "after"),
 )
-# Each two of these are one inside the other, or a label's own control.
+# Each two of these are one inside the other, a label and its control, or parts of
+# one control.
 TOGETHER: Final = (
     {"link", "in-link"},
     {"card", "button"},
     {"sized", "size"},
-    {"details", "summary"},
+    {"details", "summary", "more", "arrow"},
+    {"buy", "cart", "price"},
+    {"product", "photo", "name"},
+    {"room"},
+    {"item", "icon", "command"},
+    {"tile", "words-of-tile", "first"},
+    {"tile", "words-of-tile", "second"},
+    {"fancy", "in-fancy", "before", "after"},
     {"form", "field"},
     {"news", "box", "words", "word"},
     {"wrap", "wrapped"},
@@ -150,6 +171,13 @@ KINDS: Final[dict[str, set[keys.ClickingKey]]] = {
         ARROW,
     },
     answering("button", "Enter", " "): {ENTER, SPACE},
+    **{
+        answering(role, "Enter", " "): {ENTER, SPACE}
+        for role in (
+            *("menuitem", "menuitemcheckbox", "menuitemradio", "option"),
+            *("tab", "treeitem", "switch"),
+        )
+    },
     answering("link", "Enter"): {ENTER},
     answering("checkbox", " "): {SPACE},
     answering("Radio", " ", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"): {
