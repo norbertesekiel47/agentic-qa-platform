@@ -420,10 +420,11 @@ def _guarded(
             raise ValueError("--rerun-reason: only with --split test")
         return _clean(args, tools), ()
     with starts.refusing():
+        starts.admit(args.root, args.typed)
         if args.case or args.spec:
             raise ValueError("--case and --spec: the test split runs whole")
         source = _clean(args, tools)
-        return source, starts.guard(args.root, args.app, args.rerun_reason)
+        return source, starts.guard(args.root, args.out, args.app, args.rerun_reason)
 
 
 def _clean(args: argparse.Namespace, tools: Tools) -> Source:
@@ -475,7 +476,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run an app's dev or test split through aqa run's path and score it."
     )
-    parser.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
+    parser.add_argument("--root", type=Path)
     parser.add_argument("app")
     parser.add_argument("--split", type=_split, required=True, metavar="dev|test")
     parser.add_argument("--max-usd", type=_amount, required=True, metavar="USD")
@@ -502,6 +503,9 @@ def main(
     typed = sys.argv[1:] if argv is None else argv
     args = _parser().parse_args(typed)
     args.command = shlex.join([sys.argv[0], *typed])
+    # What the test split refuses an absolute path in: the default isn't typed.
+    args.typed = {"run.py": Path(sys.argv[0]), "--root": args.root, "--out": args.out}
+    args.root = args.root or manifest.REPO_ROOT
     key = os.environ.get(KEY_VARIABLE)
     if not key:
         print(

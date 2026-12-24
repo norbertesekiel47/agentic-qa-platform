@@ -6,17 +6,21 @@ under bench/results/starts/, finished or not. A second run needs a reason, and
 exactly one of two commands at once gets the record. A refusal is a ValueError that
 names a path, an app or an option, never a value."""
 
+import inspect
 import json
 import os
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from itertools import groupby
 from pathlib import Path
+from types import ModuleType
 from typing import Annotated, Any, Final, Literal
 from uuid import uuid4
 
+import aqa_core
+import aqa_runner
 import freeze
 import manifest
 from aqa_core.unlinked import Unread, folder, read_below
@@ -24,6 +28,7 @@ from pilot import Source
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 from run_inputs import split_cases
 from run_report import plan_hash, stamp
+from toggle import HARNESS
 
 STARTS: Final = Path("bench/results/starts")
 # The manifest's version, from its own file name: v1 of manifest.v1.json.
@@ -139,6 +144,20 @@ def record_of(plan: dict[str, Any], among: Iterable[StartRecord]) -> StartRecord
     return next((each for each in among if each.plan == wanted), None)
 
 
+def running() -> Mapping[Path, Path]:
+    """The code that makes a run's numbers: where each part of it is in a checkout,
+    and where this process loaded it from."""
+    return {
+        HARNESS: Path(__file__).resolve().parent,
+        Path("packages/runner/src/aqa_runner"): _loaded(aqa_runner),
+        Path("packages/core/src/aqa_core"): _loaded(aqa_core),
+    }
+
+
+def _loaded(package: ModuleType) -> Path:
+    return Path(inspect.getfile(package)).resolve().parent
+
+
 def read_source(root: Path, out: Path) -> Source:
     """`pilot.git_source`, except that the start record of a run at HEAD doesn't make
     the tree dirty. Without that, two apps could never share a commit: the first one's
@@ -147,22 +166,43 @@ def read_source(root: Path, out: Path) -> Source:
     One `git status` lists every change, so a record that appears while this reads
     can't look like one."""
     here, there = root.resolve(), out.resolve()
-    starts = here / STARTS
     # Git leaves `out` out of the status, which would hide a deleted record.
-    if starts.is_relative_to(there) or there.is_relative_to(starts):
+    if _inside(here / STARTS, there) or _inside(there, here / STARTS):
         raise ValueError(f"--out: it can't hold {STARTS} or be inside it")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-    def git(*args: str) -> bytes:
-        return subprocess.check_output(["git", *args], cwd=root, env=env)
-
     inside = there.is_relative_to(here)
     outside = [f":(exclude,literal){there.relative_to(here)}"] if inside else []
-    listed = ("status", "--porcelain", "-z", "--untracked-files=all", "--", ".")
-    changes = [each for each in git(*listed, *outside).split(b"\0") if each]
-    commit, tree = git("rev-parse", "HEAD", "HEAD^{tree}").decode().split()
-    dirty = not all(_is_start(root, os.fsdecode(each), commit) for each in changes)
+    listed = ("--porcelain", "--untracked-files=all", "--", ".")
+    changes = _listed(root, "status", *listed, *outside)
+    commit, tree = _git(root, "rev-parse", "HEAD", "HEAD^{tree}").decode().split()
+    dirty = not all(_is_start(root, each, commit) for each in changes)
     return Source(commit, tree, dirty)
+
+
+def _git(root: Path, *args: str) -> bytes:
+    """What Git prints at `root`, without inherited GIT_* variables: GIT_DIR would
+    outrank `root`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.check_output(["git", *args], cwd=root, env=env)
+
+
+def _listed(root: Path, command: str, *args: str) -> list[str]:
+    """The entries of a Git command that can end each one with a NUL."""
+    entries = _git(root, command, "-z", *args).split(b"\0")
+    return [os.fsdecode(each) for each in entries if each]
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return any(_same(each, folder) for each in (path, *path.parents))
+
+
+def _same(one: Path, other: Path) -> bool:
+    """Whether the file system takes two paths for one. A name that isn't there yet
+    is compared whatever its case, since a disk may not tell two spellings apart."""
+    try:
+        return one.samefile(other)
+    except (FileNotFoundError, NotADirectoryError):
+        names = one.name.casefold(), other.name.casefold()
+        return names[0] == names[1] and _same(one.parent, other.parent)
 
 
 def _is_start(root: Path, change: str, commit: str) -> bool:
@@ -186,8 +226,77 @@ def refusing() -> Iterator[None]:
         raise ValueError(f"--split test: {shown}") from None
 
 
-def guard(root: Path, app: str, reason: str | None) -> tuple[StartRecord, ...]:
-    """`app`'s earlier runs, once both hashes match and it may run (again)."""
+def admit(root: Path, typed: Mapping[str, Path | None]) -> None:
+    """Refuse code that isn't `root`'s own, before anything of `root` is read, and an
+    absolute path among those `typed`, by their option."""
+    for place, loaded in running().items():
+        if loaded != root.resolve() / place:
+            raise ValueError(
+                f"{place}: the code that runs isn't that of --root, so the commit "
+                "in the report wouldn't be the one that made the numbers"
+            )
+    for option, path in typed.items():
+        if path is not None and path.is_absolute():
+            raise ValueError(
+                f"{option}: must be a relative path, since the command is published "
+                "as typed"
+            )
+
+
+def _merged(root: Path) -> None:
+    """Refuse a start record that Git holds and this checkout doesn't: one of HEAD's
+    that is gone from the disk, or one that another branch or tag has.
+
+    Other refs don't count. Some are a tool's snapshots of the working tree (Codex
+    keeps such), which hold records that nobody has committed yet."""
+    ours = _held(root, "HEAD")
+    for entry in sorted(ours):
+        name = entry.partition("\t")[2]
+        if not (root / name).is_file():
+            raise ValueError(f"HEAD: its start record {name} isn't on disk")
+    kinds = ("refs/heads", "refs/remotes", "refs/tags")
+    listed = _git(root, "for-each-ref", "--format=%(refname)", *kinds)
+    for ref in listed.decode().splitlines():
+        if not _held(root, ref) <= ours:
+            raise ValueError(
+                f"{ref}: it has a start record that HEAD doesn't, so merge it first"
+            )
+
+
+def _held(root: Path, ref: str) -> set[str]:
+    """The mode, blob and path of each start record that `ref` has."""
+    return set(_listed(root, "ls-tree", "-r", ref, STARTS.as_posix()))
+
+
+def _shown(root: Path, out: Path) -> None:
+    """Refuse what a clean `git status` can hide: a file whose changes Git was told
+    not to show, one that `out` took the place of, and a hash file that Git ignores.
+
+    Once nothing is hidden, each tracked file on disk is HEAD's."""
+    tracked = set()
+    for entry in _listed(root, "ls-files", "-v"):
+        tag, _, name = entry.partition(" ")
+        if tag != "H":
+            raise ValueError(
+                f"{name}: Git was told not to show its changes (skip-worktree or "
+                "assume-unchanged)"
+            )
+        tracked.add(name)
+    for path in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+        if path.as_posix() not in tracked:
+            raise ValueError(f"{path}: not committed")
+    here, there = root.resolve(), out.resolve()
+    if any((here / name).is_relative_to(there) for name in tracked):
+        raise ValueError("--out: a path that Git tracks, or a folder with such a file")
+
+
+def guard(
+    root: Path, out: Path, app: str, reason: str | None
+) -> tuple[StartRecord, ...]:
+    """`app`'s earlier runs, once nothing is hidden, both hashes match and it may run
+    (again)."""
+    _merged(root)
+    _shown(root, out)
     if manifest.check(root):
         raise ValueError(
             f"{manifest.SPLIT_HASH}: missing, or not the hash of {manifest.MANIFEST} "

@@ -143,6 +143,7 @@ class Report(_Read):
     specs: Specs
     hashes: dict[Input, Hash]
     models: dict[str, Model]
+    money: dict[str, object]  # the plan's, whose hash finds the start record
     price_map: str
     machine: Machine
     freeze: Freeze
@@ -337,6 +338,13 @@ def gathered(root: Path, folders: Sequence[Path]) -> Json:
     if missing and split == "test":
         raise ValueError(
             f"{', '.join(missing)}: has test cases, and no report was given"
+        )
+    started = {each.app for each in records if each.manifest == starts.VERSION}
+    strangers = sorted(started - {run.app for run in runs})
+    if strangers:
+        raise ValueError(
+            f"{starts.STARTS}: a record of {', '.join(strangers)}, and no report was "
+            "given"
         )
     return _document(runs, missing, records)
 
