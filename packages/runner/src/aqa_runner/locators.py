@@ -207,18 +207,17 @@ def css_query(root: Page | PlaywrightLocator, locator: ByCss) -> PlaywrightLocat
     through `internal:has-text`, as `Locator.filter(has_text=...)` sends
     one, since a Python pattern can't carry the u flag.
 
-    When it holds a row's text, only those that hold it in their own text or
-    in that of one element inside them, by the same match (ADR-0025's #434
-    amendment). Playwright joins the text of elements that touch with nothing
-    between, so across the whole row a name's last word and the next
-    element's first would be one word."""
+    When it holds a row's text, only those that hold every run of it, each in
+    their own text or in that of one element inside them, by the same match
+    (ADR-0025's #434 amendment). Playwright joins the text of elements that
+    touch with nothing between, so across the whole row a name's last word and
+    the next element's first would be one word."""
     found = root.locator(f"css={locator.css}")
     if locator.holds_value is not None:
         found = found.locator(f"internal:has-text={holding(locator.holds_value.value)}")
-    if locator.holds_text is not None:
+    for words in locator.holds_text or ():
         inside = found.page.locator("css=:scope, *")
-        words = f"internal:has-text={holding(locator.holds_text)}"
-        found = found.filter(has=inside.locator(words))
+        found = found.filter(has=inside.locator(f"internal:has-text={holding(words)}"))
     return found
 
 

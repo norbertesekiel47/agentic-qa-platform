@@ -206,8 +206,8 @@ def accepted(
 
 
 def _not_the_specs(script: CompiledScript, spec: Spec) -> Iterator[str]:
-    """Each row's text of `script` that neither `spec`'s goal nor one of its
-    steps holds as whole words (`has_text`; ADR-0025's #434 amendment): a row
+    """Each run of a row's text in `script` that neither `spec`'s goal nor one of
+    its steps holds as whole words (`has_text`; ADR-0025's #434 amendment): a row
     is found by what the spec's author called it, never by words a page chose
     or an edit to the script brought. No problem quotes one."""
     said = (spec.frontmatter.goal, *spec.frontmatter.steps)

@@ -674,15 +674,19 @@ def test_a_later_page_ends_in_the_named_row_or_in_drift(
         app.seen.clear()
         return replayed(app, tmp_path / name, compiled, html, steps=(says,))
 
+    def presses_the_named_row(run: fx.Run) -> None:
+        assert run.result.steps[-1].outcome == "completed"
+        [pressed] = presses(app.seen)
+        assert pressed.replace("-", " ") in says.lower()
+
+    presses_the_named_row(replays("first", first))
+    again = replays("later", html)
+    if miss is None:
+        presses_the_named_row(again)
+    else:
+        assert presses(app.seen) == []
+        drifted(app, again, miss)
     assert [scopes(each) for each in locators] == [written]
-    for name, shown in {"first": first, "later": html}.items():
-        run = replays(name, shown)
-        if name == "later" and miss is not None:
-            drifted(app, run, miss)
-        else:
-            assert run.result.steps[-1].outcome == "completed"
-            [pressed] = presses(app.seen)
-            assert pressed.replace("-", " ") in says.lower()
 
 
 @pytest.mark.parametrize(

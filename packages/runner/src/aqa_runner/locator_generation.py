@@ -787,7 +787,7 @@ async def _by_row_text(
             holding = zip(ancestors, rows, strict=False)
             found = [css for each, row in holding if marked in row for css in each]
             for css in dict.fromkeys(found):
-                if not tried.drop(scope := ByCss(css=css, holds_text=run)):
+                if not tried.drop(scope := ByCss(css=css, holds_text=(run,))):
                     yield scope
 
     return list(islice(scopes(), trial.tries))

@@ -542,12 +542,13 @@ def _held(script: CompiledScript) -> Iterator[tuple[str, str, HeldValue]]:
 
 
 def row_texts(script: CompiledScript) -> Iterator[tuple[str, str, str]]:
-    """Each row's text `script` finds a target by, a css locator's
-    `holds_text` at any level, with the target's name and its key. Public so
-    admission can hold each to the spec's words (ADR-0025's #434 amendment)."""
+    """Each run of words `script` finds a target's row by, every one of a css
+    locator's `holds_text` at any level, with the target's name and its key.
+    Public so admission can hold each to the spec's words (ADR-0025's #434
+    amendment)."""
     for name, where, level in _css_levels(script):
-        if level.holds_text is not None:
-            yield name, f"{where}.holds_text", level.holds_text
+        for index, words in enumerate(level.holds_text or ()):
+            yield name, f"{where}.holds_text[{index}]", words
 
 
 def _read_by_row_text(script: CompiledScript) -> Iterator[str]:
