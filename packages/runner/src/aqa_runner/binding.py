@@ -228,7 +228,7 @@ SCRIPT = """(() => {
         if (verb === "control") return controlOf(root);
         if (verb === "presses") {
             const control = held.get(token);
-            return root === control ||
+            return holds(control, root) ||
                 labelsOf(control).some((l) => holds(l, root) || holds(root, l)) ? [root] : [];
         }
         if (verb === "point") {
@@ -353,12 +353,22 @@ async def labelled_control(element: ElementHandle) -> ElementHandle | None:
     return next(iter(await _query(element, "control:")), None)
 
 
+async def is_button(control: ElementHandle) -> bool:
+    """Whether `control` is a `<button>`, as Playwright's css engine reads it,
+    in the utility world."""
+    button = await control.query_selector("css=:scope:is(button)")
+    if button is None:
+        return False
+    await button.dispose()
+    return True
+
+
 async def may_press(element: ElementHandle, control: ElementHandle) -> bool:
     """Whether a click on `element` may press `control`, a radio or checkbox
-    (ADR-0025's #409 amendment): `element` is `control`, or a label of it, or
-    holds such a label, or is in one, through slots and shadow hosts. The engine
-    holds `control` and answers `presses:` for `element`, in the utility world,
-    through natives it captured. The hold is dropped on every exit."""
+    (ADR-0025's #409 amendment): `element` is `control` or in it, or a label of
+    it, or holds such a label, or is in one, through slots and shadow hosts. The
+    engine holds `control` and answers `presses:` for `element`, in the utility
+    world, through natives it captured. The hold is dropped on every exit."""
     token = secrets.token_hex(16)
     try:
         await _query(control, f"hold:{token}")

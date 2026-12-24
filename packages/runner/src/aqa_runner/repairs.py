@@ -18,6 +18,7 @@ from aqa_core.compiled import (
     Fill,
     FillSecret,
     PositiveCheck,
+    Press,
     Select,
     Step,
     Target,
@@ -33,6 +34,7 @@ from aqa_runner import reasons
 from aqa_runner.admission import Targeted, admissible
 from aqa_runner.binding import (
     is_among,
+    is_button,
     label_for_click,
     labelled_control,
     may_press,
@@ -43,6 +45,7 @@ from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.evaluation import MARGIN_SECONDS, bounded
 from aqa_runner.evidence import Shot
+from aqa_runner.keys import may_click
 from aqa_runner.locators import Miss, Resolved, StepUse, resolve
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
@@ -74,6 +77,10 @@ _UNANCHORED: Final = (
 _ANOTHERS: Final = (
     "a repair rebound this step's target to a hidden control that another click "
     "of the script finds too, so the step did not run"
+)
+_A_KEYS: Final = (
+    "a repair rebound this step's target to a hidden control that a key the "
+    "script presses may click, so the step did not run"
 )
 _BROKE: Final = (
     "the page broke the checks on this step's rebound target, so it did not run"
@@ -150,11 +157,21 @@ type At = StepAt | AssertionAt
 
 
 @dataclass(frozen=True)
+class OtherSteps:
+    """What a script's other steps, as committed, may press a control with: the
+    targets of its clicks, once each, and the keys of its press steps, each in
+    step order. No other kind of step clicks a radio or checkbox by itself."""
+
+    clicked: tuple[Target, ...]
+    pressed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Drift:
     """Where a replay paused, for its repair: a deep copy of what drifted;
-    whether that is a step an earlier repair inserted; a deep copy of the
-    targets the script's other clicks were committed with (`other_clicks`);
-    each locator's miss, which says whether its target is covered (`covered`);
+    whether that is a step an earlier repair inserted; a deep copy of what the
+    script's other steps were committed to press (`other_steps`); each
+    locator's miss, which says whether its target is covered (`covered`);
     a deep copy of the script in use, the committed one or an earlier repair's,
     so an edit to any of them reaches nothing replay holds; the live session,
     which the repair observes through and dispatches nothing with; and whether
@@ -162,7 +179,7 @@ class Drift:
 
     at: At
     inserted: bool
-    others: tuple[Target, ...]
+    others: OtherSteps
     misses: tuple[Miss, ...]
     script: CompiledScript
     session: BrowserSession
@@ -281,7 +298,7 @@ class Handing:
                     deepcopy(at),
                     isinstance(at, StepAt)
                     and all(step.seq != at.step.seq for step in self.committed.steps),
-                    deepcopy(other_clicks(self.committed, at)),
+                    deepcopy(other_steps(self.committed, at)),
                     misses,
                     in_use.model_copy(deep=True),
                     self.session,
@@ -391,12 +408,12 @@ class Handing:
 @dataclass(frozen=True)
 class Acting:
     """A step whose target a repair rebound: the step; its use
-    (`locators.use_of`); and the targets the script's other clicks were
-    committed with (`other_clicks`)."""
+    (`locators.use_of`); and what the script's other steps were committed to
+    press (`other_steps`)."""
 
     step: Targeted
     use: StepUse
-    others: tuple[Target, ...]
+    others: OtherSteps
 
 
 @dataclass(frozen=True)
@@ -409,17 +426,19 @@ class Judged:
     through_label: bool = False
 
 
-def other_clicks(committed: CompiledScript, at: At) -> tuple[Target, ...]:
-    """The targets, as `committed`, of each click of the script but the step
-    `at` is, once each, in step order. A click that shares that step's target
-    is another click too."""
+def other_steps(committed: CompiledScript, at: At) -> OtherSteps:
+    """What each step of the `committed` script but the one `at` is may press a
+    control with. A click that shares that step's target is another click too."""
     own = at.step.seq if isinstance(at, StepAt) else None
     names = dict.fromkeys(
         step.target
         for step in committed.steps
         if isinstance(step, Click) and step.seq != own
     )
-    return tuple(committed.targets[name] for name in names)
+    return OtherSteps(
+        tuple(committed.targets[name] for name in names),
+        tuple(step.key for step in committed.steps if isinstance(step, Press)),
+    )
 
 
 async def rebind_refusal(
@@ -438,8 +457,9 @@ async def rebind_refusal(
     its locators name one; a `fill` or `fill_secret` needs an editable element,
     and a `select` a select control; a side-effect or `fill_secret` step, or a
     click that would go through a label, needs the anchor (`_found_alone`), and
-    such a click a control no other click of the script finds
-    (`_another_finds`); and a `fill_secret` needs its binding
+    such a click a control that no key the script presses may click
+    (`_a_key_may_click`) and no other click of it finds (`_another_finds`); and
+    a `fill_secret` needs its binding
     (`BrowserSession.secret_refusal`), last, since it holds the session's lock
     itself. It keeps a test secret from the wrong element and a repair from
     acting on one the committed locators can't vouch for. A look that raises
@@ -507,7 +527,7 @@ async def _look(
 ) -> tuple[str | None, bool]:
     """The checks that read the page, and whether a click on `element` goes to
     its label: the element's role, its kind for the step's action, the anchor,
-    and the script's other clicks. Each reads the element as it is now: a page
+    and the script's other steps. Each reads the element as it is now: a page
     can change it while a repair works, and any repair can offer it."""
     refused = await _unfit(page, acting, element, committed)
     if refused is not None or acting is None:
@@ -553,13 +573,16 @@ async def _unvouched(
 ) -> str | None:
     """Why the committed script doesn't vouch for `element`. A step with a side
     effect, one that fills a secret and a click that goes `through_label` need
-    the anchor. Such a click also needs a control no other click finds: one that
-    did would press it again (ADR-0025's #409 amendment)."""
+    the anchor. Such a click also needs a control that no key the script presses
+    may click and no other click finds: that step would press it again
+    (ADR-0025's #409 amendment)."""
     step = acting.step
     anchored = step.side_effect or isinstance(step, FillSecret) or through_label
     if anchored and not await _found_alone(page, element, committed, acting.use):
         return _UNANCHORED
-    if through_label and await _another_finds(page, element, acting.others):
+    if through_label and await _a_key_may_click(element, acting.others.pressed):
+        return _A_KEYS
+    if through_label and await _another_finds(page, element, acting.others.clicked):
         return _ANOTHERS
     return None
 
@@ -579,6 +602,16 @@ async def _found_alone(
     """The anchor: whether some committed locator, alone, still finds `element`
     for `use`, the step's, inside the target's region when it has a contract."""
     return await _any_alone(page, committed, use, partial(same_element, element))
+
+
+async def _a_key_may_click(control: ElementHandle, keys: tuple[str, ...]) -> bool:
+    """Whether one of `keys` may click `control` (`keys.may_click`), whatever has
+    the focus when its step runs, which nothing says now. `Enter` clicks a
+    `<button>`, and never a native radio or checkbox."""
+    clicking = {key for key in keys if may_click(key)}
+    if clicking == {"Enter"}:
+        return await is_button(control)
+    return bool(clicking)
 
 
 async def _another_finds(

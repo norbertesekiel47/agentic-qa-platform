@@ -91,7 +91,7 @@ from aqa_runner.repairs import (
     StepAt,
     added_target_refusal,
     inserted_failure,
-    other_clicks,
+    other_steps,
     rebind_refusal,
     tunnelled_refusal,
 )
@@ -850,7 +850,7 @@ async def _run_targeted(
     elif run.evaluation.targets[step.target] != committed:
         judged = await rebind_refusal(
             session,
-            Acting(step, use, other_clicks(run.committed, StepAt(step))),
+            Acting(step, use, other_steps(run.committed, StepAt(step))),
             found.element,
             committed,
             secret=run.secrets[step.secret] if isinstance(step, FillSecret) else None,

@@ -1,9 +1,9 @@
 """A click on a radio or checkbox that is hidden under its own label is made on
 that label (#409; ADR-0025's #409 amendment): which controls and which labels,
 that the page can't choose the element, and the proof that the control received
-the click. Each case is composed from the fixture page
-`tests/fixtures/pages/labels/options.html`, in real Chromium through the
-browser session."""
+the click; and which keys may click such a control. Each case is composed from the
+fixture page `tests/fixtures/pages/labels/options.html`, in real Chromium through
+the browser session."""
 
 import asyncio
 import re
@@ -16,6 +16,7 @@ from aqa_runner import browser_session
 from aqa_runner.binding import label_for_click
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import PolicyEventError
+from aqa_runner.keys import may_click
 from aqa_runner.locators import Resolved, Unresolved
 from aqa_runner.settling import Window
 from playwright.async_api import ElementHandle, Error, JSHandle
@@ -709,3 +710,60 @@ def test_a_click_made_for_an_action_never_goes_through_the_label(
         return await control.evaluate(CHECKED), await received(session)
 
     assert in_session(scenario) == (False, [])
+
+
+# What each key clicks when a control of each kind has the focus: a native
+# checkbox or radio, or a button with the role. Each spelling is one Playwright
+# takes: a key's name, its code or its character.
+HARMLESS: Final = (
+    *("Tab", "Shift+Tab", "Escape", "Backspace", "Delete"),
+    *("Home", "End", "PageUp", "PageDown"),
+    *("Control+a", "Meta+a", "ControlOrMeta+a"),
+    *("a", "S", "Shift+a", "5", "Shift+5", "%", "/", "+", "Shift++"),
+)
+SPACES: Final = ("Space", " ", "Shift+Space", "Shift+ ", "Alt+Space", "Control+ ")
+ENTERS: Final = ("Enter", "NumpadEnter", "\r", "\n", "Shift+Enter")
+ARROWS: Final = ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight")
+MORE_ARROWS: Final = ("Shift+ArrowDown", "Numpad2", "Numpad4", "Numpad6", "Numpad8")
+
+
+def test_every_key_that_clicks_a_focused_control_counts_as_one_that_may() -> None:
+    async def scenario(session: BrowserSession) -> dict[str, tuple[str, ...]]:
+        await shown(session, PAGE)
+        clicked: dict[str, tuple[str, ...]] = {}
+        for key in (*HARMLESS, *SPACES, *ENTERS, *ARROWS, *MORE_ARROWS):
+            clicked[key] = ()
+            for option in (GIFT, EXPRESS, UPDATES):
+                control = await control_of(session, option)
+                # The radio is picked first, so a space leaves it as it is.
+                await control.evaluate(
+                    "(control) => { if (control.type === 'radio') "
+                    "control.checked = true; control.focus(); received.length = 0; }"
+                )
+                await session.press(key)
+                if await received(session):
+                    clicked[key] += (option.id,)
+        return clicked
+
+    clicked = in_session(scenario)
+
+    assert clicked == {
+        **dict.fromkeys(HARMLESS, ()),
+        **dict.fromkeys(SPACES, (GIFT.id, UPDATES.id)),
+        **dict.fromkeys(ENTERS, (UPDATES.id,)),
+        **dict.fromkeys((*ARROWS, *MORE_ARROWS), (EXPRESS.id,)),
+    }
+    assert {key for key in clicked if not may_click(key)} == set(HARMLESS)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        *("Alt+s", "Control+Alt+s", "Shift+Alt+s", "Control+s", "Meta+b"),
+        *("Control+Home", "Control+Tab", "Alt+Escape", "Alt+Shift+Tab"),
+        *("F1", "KeyA", "Digit5", "Shift", "enter", "tab", "Spacebar", "Return"),
+        *("\t", "\u00a0", "\u3000", "", "Tab+a", "a+Enter", "aa"),
+    ],
+)
+def test_a_key_nothing_calls_harmless_counts_as_one_that_may_click(key: str) -> None:
+    assert may_click(key)
