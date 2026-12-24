@@ -859,6 +859,16 @@ class StrayFileTests(ElsewhereTestCase):
         for name, content in (
             ("v1.conduit.1.json", whole),
             ("v1.conduit.1.json", b"fake"),
+    def test_a_branchs_name_is_escaped(self) -> None:
+        """Git refuses ASCII's control characters in one. This is a C1 control
+        character, which some terminals obey as they do ESC and `[`."""
+        self.repo.git("checkout", "-q", "-b", "x\u009b2J")
+        self.put(self.head())
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "-")
+        said = "it has a start record that HEAD doesn't, so merge it first"
+        self.assertEqual(self.said(), rf"'refs/heads/x\x9b2J': {said}")
+
             ("v12.a0.120.json", b""),
             ("copy.json", whole),
             (".DS_Store", whole),

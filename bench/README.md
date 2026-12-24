@@ -305,7 +305,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 `--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449 and #457 amendments have the reasons). The test split is meant to run once for each app and manifest version.
 
-**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` is in quotes, with escapes, unless it has only ASCII letters, digits, `.`, `_`, `-` and `/`. In this order:
+**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` and the name of a branch or a tag are in quotes, with escapes, unless they have only ASCII letters, digits, `.`, `_`, `-` and `/`. Refusal 6 prints a path as it is. In this order:
 1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
 3. `--case` or `--spec`: the test split runs whole.

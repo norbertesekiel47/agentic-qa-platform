@@ -393,6 +393,7 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 **Who chose:** the factory, on 2026-12-24.
 - Its spec writer proposed the choices below, and its orchestrator accepted them.
 - Its builder added the shell's language to the steps, the sentence on `git replace -d`, and the exact commands and messages.
+- Its security reviewer asked for the look at a lost entry's parts in every repair, and for a ref's name to be printed as a file's is.
 - The maintainer hasn't reviewed any of this.
 
 ### Which damage is refused
@@ -415,6 +416,7 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 
 - **A file's name from `bench/results/starts/` is printed as it is only when it is plain:** ASCII letters, digits, `.`, `_`, `-` and `/`. Any other is in quotes, with escapes (Python's `ascii()`), since a name can hold what a terminal obeys. A space or a letter such as `é` is enough. No start record has such a name, and the quotes keep the name apart from the message.
   - A worktree's own path, and the name of a tracked file that Git was told to hide, are printed as before.
+  - The name of a branch or a tag is printed the same way. Git refuses ASCII's control characters in one and allows U+009B, which some terminals obey.
 - **A stray file in another worktree's folder is still refused,** and the message now says that it can be deleted there. It said "bring it here first" of a `.DS_Store`.
   - A file with a start record's name keeps the old message, whatever it holds. So does one that holds a whole start record under any name. Either could be the only copy.
   - In a stash entry, in `HEAD` and in this checkout's own folder, only the name's printing changed.

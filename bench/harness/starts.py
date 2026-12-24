@@ -124,8 +124,8 @@ def _parsed(raw: bytes) -> StartRecord | None:
 
 
 def _printed(path: str | Path) -> str:
-    """`path` for a message: quoted and escaped unless it is plain, since a file's
-    name can hold what a terminal obeys."""
+    """`path`, or a ref's name, for a message: quoted and escaped unless it is plain,
+    since either can hold what a terminal obeys."""
     text = str(path)
     return text if _PLAIN.fullmatch(text) else ascii(text)
 
@@ -309,7 +309,8 @@ def _merged(root: Path) -> None:
     for ref in listed.decode().splitlines():
         if not _held(root, ref) <= ours:
             raise ValueError(
-                f"{ref}: it has a start record that HEAD doesn't, so merge it first"
+                f"{_printed(ref)}: it has a start record that HEAD doesn't, so merge "
+                "it first"
             )
 
 
