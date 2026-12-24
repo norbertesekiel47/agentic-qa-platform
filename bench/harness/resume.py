@@ -274,12 +274,12 @@ def _files(out: Path, qa: Path) -> _Files:
     for number, each in enumerate(after, 2):
         if each > len(receipts):
             raise ValueError(
-                f"{out / 'commands' / _name(number)}: stop: after a run with no receipt"
+                f"{out / 'commands' / numbered(number)}: stop: after a run with no receipt"
             )
     for before, receipt in enumerate(receipts):
         if receipt["outcome"] == STOPPED and before not in after:
             raise ValueError(
-                f"{out / 'runs' / _name(before + 1)}: outcome: no command stopped "
+                f"{out / 'runs' / numbered(before + 1)}: outcome: no command stopped "
                 "during this run"
             )
     lines = [each.command for each in commands]
@@ -311,7 +311,7 @@ def _shaped[Read: BaseModel](path: Path, raw: bytes, shape: type[Read]) -> Read:
     raise ValueError(f"{path}: {names}: not what run.py writes")
 
 
-def _name(number: int) -> str:
+def numbered(number: int) -> str:
     """The file of a command or of a run's receipt."""
     return f"{number:04}.json"
 
@@ -333,7 +333,7 @@ def _count(place: Path, pattern: re.Pattern[str]) -> int:
     for wanted, number in enumerate(numbers, 1):
         if number != wanted:
             raise ValueError(
-                f"{place / _name(number)}: the numbers before it have a gap"
+                f"{place / numbered(number)}: the numbers before it have a gap"
             )
     return len(numbers)
 
@@ -342,10 +342,10 @@ def _commands(place: Path) -> list[_Command]:
     """Each command so far. All but the first name the stop they resumed from."""
     count, after = _count(place, _COMMAND), 0
     if not count:
-        raise ValueError(f"{place / _name(1)}: missing")
+        raise ValueError(f"{place / numbered(1)}: missing")
     found = []
     for number in range(1, count + 1):
-        path = place / _name(number)
+        path = place / numbered(number)
         command = _shaped(path, _document(path)[1], _Command)
         if command.number != number:
             raise ValueError(f"{path}: number: another command's")
@@ -364,7 +364,7 @@ def _runs(place: Path, qa: Path) -> tuple[list[Json], _UnderWay | None]:
     count = _count(place, _RUN)
     found: list[Json] = []
     for number in range(1, count + 1):
-        path = place / _name(number)
+        path = place / numbered(number)
         if _there(path):
             found.append(_receipt(path, number))
         elif number == count:
@@ -470,14 +470,15 @@ def _missing(
 ) -> bool:
     """Whether the plan has a run without a receipt, once the receipts are the runs
     that it has, in its order."""
-    left = iter(zip(receipts, finished, strict=True))
+    seen = 0
     for case in (None, *plan["cases"]["selected"]):
         for spec in plan["specs"]["selected"]:
             for attempt in (1, 2):
-                receipt, ended = next(left, (None, None))
-                if receipt is None or ended is None:
+                if seen == len(receipts):
                     return True
-                path = place / f"{receipt['number']:04}.json"
+                receipt, ended = receipts[seen], finished[seen]
+                seen += 1
+                path = place / numbered(seen)
                 run = receipt["case"], receipt["spec"], receipt.get("attempt")
                 if run != (case, spec, attempt):
                     raise ValueError(f"{path}: not the run that the plan has there")
@@ -488,7 +489,7 @@ def _missing(
                     raise ValueError(
                         f"{path}: the spec gave no answer twice on the clean app"
                     )
-    for receipt, _ in left:
-        path = place / f"{receipt['number']:04}.json"
+    if seen < len(receipts):
+        path = place / numbered(seen + 1)
         raise ValueError(f"{path}: not a run that the plan has")
     return False

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, NamedTuple
 
 import flags
 import freeze
@@ -62,9 +62,6 @@ from run_inputs import Selection
 from run_report import Json, Money, Progress, Record, Setting, Start, Why, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
 from starts import StartRecord
-
-# Each command that made part of a run, by its number.
-COMMAND: Final = "commands/{:04}.json"
 
 # What builds one run's healer, once the run has its record.
 type HealFactory = Callable[[Spending], Healing]
@@ -306,7 +303,7 @@ class Run:
                 switch_seconds=self.switched,
                 repeats=repeats,
             )
-            _kept(self.out / "runs" / f"{number:04}.json", receipt)
+            _kept(self.out / "runs" / resume.numbered(number), receipt)
             self.progress.receipts.append(receipt)
             self.under_way = self.switched = None
         cost = usd(run_report.total(call.cost_usd for call in calls))
@@ -360,7 +357,7 @@ class Run:
         self.code = run_report.exit_code(progress)
         why = ", ".join(str(stop["why"]) for stop in progress.stops)
         ending = "completed" if progress.completed else f"stopped ({why})"
-        last_line(
+        _last_line(
             f"{ending}, {usd(progress.spent)} USD spent, exit {self.code}: {path}"
         )
         return self.code
@@ -385,7 +382,7 @@ def _journal(record: Path | None) -> list[dict[str, object]]:
     return [json.loads(line) for line in lines]
 
 
-def last_line(text: str) -> None:
+def _last_line(text: str) -> None:
     """Print `text`, once the report is written. With nobody left to read it, nothing
     changes, the exit code included: Python flushes stdout again as it exits, and
     would exit 120."""
@@ -524,8 +521,9 @@ def _take_up(out: Path, found: resume.Stopped, typed: str) -> None:
     One that fails undoes those before it. A kill between two of them leaves an `--out`
     that can be resumed."""
     number = len(found.commands) + 1
-    line, report = out / COMMAND.format(number), out / "report.json"
-    receipt, aside = out / "runs" / f"{len(found.receipts):04}.json", found.aside
+    line, report = out / "commands" / resume.numbered(number), out / "report.json"
+    receipt = out / "runs" / resume.numbered(len(found.receipts))
+    aside = found.aside
     undo: list[Callable[[], object]] = []
     try:
         _kept(line, run_report.command(number, typed, found.stops[-1]))
@@ -588,7 +586,8 @@ def _open(
         args.held.enter_context(resume.locked(out))
         for name in ("commands", "runs"):
             (out / name).mkdir()
-        _kept(out / COMMAND.format(1), run_report.command(1, args.command, None))
+        first = run_report.command(1, args.command, None)
+        _kept(out / "commands" / resume.numbered(1), first)
         _kept(out / "plan.json", plan)
         if record is not None:
             with starts.refusing():

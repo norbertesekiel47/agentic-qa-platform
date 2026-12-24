@@ -1088,7 +1088,7 @@ class EndingTests(RunTestCase):
         script = (
             "import sys, run\n"
             "sys.stdin.readline()\n"
-            "run.last_line('fake line')\n"
+            "run._last_line('fake line')\n"
             "sys.exit(3)\n"
         )
         with subprocess.Popen(

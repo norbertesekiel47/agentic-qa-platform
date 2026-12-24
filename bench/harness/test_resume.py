@@ -25,10 +25,10 @@ from unittest.mock import patch
 
 import flags
 import freeze
-import resume
 import starts
 from aqa_core.price_map import vendored
 from aqa_core.spec import canonical_hash
+from aqa_core.unlinked import Unread, read_below
 from aqa_runner.anthropic_client import KEY_VARIABLE
 from aqa_runner.redaction import Redactor
 from aqa_runner.run_record import COSTS
@@ -760,11 +760,11 @@ class CostFileTests(ResumeTestCase):
 
     def test_a_record_that_goes_while_it_is_read_is_refused(self) -> None:
         """It isn't a record without the file, which would have spent nothing."""
-        before, read = self.state(), resume.read_below
+        before = self.state()
 
-        def going(root: Path, name: str) -> Any:
+        def going(root: Path, name: str) -> bytes | Unread:
             self.record.rename(self.record.with_name("elsewhere"))
-            return read(root, name)
+            return read_below(root, name)
 
         with patch("resume.read_below", going):
             self.refused_by_its_mark(before)
