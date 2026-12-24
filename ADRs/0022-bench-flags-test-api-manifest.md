@@ -352,6 +352,10 @@ Until now, a test run that stopped could only be started again, as a second run 
 
 - **The guard's first nine refusals run unchanged,** in their order: whose code runs, no absolute path, no `--case` or `--spec`, a clean tree, no record hidden in a ref, a stash or another worktree, nothing that `git status` hides, both hashes, and a test case.
 - **A stricter check takes the place of the tenth,** "ran before". The plan is built again, with the stopped run's reason. It must have a start record on disk, and that record must be the app's newest. `--rerun-reason` is refused with `--resume`.
+- **`--out` has to have the app's last runs.** Without a report, only the numbers in `runs/` say how far a run got. So a copy that didn't finish looked like a killed command's `--out`, and runs that had answered were made again. Now a resume is refused when the app's `qa/.aqa/runs/` has a run record that is newer than the newest one that `--out` names, or lacks that one. The records are named by UUIDv7s, which sort by time. Before the first run, the start record's `started_at` stands in.
+  - A record doesn't say what made it, so anything else that runs on the app between the stop and the resume also ends the run. bench/README.md says to run nothing.
+  - An empty record doesn't count. A run that was killed before its first step leaves one.
+  - Turned down: naming the incomplete copy as a limit. It needs no edit by hand, and the results file would show nothing of it.
 - **Nothing is written under `bench/results/starts/`,** and the format of that folder doesn't change.
 
 ### Why it stays one run
@@ -368,13 +372,16 @@ An `--out` with a plan and no start record is from a command that ended just bef
 
 ### Limits
 
-Two edits by hand get past this, and neither leaves a trace in the results file. They are of the same kind as a start record that is deleted before it is committed (the #374 amendment's *Limits*):
+These get past this, and leave no trace in the results file:
 
-- **Receipts deleted from the end,** with their start marks and the stopped report. Those runs are made again.
-- **A copy of `--out`,** resumed beside the original. That gives two finished reports for one start record. A record of each resume beside the start record could show it, but would change what `starts/` may hold, which #430 leaves out.
+- **Two copies of one `--out`,** resumed before either has made another run, or a copy in another checkout that was made before the first run. That gives two finished reports for one start record. A record of each resume beside the start record could show it, but would change what `starts/` may hold, which #430 leaves out.
+- **Files changed by hand so that they still fit together:** the last runs taken out of `--out` and out of the app's run records, the costs of a run under way deleted after a kill, or an older start's receipts put into the newest start's `--out` before that has made a run. They are of the same kind as a start record that is deleted before it is committed (the #374 amendment's *Limits*).
+- **A clock that was set back,** since the records are compared by their time.
+
+On dev the run records aren't compared at all.
 
 An update of the operating system or of Chromium between the stop and the resume makes another plan, and ends the run.
 
-**Acceptance.** The factory's orchestrator accepted rule D and the two limits on 2026-12-24, before any test run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
+**Acceptance.** The factory's orchestrator accepted rule D on 2026-12-24, and asked for the check of the run records and for these limits to be named. That was before any test run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
 
-**Consequences.** `starts.guard` can return the earlier records without judging them, for a resume. `starts.admit`, the checks of stashes and worktrees, and the way that a record is claimed don't change. *Cost impact:* none for this change, whose tests call no provider.
+**Consequences.** `starts.guard` can return the earlier records without judging them, for a resume. `starts.forced`, which every start record and every file in `--out` goes through, asks macOS to empty the drive's own cache too (`F_FULLFSYNC`). `starts.admit` and the checks of stashes and worktrees don't change, and a record is claimed as before. *Cost impact:* none for this change, whose tests call no provider.

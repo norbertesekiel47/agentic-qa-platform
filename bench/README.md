@@ -187,7 +187,7 @@ uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out .scratc
 That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0.60 USD (*Money*, below). Like `aqa run`, it reads the provider key from `ANTHROPIC_API_KEY` and each test secret from its `AQA_SECRET_<NAME>` variable, for Conduit `AQA_SECRET_TEST_PASSWORD` (apps/conduit/README.md has the fixture's password).
 
 - **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID or a variable, and never quotes a file or a value. It refuses:
-  - no `ANTHROPIC_API_KEY`;
+  - no `ANTHROPIC_API_KEY`, or a command that holds its value anywhere, since the command is kept as you type it. That is checked before anything else, and the message doesn't show the key;
   - no `--split`, or one other than `dev` and `test`;
   - no `--max-usd`, or one that isn't a finite amount or is less than one run's `heal_model_usd`;
   - a dirty source tree, an `--out` that exists (`--resume` takes one, *Resuming a stopped run*, below), an app with no stack, or an invalid stack variable;
@@ -226,7 +226,7 @@ A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`,
 | Exit | Meaning |
 |---|---|
 | 0 | Every planned run ended and was scored, the report is written, the source didn't change and the app is back to clean. A miss is a result, so it doesn't change this |
-| 2 | Refused before any Docker call. A resumed command that can't write one of its files ends so too, with `--out` as it was. stderr shows our own message, or only the type of an error that isn't ours, since its text can quote input (git may print its own message, naming paths, first) |
+| 2 | Refused before any Docker call. A resumed command that can't write one of its files ends so too, with `--out` as it was. So does any command whose first line can't be printed, because its stdout is closed, but its files are written by then: resume it. stderr shows our own message, or only the type of an error that isn't ours, since its text can quote input (git may print its own message, naming paths, first) |
 | 3 | Stopped short, the source changed or couldn't be read at the end, the switch back to the clean app failed, or the report couldn't be written. After a stop the app is left as it is, and the run can be resumed. Once the report is written, a last line that can't be printed changes nothing |
 | 12 | A test secret can't be used, and nothing in exit 2's list was wrong up to then (*The test split* has two refusals that come later). Also found before any Docker call |
 | 130 | Interrupted, during a switch included. It wins over 3 |
@@ -251,15 +251,23 @@ It works on both splits, as often as needed, after a Ctrl-C, an error, the spend
 3. `--out` is a folder with a `plan.json` that can be read, and no other command is using it. Every command locks its `--out` until it ends. So a run that is still going can't be resumed, and of two commands that resume one `--out` at once, one is refused. A killed command leaves no lock.
 4. What every run refuses (*Refusals*, above).
 5. The plan built now is the stopped run's, in everything but `max_usd`. So another commit, tree, app, split, selection, manifest, spec, script, model, price map, run budget, machine, freeze hash or reason is another run. The message names the plan's fields that differ.
-6. On the test split, the run has a start record, and it is the app's newest.
-7. The files in `commands/` and `runs/` are whole and fit together: numbers with no gap, a receipt for every run but the last, each receipt with its own `digest` and start mark, and stops that never go back.
-8. The run that was under way, if one was: its start mark leads to a run record that is still there, and every line of that record's `costs.jsonl` can be read. A record without the file means that no response was priced.
+6. On the test split, the run has a start record, and it is the app's newest. The records are read once more just before the command writes its first file.
+7. `commands/` and `runs/` are plain folders, not links, and the files in them are whole and fit together: numbers with no gap, a receipt for every run but the last, each receipt with its own `digest` and start mark, and stops that never go back.
+8. The run that was under way, if one was: its start mark leads to a run record that is still there and is no other run's, and every line of that record's `costs.jsonl` can be read and holds an amount that a run can cost. A record without the file means that no response was priced.
 9. The stopped command's `report.json`, if it wrote one: the run didn't complete, and the report says what the files beside it say.
 10. The receipts are the runs that the plan has, in its order, and no spec gave no answer twice on the clean app.
-11. On the test split, the source didn't change during the run.
+11. On the test split, the source didn't change during the run, and `--out` has the app's last runs. The newest run that `--out` knows has a record in `apps/<app>/qa/.aqa/runs/`, and no record there is newer. Before the first run, the time in the start record stands in for that run. A record that is empty is of a run that ended before its first step, and doesn't count. The message names the record.
 12. When a run is missing, one more fits in `--max-usd`.
 
-**When it is refused.** Some causes can be put right, such as a variable that isn't set, an argument typed otherwise, a dirty tree, a lock or too low a limit. Put it right and resume. Otherwise the run is over: on dev, start again with a new `--out`; on the test split, start again with a new `--out` and a `--rerun-reason`. A test run with no start record (check 6) never counted, so type its first command again with a new `--out`.
+**When it is refused.** Some causes can be put right, such as a variable that isn't set, an argument typed otherwise, a dirty tree, a lock or too low a limit. Put it right and resume. In four cases there is nothing to resume here, and a new start isn't the answer either:
+- **The run completed** (check 9). Its runs are all there and its `report.json` is final, whatever its `exit`: give a full run's to `results.py write`. If the app is still on a case, `flags.py clean <app>` puts it back. Only a completed test run with `source_unchanged` false is over, as below.
+- **The app was started again after this run** (check 6). The newer start is the one that counts, so resume that one if it stopped.
+- **The run has no start record** (check 6). It never counted, so type its first command again with a new `--out`.
+- **The app has a newer run record** (check 11), and this `--out` is a copy. Resume the `--out` that has all of the runs.
+
+Otherwise the run is over: on dev, start again with a new `--out`; on the test split, start again with a new `--out` and a `--rerun-reason`.
+
+**Between a stop and its resume, run nothing else on that app:** no `aqa run`, `aqa replay` or `aqa explore`, and no other benchmark command. Its record would be newer than the run's last one, so a test run couldn't go on. Don't delete the app's run records either.
 
 **What it writes** before its first Docker call, in this order: its file in `commands/`, the receipt of the run that was cut short, and the earlier `report.json` under its new name. When one can't be written, the command undoes those before it. A kill between two of them leaves an `--out` that can be resumed.
 
@@ -274,9 +282,15 @@ It works on both splits, as often as needed, after a Ctrl-C, an error, the spend
 - **F.** After a stop because the source changed, a test run can't be resumed. A dev run can, and its `source_unchanged` stays false. A stopped report with `source_unchanged` false counts as such a stop, whatever else stopped the command.
 
 **Limits:**
-- Receipts deleted by hand from the end, with their start marks and the stopped report, are run again. A copy of `--out` can be resumed beside the original, which gives two reports for one start. Neither leaves a trace in the results file.
+- **On dev, nothing compares `--out` with the app's run records.** An `--out` that lost its last files, in a copy that didn't finish for example, reads as a killed command's. The runs that it lacks are made again, and what they cost isn't counted.
+- **On the test split, some changes still pass** and leave no trace in the results file:
+  - Two copies of one `--out` both go on when they are resumed before either has made another run, since each has a lock of its own. That gives two reports for one start. So does a copy in another checkout, if it was made before the first run.
+  - Files changed by hand so that they still fit together: the last runs taken out of `--out` and out of the app's run records; `costs.jsonl` deleted, or cut at the end of a line, after a kill, which hides what the run under way spent; or an older start's `runs/` put into the newest start's `--out` before that has made a run.
+  - A clock that was set back, since a run's record is newer by the time in its name.
+- The last receipt and the stopped report, deleted by hand with the start mark left in place, read as a run cut short. Rules A and B apply to it, and the results file lists it as cut short.
 - Deleting `report.json` by hand hides why the run stopped, a changed source included. After a kill, a source that changed since the last switch and was changed back isn't seen either.
-- A Ctrl-C during the last read of the source, while the report is being made, reads as a changed source although nothing changed, and that ends a test run. So don't press Ctrl-C again once the command is stopping.
+- Don't press Ctrl-C again once the command is stopping. During the last read of the source, while the report is being made, it reads as a changed source although nothing changed, and that ends a test run. Just after a receipt is written, it can leave a report that disagrees with the files beside it, which ends the run on either split.
+- On macOS, a run's own `costs.jsonl` is written with a plain `fsync`, which can leave its last lines in the drive's cache. A power cut can then hide what the run under way spent. The files in `--out` and the start records are forced past that cache (`F_FULLFSYNC`), where the file system can do that.
 - A file that a power cut or a kill tore ends the run. So does an update of the operating system or of Chromium between the stop and the resume.
 - Each kill can hide the cost of one response, one that wasn't written down yet.
 - A spec that was cut short twice on the clean app ends the run. On the test split the way on is then a new start with a reason.
@@ -325,6 +339,7 @@ What every run refuses comes next, except a missing key, which is found first of
 - a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
 - a start record that was committed on a detached `HEAD` and that no branch, remote-tracking branch or tag has, once another commit is checked out;
 - a record edited or deleted by hand before it is committed, or deleted by a commit that every branch has;
+- some copies of a stopped run's `--out`, and some changes to one by hand (*Resuming a stopped run*, above, *Limits*);
 - installed packages, which it doesn't judge. That is what `uv sync --locked` is for, and even that doesn't notice an installed file that was edited in place. The report names the Chromium version and no package version, and the published command doesn't show which Python ran it;
 - a harness module that is loaded after the check, or one whose name no file in `bench/harness` has. `aqa_runner` and `aqa_core` are judged by their folder, so a single module inside them that came from elsewhere isn't seen;
 - a file that Git ignores inside an app's folder, such as a `.env` in its build context, which the image can take in.

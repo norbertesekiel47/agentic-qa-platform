@@ -1541,6 +1541,25 @@ class WrittenTests(RefusalTestCase):
         self.assertTrue(first.endswith("--split dev"), first)
         self.assertEqual(second, f"{first} --resume")
 
+    def test_a_first_line_that_nobody_can_read_leaves_a_run_that_can_go_on(
+        self,
+    ) -> None:
+        """Its files are written by then, whether the command starts or resumes."""
+
+        def closed(*line: str, file: Any = None, **how: Any) -> None:
+            if file is None:
+                raise BrokenPipeError(PRIVATE)
+            print(*line, file=file, **how)
+
+        for name, extra in (("0001.json", ()), ("0002.json", ("--resume",))):
+            with self.subTest(name), patch("run.print", closed, create=True):
+                code, shown = self.command(*extra)
+                self.assertEqual((code, shown), (2, "error: BrokenPipeError\n"))
+                self.assertEqual((self.docker.calls, self.runs.seen), ([], []))
+                self.assertIn(f"commands/{name}", self.state())
+        self.resumed()
+        self.assertEqual(self.stops(), [(0, "no_report"), (0, "no_report")])
+
     def test_a_full_disk_leaves_everything_as_it_was(self) -> None:
         full = OSError(PRIVATE)
         force = starts.forced
