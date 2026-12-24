@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 from aqa_core.compiled import CompiledScript
 from aqa_core.spec import InvariantName
@@ -44,6 +44,11 @@ UNANSWERED: frozenset[Outcome] = frozenset(
         "egress_blocked",
     }
 )
+# A run that was under way when its command stopped (#430). It is none of the tool's
+# endings: only the receipt that a resumed command writes for it has this, and it
+# counts as a run that gave no answer.
+STOPPED: Final = "stopped_while_running"
+type Ending = Outcome | Literal["stopped_while_running"]
 
 
 # What the score reads of a run document and of a step journal (DATA_MODEL.md §7),
@@ -110,7 +115,7 @@ def _read[Read: BaseModel](
 class FinishedRun:
     """What one `aqa run` of a spec showed. It holds no page text.
 
-    - `outcome`: how the run ended, resolved by the runner's precedence.
+    - `outcome`: how the run ended, resolved by the runner's precedence, or `STOPPED`.
     - `failed_expectations`: the index of each expectation a check of which ended
       `expectation_violated`.
     - `violated_invariants`: each invariant that ended `expectation_violated`.
@@ -124,7 +129,7 @@ class FinishedRun:
     """
 
     spec_id: str
-    outcome: Outcome
+    outcome: Ending
     failed_expectations: frozenset[int]
     violated_invariants: frozenset[str]
     complete: bool
@@ -186,6 +191,20 @@ def finished_run(
         and all(verdict != "inconclusive" for _, verdict in checks),
         settled=_settled(read.verdicts, lines, script.spec_id),
         proposed=read.heal_proposal is not None,
+    )
+
+
+def stopped_run(spec_id: str) -> FinishedRun:
+    """A run of `spec_id` that its command's stop cut short. Whatever its own record
+    holds, nothing of it is used but what it spent."""
+    return FinishedRun(
+        spec_id=spec_id,
+        outcome=STOPPED,
+        failed_expectations=frozenset(),
+        violated_invariants=frozenset(),
+        complete=False,
+        settled=True,
+        proposed=False,
     )
 
 

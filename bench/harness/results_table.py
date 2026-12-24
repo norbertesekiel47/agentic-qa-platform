@@ -49,6 +49,23 @@ MISSES: Final = (
 )
 NO_ROW: Final = ("clean_app_findings", "off_target_findings")
 
+CUT_SHORT: Final = (
+    "This money is in the total and not in the median cost of a repair attempt"
+)
+# Why a command stopped before the run was whole.
+STOPS: Final = {
+    "interrupted": "someone interrupted it",
+    "spend_limit": "the next run might not have fitted in the spending limit",
+    "switch_failed": "the app couldn't be built or switched",
+    "source_changed": "the source had changed, or couldn't be read",
+    "unexpected": "an unexpected error",
+    "no_report": (
+        "the command ended without a report, as after a kill, a closed terminal or a "
+        "power cut"
+    ),
+    "clean_unanswered": "a spec gave no answer twice on the clean app",
+}
+
 MEASURED: Final = """## What was measured
 
 The tool checks a web app against specs: short tests written in plain English. To measure it, known changes were switched on one at a time in a copy of an open-source app, every spec was run each time, and the tool's answers were compared with the right ones, which were written down beforehand.
@@ -66,7 +83,7 @@ DEFINITIONS: Final = """- **Detected:** at least one spec failed on something th
 - **General page check:** an error the page raised, a failed server request or a broken image, not something the spec's text expects.
 - **Repaired:** in every spec listed for the change, the tool noticed it, found the element again, and every expectation then passed. Passing without a repair counts as a miss.
 - **Problems reported by other specs:** reports by specs that the change wasn't listed under. They may be real effects that nobody listed.
-- **Repair attempt:** any run that called a paid model, whether or not the repair worked.
+- **Repair attempt:** any run that called a paid model, whether or not the repair worked. A run cut short when its command stopped is left out, because what it spent isn't the cost of a whole attempt.
 
 [bench/README.md](../README.md#what-the-results-must-say) lists the limits to read with these numbers."""
 
@@ -85,7 +102,8 @@ ANSWERS: Final = """## What the tool's answers mean
 | `expectation_violated` | Something the spec expects was false, or a general page check failed. The tool reports a problem |
 | `inconclusive` | The tool couldn't tell |
 | `non_resumable` | The run stopped at an action it couldn't safely repeat |
-| `no_sandbox`, `reset_unsafe`, `unreachable`, `record_error`, `no_response`, `egress_blocked` | No answer: the run couldn't be started or finished |"""
+| `no_sandbox`, `reset_unsafe`, `unreachable`, `record_error`, `no_response`, `egress_blocked` | No answer: the run couldn't be started or finished |
+| `stopped_while_running` | Not an answer: the command was stopped while the run was under way. It counts as a run that gave no answer |"""
 
 
 def file_name(results: Any) -> str:
@@ -327,17 +345,36 @@ def _frozen(held: str | None) -> str:
 def _run(results: Any, app: str, run: Any) -> str:
     machine = run["machine"]
     system = f"{escaped(machine['os'])}, {escaped(machine['architecture'])}"
-    stops = ", ".join(f"after run {s['after_run']}: {s['why']}" for s in run["stops"])
+    first, *others = run["commands"]
     lines = (
         f"Commit: `{results['commit']}`",
-        *(f"Command: {escaped(command)}" for command in run["commands"]),
+        f"Command: {escaped(first)}",
         f"Machine: {system}, Chromium {escaped(machine['chromium'])}",
         f"Models: {'; '.join(_model(*each) for each in run['models'].items())}",
         f"Price list: {escaped(run['price_map'])}",
         f"Spent on models: {run['spent_usd']} USD",
-        f"Stops: {stops or 'none'}",
+        *_stops(run, others),
     )
     return f"### {app}\n{_list(lines)}"
+
+
+def _stops(run: Any, others: Sequence[str]) -> list[str]:
+    """Each stop, with the one of the `others` that resumed after it, and then the
+    runs that stops cut short."""
+    if not (run["stops"] or others):
+        return ["Stops: none"]
+    lines = []
+    for stop, command in zip(run["stops"], others, strict=True):
+        after, why = stop["after_run"], STOPS[stop["why"]]
+        when = f"after run {after}" if after else "before run 1"
+        lines.append(f"Stopped {when}: {why}. Resumed with: {escaped(command)}")
+    cut = run["stopped_runs"]
+    spent = [
+        f"Run {each['run']} ({': '.join(_place(each))}) spent {each['spent_usd']} USD."
+        for each in cut
+    ]
+    told = f"{len(cut)}. {' '.join(spent)} {CUT_SHORT}" if cut else "none"
+    return [*lines, f"Runs cut short by a stop: {told}"]
 
 
 def _model(role: str, model: Any) -> str:
