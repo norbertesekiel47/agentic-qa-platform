@@ -646,7 +646,7 @@ class ElsewhereTestCase(GuardTestCase):
     def missing(self, name: str) -> Iterator[None]:
         """Git without the object that it calls `name`."""
         found = self.repo.git("rev-parse", name).strip()
-        path = self.root / ".git" / "objects" / found[:2] / found[2:]
+        path = self.repo.root / ".git" / "objects" / found[:2] / found[2:]
         kept = path.rename(path.with_suffix(".kept"))
         try:
             yield
@@ -748,15 +748,37 @@ class StashTests(ElsewhereTestCase):
                 self.repo.git("stash", "clear")
 
     def test_a_committed_record_that_was_changed_and_then_stashed(self) -> None:
-        """Only the entry's own tree has the change. Its index is HEAD's."""
+        """The change is in the entry's own tree alone, or in its index alone."""
         self.ran()
         self.repo.commit()
-        (self.root / RECORD).write_text("fake-record")
-        self.stash()
-        self.fresh("second")
-        for app in ("conduit", "shop"):
-            said = self.refused(app=app)
-            self.assertRegex(said, r"^--split test: stash@\{0\}: .*byte for byte")
+        record = self.root / RECORD
+        kept = record.read_bytes()
+        for tree, other in (("stash@{0}", "stash@{0}^2"), ("stash@{0}^2", "stash@{0}")):
+            with self.subTest(tree):
+                record.write_text("fake-record")
+                if tree == "stash@{0}^2":
+                    self.repo.git("add", "--", str(record))
+                    record.write_bytes(kept)
+                self.stash()
+                show = self.repo.git("show", f"{tree}:{RECORD}")
+                self.assertEqual(show, "fake-record")
+                show = self.repo.git("show", f"{other}:{RECORD}")
+                self.assertEqual(show.encode(), kept)
+                self.fresh("second")
+                for app in ("conduit", "shop"):
+                    said = self.refused(app=app)
+                    self.assertRegex(said, r"^--split test: stash@\{0\}: .*byte for")
+                self.repo.git("stash", "clear")
+
+    def test_a_stash_is_seen_from_every_worktree(self) -> None:
+        self.ran()
+        self.stash("-u")
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        self.at(self.worktree())
+        self.assertIn("--split test: stash@{1}: ", self.refused())
+        with self.missing("stash@{1}"):
+            self.assertRegex(self.refused(), "^--split test: refs/stash: ")
 
     def test_a_stash_that_refuses_nothing(self) -> None:
         config, partial = self.bench.qa() / "config.yaml", f"{RECORD}.0.partial"
@@ -1018,9 +1040,9 @@ class EverywhereTests(ElsewhereTestCase):
         self.assertEqual(state(), before)
 
     def test_a_dev_run_asks_git_about_neither(self) -> None:
-        real, copy = subprocess.run, {Path("bench/harness/metrics.py"): None}
+        real, place = subprocess.run, Path("bench/harness/metrics.py")
         with (
-            patch.dict(self.modules, copy),
+            patch.dict(self.modules, {place: Path("/nowhere") / place}),
             patch("subprocess.run", side_effect=real) as asked,
         ):
             code, shown = self.command(split="dev")
