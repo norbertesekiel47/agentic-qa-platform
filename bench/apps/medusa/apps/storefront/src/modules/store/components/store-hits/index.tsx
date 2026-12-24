@@ -4,6 +4,7 @@ import type { Hit } from "instantsearch.js"
 import { useEffect, useRef } from "react"
 import { useHits, useInstantSearch } from "react-instantsearch"
 
+import { benchFlag } from "@lib/bench-flags"
 import useSearchSettled from "@lib/hooks/use-search-settled"
 import LocalizedClientLink from "@modules/common/components/localized-client-link"
 import { Text } from "@modules/common/components/ui"
@@ -48,6 +49,12 @@ const StoreHits = ({ hitsPerPage, currencyCode }: StoreHitsProps) => {
 
   const showSkeleton = hasNoResultsYet || (isSearching && isPagingOnly)
 
+  // medusa-bug-006 (ADR-0022 flag): the cards link by the product's ID, and a product's page is
+  // found by its handle.
+  const linksById = benchFlag("ctvb")
+  // medusa-benign-001 (ADR-0022 flag): a card puts the price before the name.
+  const priceFirst = benchFlag("sb03")
+
   if (status === "error") {
     return (
       <Text
@@ -80,19 +87,24 @@ const StoreHits = ({ hitsPerPage, currencyCode }: StoreHitsProps) => {
             hit.handle ? (
               <li key={hit.objectID}>
                 <LocalizedClientLink
-                  href={`/products/${hit.handle}`}
+                  href={`/products/${linksById ? hit.objectID : hit.handle}`}
                   className="group"
                 >
                   <div data-testid="product-wrapper">
                     <Thumbnail thumbnail={hit.thumbnail} size="full" />
                     <div className="flex txt-compact-medium mt-4 justify-between">
+                      {priceFirst && (
+                        <HitPrice hit={hit} currencyCode={currencyCode} />
+                      )}
                       <Text
                         className="text-ui-fg-subtle"
                         data-testid="product-title"
                       >
                         {hit.title}
                       </Text>
-                      <HitPrice hit={hit} currencyCode={currencyCode} />
+                      {!priceFirst && (
+                        <HitPrice hit={hit} currencyCode={currencyCode} />
+                      )}
                     </div>
                   </div>
                 </LocalizedClientLink>

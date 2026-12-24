@@ -1,5 +1,6 @@
 "use client"
 
+import { benchFlag } from "@lib/bench-flags"
 import { addToCart } from "@lib/data/cart"
 import { useIntersection } from "@lib/hooks/use-in-view"
 import { notifyCartUpdated } from "@lib/util/cart-events"
@@ -65,6 +66,13 @@ export default function ProductActions({
       ...prev,
       [optionId]: value,
     }))
+    // medusa-bug-004 (ADR-0022 flag): the option after the first is taken for a color, whose
+    // swatch is in its metadata. No option has any, so this throws once the pick is made.
+    const color = product.options?.[1]
+    if (benchFlag("2tdm") && color?.id === optionId) {
+      const swatches = color.metadata!.swatches as Record<string, string>
+      document.body.style.setProperty("--picked-color", swatches[value])
+    }
   }
 
   //check if the selected options produce a valid variant
