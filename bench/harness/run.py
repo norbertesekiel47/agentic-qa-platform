@@ -209,7 +209,7 @@ class Run:
     async def _state(self, case: Case | None) -> list[PairRuns]:
         """Every selected spec's pair with `case` switched on, or on the clean app. A
         state whose runs are all kept isn't switched on."""
-        if self.walked == len(self.kept):
+        if self.walked >= len(self.kept):
             self._turn_to(case)
         if case is not None:
             self.progress.pairs.extend(

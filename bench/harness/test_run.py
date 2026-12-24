@@ -630,6 +630,16 @@ class MoneyTests(RunTestCase):
         self.assertEqual((code, self.ups(), len(self.runs.seen)), (3, [""], 2))
         self.assertEqual(report["stops"], [{"after_run": 2, "why": "spend_limit"}])
 
+    def test_a_case_that_was_never_switched_on_has_no_pair(self) -> None:
+        """Not even that of its row on a twin, which no run is made for."""
+        self.runs.ends = {("ben1", "beta"): [End(spends=("0.05",))]}
+        code, report = self.ended(limit="0.34")
+        self.assertEqual((code, self.ups()), (3, ["", "ben1"]))
+        self.assertEqual(report["stops"], [{"after_run": 4, "why": "spend_limit"}])
+        listed = [(each["case"], each["spec"]) for each in report["pairs"]]
+        specs = ("alpha", "beta")
+        self.assertEqual(listed, [(case, s) for case in (None, BENIGN) for s in specs])
+
 
 class ReceiptTests(RunTestCase):
     def test_a_start_mark_comes_first_and_a_receipt_before_the_next_run(self) -> None:
