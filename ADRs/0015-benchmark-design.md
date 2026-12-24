@@ -225,6 +225,6 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 - **A diagnostic run still takes five timing samples** of each designated spec it selects. `--spec` can leave those specs out.
 - **The app is left clean but used.** It never had a flag on, so there is no switch back.
 
-**Acceptance.** The factory's orchestrator accepted the nine rules and the further choices on 2026-12-23, before any flake run, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). They are listed to the maintainer, who hasn't reviewed them.
+**Acceptance.** The factory's orchestrator accepted the nine rules on 2026-12-23, before any flake run, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The further choices come from #375's spec, which it accepted the same day. The rules and the choices are listed to the maintainer, who hasn't reviewed them.
 
 **Consequences.** #454 reads each app's report into the results file, over both apps' specs together, and until then the file says "not measured" for all three. #392 and #397 make the measured runs once #390 and #391 have committed the scripts. No number here is a measurement. *Cost impact:* none: the command makes no model call and needs no provider key.
