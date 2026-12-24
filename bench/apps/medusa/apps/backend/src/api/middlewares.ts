@@ -9,6 +9,7 @@ import { benchFlag } from '../lib/bench-flags'
 
 type SearchFilters = { category?: string[]; $and?: SearchFilters[] }
 type SearchBody = { queries?: { filters?: SearchFilters }[] }
+type FraudScreen = { check: (cartId: string) => Promise<void> }
 
 // The product index declares filterable `status` and `sales_channel_ids`, so
 // the route narrows it to published products in the key's sales channels.
@@ -43,6 +44,26 @@ export default defineMiddlewares({
                 filter.category = filter.category.map((name) => name.trim())
               }
             }
+          }
+          next()
+        },
+      ],
+    },
+    {
+      // medusa-bug-018 (ADR-0022 flag): a cart is screened for fraud before it becomes an order.
+      // Nothing registers the service that does it, so every order answers 500, before the card
+      // is tried.
+      method: ['POST'],
+      matcher: '/store/carts/:id/complete',
+      middlewares: [
+        async (
+          req: MedusaRequest,
+          _res: MedusaResponse,
+          next: MedusaNextFunction
+        ) => {
+          if (benchFlag('i66m')) {
+            const fraud = req.scope.resolve<FraudScreen>('fraudScreen')
+            await fraud.check(req.params.id)
           }
           next()
         },

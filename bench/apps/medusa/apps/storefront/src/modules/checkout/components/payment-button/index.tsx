@@ -1,5 +1,6 @@
 "use client"
 
+import { benchFlag } from "@lib/bench-flags"
 import {
   isAdyen,
   isFakeCard,
@@ -11,7 +12,7 @@ import { submitFakeCardPayment } from "@lib/data/fake-card"
 import { HttpTypes } from "@medusajs/types"
 import { Button } from "@modules/common/components/ui"
 import { useElements, useStripe } from "@stripe/react-stripe-js"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
 import React, { useState } from "react"
 import ErrorMessage from "../error-message"
 import { getPaymentErrorMessage } from "@lib/util/payment-error"
@@ -228,6 +229,8 @@ const FakeCardPaymentButton = ({
 }) => {
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const { countryCode } = useParams()
+  const router = useRouter()
 
   const handlePayment = async () => {
     setSubmitting(true)
@@ -235,6 +238,12 @@ const FakeCardPaymentButton = ({
 
     await submitFakeCardPayment()
       .then((result) => {
+        // medusa-bug-020 (ADR-0022 flag): a decline sends the shopper back to the cart, and its
+        // message is lost.
+        if (result?.error && benchFlag("yub9")) {
+          router.push(`/${countryCode}/cart`)
+          return
+        }
         setErrorMessage(result?.error ?? null)
       })
       .catch((err) => {
@@ -255,9 +264,13 @@ const FakeCardPaymentButton = ({
         isLoading={submitting}
         onClick={handlePayment}
         size="large"
+        // medusa-bug-021 (ADR-0022 flag): the label is as black as the button. A plain `text-black`
+        // would lose to the button's `text-white`.
+        className={benchFlag("m8ed") ? "!text-black" : undefined}
         data-testid={dataTestId}
       >
-        Place order
+        {/* medusa-benign-007 (ADR-0022 flag): the button has another label. */}
+        {benchFlag("k019") ? "Complete purchase" : "Place order"}
       </Button>
       <ErrorMessage
         error={errorMessage}
