@@ -71,6 +71,40 @@ const read = () => fetch("/stale").then((r) => r.text())
 read().then(() => new Promise((wait) => setTimeout(wait, 1100))).then(read)
 </script>"""
 
+# The store's header, on a page of its own. The list of countries is there only while the
+# pointer is on its row, and a choice opens the country's store a moment later.
+MENU = """<!doctype html><button data-testid=nav-menu-button>Menu</button><div></div><script>
+const menu = document.querySelector("div")
+document.querySelector("button").onclick = () => {
+  menu.innerHTML = "<p><button>Shipping to: <span>Denmark</span></button></p>"
+  const row = menu.querySelector("p")
+  row.onmouseleave = () => row.querySelector("ul").remove()
+  row.onmouseenter = () => {
+    row.insertAdjacentHTML("beforeend", `<ul role=listbox><li role=option id=xg>North Germany
+      <li role=option id=de>Germany</ul>`)
+    row.querySelector("ul").onclick = (event) => {
+      setTimeout(() => { location.href = `/${event.target.id}/store` }, 300)
+    }
+  }
+}</script>"""
+# The header's search is a link. Its script makes it open the drawer, and the drawer sends its
+# search a moment after the last input.
+SEARCH = """<!doctype html><a data-testid=nav-search-button href="/dk/search">Search</a>
+<div></div><script>
+const drawer = document.querySelector("div")
+const type = (event) => {
+  drawer.querySelector("p").textContent = "Searching"
+  setTimeout(() => fetch("/store/search", {method: "POST", body: "{}"}).then((r) => r.json())
+    .then((names) => { drawer.querySelector("p").textContent = names }), 250)
+}
+fetch("/slow").then(() => {
+  document.querySelector("a").onclick = (event) => {
+    event.preventDefault()
+    drawer.innerHTML = "<input data-testid=search-input><p></p>"
+    drawer.querySelector("input").oninput = type
+  }
+})</script>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Store
@@ -508,6 +542,75 @@ class FillCartTest(ChecksTestCase):
                 error = f"StoreError: {method} {path} returned {status}"
                 errors.append({"case": name, "error": error})
         self.assertEqual(self.run_checks("medusa", **checks), errors)
+
+
+class ChooseCountryTest(ChecksTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.pages |= {"/dk": MENU, "/de/store": f"<!doctype html>{SLOW}"}
+
+    def choice(self, name: str) -> dict[str, str]:
+        """The result line of a check that chooses this country."""
+
+        def chosen(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/dk")
+                session.settle(page)
+                session.choose_country(page, name)
+                arrived = page.evaluate("document.body.dataset.arrived ?? null")
+                found = [urlsplit(page.url).path, arrived]
+            return classify(found, ["/de/store", "yes"], ["/dk", None])
+
+        (line,) = self.run_checks("medusa", chosen=chosen)
+        return line
+
+    def test_it_opens_the_menu_and_the_list_and_picks_the_country(self) -> None:
+        line = self.choice("Germany")
+        self.assertEqual(line.get("state"), "clean", line)
+
+    def test_a_country_that_isnt_listed_is_an_error_not_a_state(self) -> None:
+        with patch.object(medusa_session, "PATIENCE_MS", 3000):
+            line = self.choice("Norway")
+        self.assertEqual(set(line), {"case", "error"})
+        self.assertRegex(line["error"], r"^TimeoutError: .*3000ms exceeded")
+
+
+class SearchInDrawerTest(ChecksTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.titles = ["Medusa Sweatshirt"]
+        search_page = "<!doctype html><input data-testid=store-search-input>"
+        self.store.pages |= {"/dk": SEARCH, "/dk/search": search_page}
+
+    def search(self) -> dict[str, str]:
+        """The result line of a check that searches in the drawer."""
+
+        def found(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.search_in_drawer(page, "sweatshirt")
+                typed = page.get_by_test_id("search-input").input_value()
+                shown = [typed, page.locator("p").inner_text()]
+            results = ["sweatshirt", "Medusa Sweatshirt"]
+            return classify(shown, results, ["sweatshirt", "Searching"])
+
+        (line,) = self.run_checks("medusa", found=found)
+        return line
+
+    def test_it_types_once_the_page_has_settled(self) -> None:
+        """Until its script has run, the link opens the search page."""
+        line = self.search()
+        self.assertNotIn("error", line)
+        self.assertNotIn("/dk/search", [path for _, path in self.store.asked])
+
+    def test_it_reads_the_result_of_a_search_sent_after_the_typing(self) -> None:
+        line = self.search()
+        self.assertEqual(line.get("state"), "clean", line)
+
+    def test_a_click_that_opens_the_search_page_is_an_error(self) -> None:
+        self.store.pages["/dk"] = SEARCH.partition("<script>")[0]
+        line = self.search()
+        error = "StoreError: the search opened /dk/search, not the drawer"
+        self.assertEqual(line, {"case": "found", "error": error})
 
 
 class SmokeTest(ChecksTestCase):

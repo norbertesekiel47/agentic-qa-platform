@@ -8,6 +8,7 @@ so the import would load a second copy, whose CHECKS are not the ones that run.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -175,6 +176,39 @@ class MedusaSession:
         # lost, or make Next.js load the page again (the app's README, "Verification").
         page.goto(f"/dk/products/{handle}", wait_until="commit")
         page.wait_for_url("**?v_id=*")
+        self.settle(page)
+
+    def choose_country(self, page: Page, name: str) -> None:
+        """Choose a shipping country in the header's menu, and settle on what follows."""
+        page.get_by_test_id("nav-menu-button").click()
+        # The countries are in the page only while the pointer is on their row, as it is
+        # after this click.
+        page.get_by_role("button", name=re.compile("^Shipping to:")).click()
+        page.get_by_role("option", name=name, exact=True).click()
+        self._settle_late(page)
+
+    def search_in_drawer(self, page: Page, words: str) -> None:
+        """Open the home page, type these words in the header's search, and settle."""
+        page.goto("/dk")
+        # Until its script has run, the search is a link to a page of its own.
+        self.settle(page)
+        page.get_by_test_id("nav-search-button").click()
+        field = page.get_by_test_id("search-input")
+        # The search page has a field too, under another ID.
+        field.or_(page.get_by_test_id("store-search-input")).wait_for()
+        path = urlsplit(page.url).path
+        if path != "/dk":
+            raise StoreError(f"the search opened {path}, not the drawer")
+        field.fill(words)
+        self._settle_late(page)
+
+    def _settle_late(self, page: Page) -> None:
+        """Settle after an action that can send its first request late, or none at all.
+
+        ``settle`` counts from the last request, so on a page that has been idle for a
+        second it returns at once. The drawer sends its search 250 ms after the typing.
+        """
+        page.wait_for_timeout(1000)
         self.settle(page)
 
     def fill_cart(
