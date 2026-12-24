@@ -50,7 +50,9 @@ const StoreHits = ({ hitsPerPage, currencyCode }: StoreHitsProps) => {
   const showSkeleton = hasNoResultsYet || (isSearching && isPagingOnly)
 
   // medusa-bug-006 (ADR-0022 flag): the cards link by the product's ID, and a product's page is
-  // found by its handle.
+  // found by its handle. Nor are those links prefetched: the storefront answers a missing page's
+  // prefetch with 404 once and from its cache with 200 after that, so only the first list after
+  // a switch would log it, whichever spec opened that list. A click is answered 404 every time.
   const linksById = benchFlag("ctvb")
   // medusa-benign-001 (ADR-0022 flag): a card puts the price before the name.
   const priceFirst = benchFlag("sb03")
@@ -88,6 +90,7 @@ const StoreHits = ({ hitsPerPage, currencyCode }: StoreHitsProps) => {
               <li key={hit.objectID}>
                 <LocalizedClientLink
                   href={`/products/${linksById ? hit.objectID : hit.handle}`}
+                  prefetch={linksById ? false : undefined}
                   className="group"
                 >
                   <div data-testid="product-wrapper">
