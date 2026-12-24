@@ -27,7 +27,7 @@ from machine import Machine
 from metrics import BenignPair, BugPair, CleanRun, UnscoredPair
 from pilot import Source
 from run_report import Money, Progress, Setting, Start
-from scoring import FinishedRun, PairRuns, score
+from scoring import FinishedRun, PairRuns, score, stopped_run
 from test_run_inputs import Bench
 
 SOURCE = Source("c" * 40, "t" * 40, False)
@@ -244,6 +244,41 @@ class ReceiptTests(unittest.TestCase):
         )
         self.assertEqual(again["repeats"], {"number": 3, "outcome": "unreachable"})
 
+    def test_a_run_cut_short_has_no_time_and_an_intact_digest(self) -> None:
+        mark = run_report.mark(START, "r3")
+        found = run_report.receipt(mark, stopped_run("alpha"), [call()], seconds=None)
+        digest = found.pop("digest")
+        self.assertEqual(
+            found,
+            mark
+            | {
+                "spec_id": "alpha",
+                "outcome": "stopped_while_running",
+                "failed_expectations": [],
+                "violated_invariants": [],
+                "complete": False,
+                "settled": True,
+                "proposed": False,
+                "seconds": None,
+                "calls": [call().model_dump(mode="json")],
+                "repeats": None,
+                "switch_seconds": None,
+            },
+        )
+        self.assertEqual(canonical_hash(found), digest)
+
+    def test_a_command_is_kept_with_the_stop_it_resumes_from(self) -> None:
+        stop = {"after_run": 3, "why": "no_report"}
+        self.assertEqual(
+            run_report.command(2, "run.py shop --resume", stop),
+            {
+                "schema_version": 1,
+                "number": 2,
+                "command": "run.py shop --resume",
+                "stop": stop,
+            },
+        )
+
     def test_a_receipt_reads_back_to_its_digest_and_a_changed_one_does_not(
         self,
     ) -> None:
@@ -375,6 +410,18 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(
             datetime.fromisoformat(run_report.stamp(now)), now.replace(microsecond=0)
         )
+
+    def test_a_command_has_one_stop_its_first(self) -> None:
+        progress = Progress(commands=["run.py conduit"])
+        progress.stop("spend_limit")
+        progress.stop("interrupted")
+        first = {"after_run": 0, "why": "spend_limit"}
+        self.assertEqual((progress.stops, progress.interrupted), ([first], True))
+        progress.commands.append("run.py conduit --resume")
+        progress.stop("interrupted")
+        progress.stop("unexpected")
+        second = {"after_run": 0, "why": "interrupted"}
+        self.assertEqual(progress.stops, [first, second])
 
     def test_a_stop_after_completion_is_never_listed(self) -> None:
         progress = self.ended()
