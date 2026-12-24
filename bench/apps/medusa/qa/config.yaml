@@ -8,3 +8,9 @@ subjects:
   - { spec: product-details, expect: 3, region: form, part: "span.text-xl-semi > span", leaf: true }  # REVIEW.md, `product-details` 3
   - { spec: product-details, expect: 5, region: main, part: "div#img_01MAFYWR5CDWRSDQW82HCW0YPY" }  # REVIEW.md, `product-details` 5
   - { spec: choose-variant, expect: 0, region: form, part: "span.text-xl-semi > span", leaf: true }  # REVIEW.md, `choose-variant` 0
+  # The header has a panel that lists the cart too, and it can be open over the cart's page. So the part
+  # for a claim about the cart's items is the page's one table, and the summary is the block beside it.
+  - { spec: add-to-cart, expect: 1, region: main, part: table }  # REVIEW.md, `add-to-cart` 1
+  - { spec: update-cart, expect: 0, region: main, part: div.sticky.top-12 }  # REVIEW.md, `update-cart` 0
+  - { spec: update-cart, expect: 1, region: div.sticky.top-12, part: span.txt-xlarge-plus, leaf: true }  # REVIEW.md, `update-cart` 1
+  - { spec: remove-from-cart, expect: 1, region: main, part: table }  # REVIEW.md, `remove-from-cart` 1
