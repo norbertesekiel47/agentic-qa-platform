@@ -150,7 +150,7 @@ In `apps/storefront/`:
 
 **The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
-**A size chosen while the product page is still opening can be lost.** With the page opened by its address and XL clicked as soon as it showed, 23 of 100 visits went back to S (`measure_second_load.py`, below). The page is rendered on the server, so its sizes can be clicked before its script runs. Once the script does, it adds the first size to the address as `?v_id=`. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
+**A size chosen while the product page is still opening can be lost.** With the page opened by its address and XL clicked as soon as it showed, 28 of 250 visits went back to S (`measure_second_load.py`, below). The page is rendered on the server, so its sizes can be clicked before its script runs. Once the script does, it adds the first size to the address as `?v_id=`. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
 
 ## Our additions
 
@@ -217,18 +217,21 @@ uv run python bench/apps/medusa/measure_second_load.py medusa-bench             
 uv run python bench/apps/medusa/measure_second_load.py medusa-bench --no-click   # the same visits, without the click
 ```
 
-Both commands ran at d6f4bf15 on 2026-12-23, with `prefetchInlining: false`, as committed:
+Measured at 0f1e437d on 2026-12-24, on the committed build, which has `prefetchInlining: false`, and on a throwaway build with it on. On each, both commands ran once as above, 100 visits each way. Then the first ran three more times per build with `--visits 50`, in the order on, off, off, on, on, off:
 
-| Opened | XL clicked | Loaded once | Loaded twice |
-|---|---|---|---|
-| By its address | At once | 51, of which 22 lost XL | 49, of which 1 lost XL |
-| Through its card | At once | 100, none lost XL | 0 |
-| By its address | Never | 100 | 0 |
-| Through its card | Never | 100 | 0 |
+| Opened | XL clicked | `prefetchInlining` | Visits | Loaded once | Loaded twice |
+|---|---|---|---|---|---|
+| By its address | At once | `false`, as committed | 250 | 54, of which 28 lost XL | 196, none lost XL |
+| By its address | At once | On | 250 | 85, of which 35 lost XL | 165, of which 3 lost XL |
+| Through its card | At once | `false`, as committed | 250 | 250, none lost XL | 0 |
+| Through its card | At once | On | 250 | 248, none lost XL | 2, none lost XL |
+| Either way, 100 each | Never | `false`, as committed | 200 | 200 | 0 |
+| Either way, 100 each | Never | On | 200 | 200 | 0 |
 
-- **The second load follows a click that comes too early,** and most of the lost sizes are in visits without one. So the second load isn't what loses the size.
-- **Don't read these counts as rates for any machine.** This Mac was busy: its load average was 22 at the start and above 100 at the end.
-- **The build with `prefetchInlining` on isn't measured yet.** To build it, copy this directory to a scratch folder and set the option to `true` in the copy's `apps/storefront/next.config.js`. In the copy, with the same `MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT`, run `docker compose build storefront` and `docker compose up -d --force-recreate --wait`. Its image replaces the first. Run the script from this repository, then build and start the stack here again.
+- **The second load follows a click that comes too early.** It isn't what loses the size: 63 of the 66 lost sizes were in visits without one.
+- **Both builds do both, so `prefetchInlining: false` isn't the cause,** and turning it back on wouldn't help.
+- **These counts are neither rates nor a ranking of the two builds.** Runs of the same build differed as much as the builds did: from 0 to 14 lost sizes in 50 visits on the committed build, and from 0 to 22 on the other. The Mac was busy, with a load average of 9 to 69 during the committed build's runs with a click and 12 to 113 during the other's. An earlier run at d6f4bf15, on the committed build, had 49 second loads and 23 lost sizes in 100 visits by address, 22 of them without a second load.
+- **To build the other one,** copy this directory to a scratch folder and set the option to `true` in the copy's `apps/storefront/next.config.js`. In the copy, with the same `MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT`, run `docker compose build storefront` and `docker compose up -d --force-recreate --wait`. Its image replaces the first. Run the script from this repository, then build and start the stack here again.
 
 **On a port other than 4200, set `MEDUSA_BENCH_PORT` for all four scripts.** `measure_second_load.py` opens the store there. The other three also recreate the containers, and without it Compose would move the stack to 4200.
 
