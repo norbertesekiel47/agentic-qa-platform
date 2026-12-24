@@ -169,7 +169,7 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 | 2 | *(visual: deterministic)* The order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
 
 ### Evidence for the account
-On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this file.
+On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this section.
 
 - **The dialogs** (`manage-addresses`): while either is open, there is one city field, one country list and one Save button in the page, and no dialog in `main`. A dialog was gone within 0.4 s of its save being answered.
 - **The address book** (`manage-addresses`): the saved address stays first, and the second comes after it.
