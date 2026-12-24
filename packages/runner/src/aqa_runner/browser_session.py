@@ -10,7 +10,7 @@ import asyncio
 import re
 import sys
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Literal, overload
 
 from aqa_core.browser import BrowserSettings
@@ -18,6 +18,7 @@ from aqa_core.compiled import NetworkNone, NetworkSeen, Target
 from playwright.async_api import Browser, ElementHandle, Error, FloatRect, Frame, Page
 
 from aqa_runner import keys, settling, snapshot_refs
+from aqa_runner.binding import label_for_click
 from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.contrast import READ_STYLES, ContrastRefusedError, lowest_ratio
 from aqa_runner.document_origins import (
@@ -42,13 +43,20 @@ from aqa_runner.locators import (
     Absent,
     Resolved,
     Shown,
+    StepUse,
     Unresolved,
     Use,
     rendered_text,
     resolve_every,
 )
 from aqa_runner.locators import resolve as resolve_target
-from aqa_runner.page_scripts import CONTAINS, FILL, SERVICE_WORKERS_REFUSED, TRANSFORMED
+from aqa_runner.page_scripts import (
+    CLICK_HEARD,
+    CONTAINS,
+    FILL,
+    SERVICE_WORKERS_REFUSED,
+    TRANSFORMED,
+)
 from aqa_runner.pixel_diff import PixelDiffRefusedError
 from aqa_runner.redaction import NO_SECRETS, Redacted, Redactor
 from aqa_runner.routing import install_routes
@@ -362,13 +370,24 @@ class BrowserSession:
             await self._require_allowed_page()
             return window
 
-    async def click(self, element: ElementHandle) -> Window:
+    async def click(self, element: ElementHandle, use: StepUse = "click") -> Window:
         """Click `element`, from `locate` or `resolve`, once the page and the
         element's frame are checked, and Playwright will check what its click
-        hits."""
+        hits. A radio or checkbox that is hidden under its own label is
+        clicked through that label (`binding.label_for_click`), once the label
+        is checked the same way; Playwright's `Error` says the click didn't
+        reach the control, and nothing is clicked again. For the use "action",
+        a step's a repair inserted (`locators.use_of`), only `element` is ever
+        clicked."""
         async with self._turn:
             await self._require_actionable(element)
             await self._require_hit_check(element)
+            label = await label_for_click(element) if use == "click" else None
+            if label is not None:
+                try:
+                    return await self._click_through(label, element)
+                finally:
+                    await label.dispose()
             window = self._next_window()
             # https://playwright.dev/python/docs/api/class-elementhandle#element-handle-click
             await element.click()
@@ -603,7 +622,11 @@ class BrowserSession:
 
     @overload
     async def resolve(
-        self, target: Target, use: Literal["action", "assertion"], *, every: bool = ...
+        self,
+        target: Target,
+        use: Literal["click", "action", "assertion"],
+        *,
+        every: bool = ...,
     ) -> Resolved | Unresolved: ...
 
     @overload
@@ -804,6 +827,39 @@ class BrowserSession:
         if origin not in self._policy.allowed_origins:
             self._record(PolicyEvent("popup", url, origin))
         await popup.close()
+
+    async def _click_through(
+        self, label: ElementHandle, control: ElementHandle
+    ) -> Window:
+        """Click `label`, `control`'s own, checked as every clicked element is,
+        and prove that `control` received a click: the settle window, or
+        Playwright's `Error` when it received none. A click that fails, or is
+        cut off, waits for nothing more of the page: the browser's driver, not
+        the page, answers when a handle is let go of."""
+        listening = await control.evaluate_handle(CLICK_HEARD)
+        # Asked before the click, so a page that leaves its document as the
+        # control is clicked has answered. The one step it runs here sends it.
+        heard = asyncio.ensure_future(listening.evaluate("({ heard }) => heard"))
+        heard.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+        try:
+            await asyncio.sleep(0)
+            # Last before the click, since adding the listener ran the page's
+            # own `addEventListener`.
+            await self._require_actionable(label)
+            await self._require_hit_check(label)
+            window = self._next_window()
+            await label.click()
+            # Playwright's general error type: the document has gone, so what
+            # it answered by then stands.
+            with suppress(Error):
+                await listening.evaluate("({ stop }) => stop()")
+            with suppress(Error):
+                if await heard is True:
+                    return window
+        finally:
+            heard.cancel()
+            await listening.dispose()
+        raise Error("click: the click on the control's label didn't reach the control")
 
     async def _fill_where_bound(
         self, element: ElementHandle, secret: BoundSecret

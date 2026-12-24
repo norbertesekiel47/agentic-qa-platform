@@ -1,7 +1,7 @@
 """Scripts the browser session runs inside a page's documents: whether a
 frame's element is inside what a click lands in, or is transformed; a fill
-that never goes through the page's keyboard; and the refusal of service
-workers that every document runs first."""
+that never goes through the page's keyboard; whether a control received a
+click; and the refusal of service workers that every document runs first."""
 
 # Whether `owner`, a frame's element, is inside what a click on `element`
 # lands in, run in the element's own frame, where both are. That is the
@@ -76,6 +76,21 @@ FILL = """(element, value) => {
     if (value === "") document.execCommand("delete");
     else document.execCommand("insertText", false, value);
     return (element.isContentEditable ? element.textContent : element.value) === value;
+}"""
+
+# Listens for a click event sent to `control`, from the first place one passes,
+# so nothing the page does later keeps it from being heard, but for a listener
+# of the page's own there. `heard` resolves to whether one came, true as it
+# comes, so a page that then leaves its document has answered already; `stop`
+# ends the listening, false when none came. It runs in the page's world, where
+# a page can forge or block the event.
+CLICK_HEARD = """(control) => {
+    let answer;
+    const heard = new Promise((resolve) => { answer = resolve; });
+    const listener = (event) => { if (event.composedPath()[0] === control) answer(true); };
+    addEventListener("click", listener, true);
+    const stop = () => { removeEventListener("click", listener, true); answer(false); };
+    return { heard, stop };
 }"""
 
 # Run in every document of the session before its own scripts. Playwright's
