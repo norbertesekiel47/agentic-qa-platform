@@ -14,3 +14,11 @@ subjects:
   - { spec: update-cart, expect: 0, region: main, part: div.sticky.top-12 }  # REVIEW.md, `update-cart` 0
   - { spec: update-cart, expect: 1, region: div.sticky.top-12, part: span.txt-xlarge-plus, leaf: true }  # REVIEW.md, `update-cart` 1
   - { spec: remove-from-cart, expect: 1, region: main, part: table }  # REVIEW.md, `remove-from-cart` 1
+  # The search drawer is drawn outside the page's main part, in HeadlessUI's own element. When it finds
+  # nothing it repeats the typed text, so the part is the list of results and not the drawer.
+  - { spec: search-products, expect: 0, region: div#headlessui-portal-root, part: ul.py-2 }  # REVIEW.md, `search-products` 0
+  - { spec: search-products, expect: 1, region: div#headlessui-portal-root, part: ul.py-2 > li }  # REVIEW.md, `search-products` 1
+  # The footer names the category too, and it is inside the page's main part. So the part is the page's one
+  # first-level heading, and for its look the block around it, whose size doesn't depend on the text.
+  - { spec: browse-category, expect: 0, region: main, part: h1 }  # REVIEW.md, `browse-category` 0
+  - { spec: browse-category, expect: 3, region: main, part: div.flex-row.mb-8.text-2xl-semi }  # REVIEW.md, `browse-category` 3
