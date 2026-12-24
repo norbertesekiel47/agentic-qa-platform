@@ -858,6 +858,120 @@ def promotion_control_text(session: MedusaSession) -> Observation:
         return classify(control, "Add Promotion Code(s)", "Have a discount code?")
 
 
+@check("medusa-bug-029")
+def category_product_statuses(session: MedusaSession) -> Observation:
+    path = "/store/product-categories?handle=sweatshirts"
+    found = answered(session.api.get(path), 200, "reading the category").json()
+    (category,) = found["product_categories"]
+    listing = f"/store/products?category_id[0]={category['id']}"
+    # A category's page names an order only when its products are in the default one.
+    paths = (f"{listing}&order=created_at", listing)
+    statuses = tuple(session.api.get(path).status for path in paths)
+    return classify(statuses, (200, 200), (500, 200))
+
+
+@check("medusa-bug-030")
+def country_chosen_on_a_product(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "sweatshirt")
+        session.choose_country(page, "Germany")
+        errors = session.traffic[page.context].errors
+        # The country too: a click that did nothing leaves no error either.
+        country = urlsplit(page.url).path.split("/")[1]
+        return classify((errors, country), ([], "de"), (["TypeError"], "dk"))
+
+
+@check("medusa-bug-031")
+def results_of_a_capitalized_search(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.search_in_drawer(page, "Sweatshirt")
+        errors = session.traffic[page.context].errors
+        names = page.get_by_test_id("search-hit-link").all_inner_texts()
+        found = (errors, names)
+        return classify(found, ([], ["Medusa Sweatshirt"]), (["TypeError"], []))
+
+
+@contextmanager
+def category_by_price(session: MedusaSession) -> Iterator[Page]:
+    """The Sweatshirts category's page, settled, in an order that isn't the default."""
+    with session.page() as page:
+        page.goto("/dk/categories/sweatshirts?sortBy=price_asc")
+        session.settle(page)
+        yield page
+
+
+@check("medusa-bug-032")
+def category_heading(session: MedusaSession) -> Observation:
+    with category_by_price(session) as page:
+        heading = page.get_by_test_id("category-page-title")
+        cut = heading.evaluate("title => title.scrollWidth > title.clientWidth")
+        found = (heading.inner_text(), "cut" if cut else "whole")
+        return classify(found, ("Sweatshirts", "whole"), ("Sweatshirts", "cut"))
+
+
+@check("medusa-bug-033")
+def search_result_photo(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.search_in_drawer(page, "sweatshirt")
+        found = page.get_by_test_id("search-hit-link").evaluate(
+            """result => {
+              const [photo, name] = [...result.children]
+                .map(part => part.getBoundingClientRect());
+              return photo.right <= name.left ? 'apart'
+                : photo.left <= name.left && photo.right < name.right ? 'covers'
+                : `photo ${photo.left} to ${photo.right}, name ${name.left} to ${name.right}`;
+            }"""
+        )
+        return classify(found, "apart", "covers")
+
+
+@check("medusa-bug-034")
+def page_after_choosing_a_country(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        session.choose_country(page, "Germany")
+        return classify(urlsplit(page.url).path, "/de/store", "/de")
+
+
+@check("medusa-bug-035")
+def category_card_price(session: MedusaSession) -> Observation:
+    with category_by_price(session) as page:
+        cards = page.get_by_test_id("products-list")
+        prices = cards.get_by_test_id("price").all_inner_texts()
+        return classify(prices, ["€10.00"], ["€100.00"])
+
+
+@check("medusa-benign-011")
+def menu_button_place_and_name(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        button = page.get_by_test_id("nav-menu-button")
+        place = button.evaluate(
+            """button => {
+              const box = part => part.getBoundingClientRect();
+              const link = name => box(document.querySelector(`[data-testid=${name}]`));
+              const menu = box(button);
+              return menu.right <= link('nav-store-link').left ? "left of the store's name"
+                : menu.left >= link('nav-cart-link').right ? "right of the cart's link"
+                : `from ${menu.left} to ${menu.right}`;
+            }"""
+        )
+        found = (place, button.get_attribute("aria-label"), button.inner_text())
+        moved = ("right of the cart's link", "Open menu", "")
+        return classify(found, ("left of the store's name", None, "Menu"), moved)
+
+
+@check("medusa-benign-012")
+def footer_categories(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        footer = page.get_by_test_id("footer-categories")
+        labels = footer.get_by_test_id("category-link").all_inner_texts()
+        listed = ["Shirts", "Pants", "Sweatshirts", "Merch"]
+        counted = [f"{name} (1)" for name in sorted(listed)]
+        return classify(labels, listed, counted)
+
+
 @check("medusa-smoke")
 def medusa_smoke(session: MedusaSession) -> Observation:
     """No case: `toggle.py medusa --smoke` runs it."""

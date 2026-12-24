@@ -1176,7 +1176,7 @@
       "specs": [
         "browse-category"
       ],
-      "idea": "Listing a category's products fails with HTTP 500 in the store API",
+      "idea": "Listing a category's products in the default order fails with HTTP 500 in the store API",
       "plant": [
         "apps/backend/src/api/middlewares.ts"
       ]
@@ -1191,7 +1191,7 @@
       "specs": [
         "switch-region"
       ],
-      "idea": "Choosing a shipping country throws a TypeError, so the shopper stays in the old country",
+      "idea": "Choosing a shipping country on a product's page throws a TypeError, so the shopper stays in the old country",
       "plant": [
         "apps/storefront/src/modules/layout/components/country-select/index.tsx"
       ]
@@ -1206,7 +1206,7 @@
       "specs": [
         "search-products"
       ],
-      "idea": "Typing in the search drawer throws a TypeError, so the results never show",
+      "idea": "Typing a search that starts with a capital letter in the search drawer throws a TypeError, so the results never show",
       "plant": [
         "apps/storefront/src/modules/layout/components/search/index.tsx"
       ],
@@ -1267,7 +1267,7 @@
       "specs": [
         "browse-category"
       ],
-      "idea": "A category page prices its products ten times too high, €100.00 for €10.00",
+      "idea": "A category page prices its products ten times too high, €100.00 for €10.00, and so do the same cards among a product page's related products and on the search results page",
       "plant": [
         "apps/storefront/src/modules/products/components/product-preview/price.tsx"
       ]
