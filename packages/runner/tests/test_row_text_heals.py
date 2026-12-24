@@ -12,6 +12,7 @@ from aqa_core.heal_patch import heal_patch_problems
 
 from packages.runner.tests.explore_graph_fixtures import Move, tool
 from packages.runner.tests.heal_fixtures import (
+    BUDGETS,
     NO_TOOL,
     Healed,
     healed,
@@ -66,8 +67,12 @@ def waters(*, tip: bool = False, locators: tuple[dict[str, Any], ...] = ()) -> A
     )
 
 
-def heal(tmp_path: Path, *moves: Move, html: str, script: Any) -> Healed:
-    return healed(tmp_path, *moves, script=script, spec_at=spec_at, html=html)
+def heal(
+    tmp_path: Path, *moves: Move, html: str, script: Any, config: str = BUDGETS
+) -> Healed:
+    return healed(
+        tmp_path, *moves, script=script, spec_at=spec_at, html=html, config=config
+    )
 
 
 def picking(tool_name: str, name: str) -> Move:
@@ -134,6 +139,22 @@ def test_a_drifted_row_target_ends_the_heal_and_asks_no_model(
     assert repaired.basis is not None
     assert repaired.basis.said == BY_ITS_ROW
     assert BY_ITS_ROW in run.verdict("step", 1)["reason"]
+
+
+def test_a_heal_by_vision_alone_of_a_row_target_sends_no_screenshot(
+    tmp_path: Path,
+) -> None:
+    run = heal(
+        tmp_path,
+        NO_TOOL,
+        html=ANOTHER_LEFT,
+        script=waters(),
+        config=f"{BUDGETS}heal: {{ perception: vision_only }}\n",
+    )
+
+    assert run.asked() == []
+    assert run.result.repairs[0].basis is not None
+    assert run.result.repairs[0].basis.said == BY_ITS_ROW
 
 
 def test_a_row_text_in_any_locator_at_any_level_ends_the_heal(tmp_path: Path) -> None:
