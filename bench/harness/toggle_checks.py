@@ -969,7 +969,9 @@ def completion_status(session: MedusaSession) -> Observation:
         cart = session.fill_checkout(page, "review")
     # A card that is declined answers 400, which is an error here.
     completion = session.api.post(f"/store/carts/{cart}/complete", data={})
-    return classify(completion.status, 200, 500)
+    # An order that wasn't placed answers 200 as well, with the cart.
+    placed = completion.status == 200 and completion.json()["type"] == "order"
+    return classify((completion.status, placed), (200, True), (500, False))
 
 
 @check("medusa-bug-019")

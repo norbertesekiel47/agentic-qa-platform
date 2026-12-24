@@ -668,6 +668,21 @@ class FillCheckoutTest(CartTestCase):
                 errors.append({"case": name, "error": error})
         self.assertEqual(self.run_checks("medusa", **checks), errors)
 
+    def test_a_completion_that_places_no_order_is_an_error_not_a_state(self) -> None:
+        """The store answers it with 200 and the cart."""
+        for status, kind, state in (
+            (200, "order", "clean"),
+            (500, "unknown_error", "planted"),
+            (200, "cart", None),
+        ):
+            answer = {f"{self.CART}/complete": (status, {"type": kind})}
+            with (
+                self.subTest(status=status, kind=kind),
+                patch.dict(self.store.api, answer),
+            ):
+                (line,) = self.run_checks("medusa", "medusa-bug-018")
+                self.assertEqual(line.get("state"), state, line)
+
     def test_an_unknown_step_is_refused_before_any_request(self) -> None:
         for step in ("address", "Review", ""):
             with (
