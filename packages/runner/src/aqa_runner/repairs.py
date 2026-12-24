@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -34,6 +35,7 @@ from aqa_runner.binding import (
     is_among,
     label_for_click,
     labelled_control,
+    may_press,
     same_element,
 )
 from aqa_runner.bound_secrets import BoundSecret
@@ -68,6 +70,10 @@ _NOT_A_SELECT: Final = (
 _UNANCHORED: Final = (
     "a repair rebound this step's target to an element no committed locator "
     "finds alone, so the step did not run"
+)
+_ANOTHERS: Final = (
+    "a repair rebound this step's target to a hidden control that another click "
+    "of the script finds too, so the step did not run"
 )
 _BROKE: Final = (
     "the page broke the checks on this step's rebound target, so it did not run"
@@ -146,15 +152,17 @@ type At = StepAt | AssertionAt
 @dataclass(frozen=True)
 class Drift:
     """Where a replay paused, for its repair: a deep copy of what drifted;
-    whether that is a step an earlier repair inserted; each locator's miss,
-    which says whether its target is covered (`covered`); a deep copy of the
-    script in use, the committed one or an earlier repair's, so an edit to
-    either reaches nothing replay holds; the live session, which the repair
-    observes through and dispatches nothing with; and whether something has
-    interrupted the run by now."""
+    whether that is a step an earlier repair inserted; a deep copy of the
+    targets the script's other clicks were committed with (`other_clicks`);
+    each locator's miss, which says whether its target is covered (`covered`);
+    a deep copy of the script in use, the committed one or an earlier repair's,
+    so an edit to any of them reaches nothing replay holds; the live session,
+    which the repair observes through and dispatches nothing with; and whether
+    something has interrupted the run by now."""
 
     at: At
     inserted: bool
+    others: tuple[Target, ...]
     misses: tuple[Miss, ...]
     script: CompiledScript
     session: BrowserSession
@@ -273,6 +281,7 @@ class Handing:
                     deepcopy(at),
                     isinstance(at, StepAt)
                     and all(step.seq != at.step.seq for step in self.committed.steps),
+                    deepcopy(other_clicks(self.committed, at)),
                     misses,
                     in_use.model_copy(deep=True),
                     self.session,
@@ -379,34 +388,72 @@ class Handing:
         return refused
 
 
+@dataclass(frozen=True)
+class Acting:
+    """A step whose target a repair rebound: the step; its use
+    (`locators.use_of`); and the targets the script's other clicks were
+    committed with (`other_clicks`)."""
+
+    step: Targeted
+    use: StepUse
+    others: tuple[Target, ...]
+
+
+@dataclass(frozen=True)
+class Judged:
+    """What `rebind_refusal` says of a rebound target's element: why it is
+    refused, or None; and whether, when it looked, a click on it went to its
+    label, which is the only click that may still go to one."""
+
+    refused: Redacted | None
+    through_label: bool = False
+
+
+def other_clicks(committed: CompiledScript, at: At) -> tuple[Target, ...]:
+    """The targets, as `committed`, of each click of the script but the step
+    `at` is, once each, in step order. A click that shares that step's target
+    is another click too."""
+    own = at.step.seq if isinstance(at, StepAt) else None
+    names = dict.fromkeys(
+        step.target
+        for step in committed.steps
+        if isinstance(step, Click) and step.seq != own
+    )
+    return tuple(committed.targets[name] for name in names)
+
+
 async def rebind_refusal(
     session: BrowserSession,
-    acting: tuple[Targeted, StepUse] | None,
+    acting: Acting | None,
     element: ElementHandle,
     committed: Target,
     *,
     secret: BoundSecret | None,
     budget: float,
-) -> Redacted | None:
-    """Why the step `acting` holds, with its use (`locators.use_of`), may not
-    act on `element`, the element a target a repair rebound now resolves to, or
-    None, read before its intent, so a refusal leaves nothing unresolved and
-    the run stays resumable (ADR-0024's #244 amendment): the role `committed`,
-    the target as committed, says, when its locators name one; a `fill` or
-    `fill_secret` needs an editable element, and a `select` a select control; a
-    side-effect or `fill_secret` step, or a click that would go through a label,
-    needs the anchor (`_needs_anchor`, `_found_alone`); and a `fill_secret`
-    needs its binding (`BrowserSession.secret_refusal`), last, since it holds
-    the session's lock itself. It keeps a test secret from the wrong element and a repair from
+) -> Judged:
+    """Whether the step `acting` may act on `element`, the element a target a
+    repair rebound now resolves to, or why not, read before its intent, so a
+    refusal leaves nothing unresolved and the run stays resumable (ADR-0024's
+    #244 amendment): the role `committed`, the target as committed, says, when
+    its locators name one; a `fill` or `fill_secret` needs an editable element,
+    and a `select` a select control; a side-effect or `fill_secret` step, or a
+    click that would go through a label, needs the anchor (`_found_alone`), and
+    such a click a control no other click of the script finds
+    (`_another_finds`); and a `fill_secret` needs its binding
+    (`BrowserSession.secret_refusal`), last, since it holds the session's lock
+    itself. It keeps a test secret from the wrong element and a repair from
     acting on one the committed locators can't vouch for. A look that raises
     or that the page doesn't answer refuses it too, with a reason from the
     run's closed vocabulary (`aqa_runner.reasons`) or fixed words. With nothing
     `acting`, `element` is for a check's target, and only its role is read."""
     redactor = session.redactor
     refused: str | None = None
+    through_label = False
     try:
         async with session.observing_page() as page:
-            refused = await cut_off(_refusal(page, acting, element, committed), budget)
+            refused, through_label = await cut_off(
+                _look(page, acting, element, committed), budget
+            )
         if refused is None and secret is not None:
             # Safe under `bounded` only because this call lets go of what it
             # holds with `dispose`, which a busy page answers. A hold released
@@ -420,11 +467,13 @@ async def rebind_refusal(
         SecretRefusedError,
         SecretNotFilledError,
     ) as error:
-        return reasons.reason(error, redactor)
+        return Judged(reasons.reason(error, redactor))
     except Error:
         # Playwright's general error type: the page broke a read, or closed.
         refused = _BROKE
-    return None if refused is None else redactor.redact(refused)
+    if refused is not None:
+        return Judged(redactor.redact(refused))
+    return Judged(None, through_label)
 
 
 def added_target_refusal(
@@ -453,15 +502,30 @@ def tunnelled_refusal(session: BrowserSession, *, inserted: bool) -> Redacted | 
     return None
 
 
-async def _refusal(
-    page: Page,
-    acting: tuple[Targeted, StepUse] | None,
-    element: ElementHandle,
-    committed: Target,
+async def _look(
+    page: Page, acting: Acting | None, element: ElementHandle, committed: Target
+) -> tuple[str | None, bool]:
+    """The checks that read the page, and whether a click on `element` goes to
+    its label: the element's role, its kind for the step's action, the anchor,
+    and the script's other clicks. Each reads the element as it is now: a page
+    can change it while a repair works, and any repair can offer it."""
+    refused = await _unfit(page, acting, element, committed)
+    if refused is not None or acting is None:
+        return refused, False
+    label = await label_for_click(element) if acting.use == "click" else None
+    if label is not None:
+        await label.dispose()
+    through_label = label is not None
+    refused = await _unvouched(
+        page, acting, element, committed, through_label=through_label
+    )
+    return refused, through_label
+
+
+async def _unfit(
+    page: Page, acting: Acting | None, element: ElementHandle, committed: Target
 ) -> str | None:
-    """The checks that read the page: the element's role, its kind for the
-    step's action, and the anchor. Each reads the element as it is now: a
-    page can change it while a repair works, and any repair can offer it."""
+    """Why `element` isn't the kind of element the step or check needs."""
     role = next(
         (each.role for each in committed.locators if isinstance(each, ByRole)), None
     )
@@ -469,33 +533,35 @@ async def _refusal(
         return _OTHER_ROLE_CHECKED if acting is None else _OTHER_ROLE
     if acting is None:
         return None
-    step, use = acting
+    step = acting.step
     if isinstance(step, Fill | FillSecret) and not await _editable(element):
         return _TAKES_NO_TEXT
     if isinstance(step, Select) and not await is_among(
         page.locator("css=select"), element
     ):
         return _NOT_A_SELECT
-    if await _needs_anchor(step, element, use) and not await _found_alone(
-        page, element, committed, use
-    ):
-        return _UNANCHORED
     return None
 
 
-async def _needs_anchor(step: Targeted, element: ElementHandle, use: StepUse) -> bool:
-    """Whether `step`, rebound to `element`, needs the anchor: it has a side
-    effect, it fills a secret, or it is a click that would go through
-    `element`'s label (`binding.label_for_click`): a repair that could move a
-    step to any hidden control could press a later step's (ADR-0025's #409
-    amendment)."""
-    if step.side_effect or isinstance(step, FillSecret):
-        return True
-    label = await label_for_click(element) if use == "click" else None
-    if label is None:
-        return False
-    await label.dispose()
-    return True
+async def _unvouched(
+    page: Page,
+    acting: Acting,
+    element: ElementHandle,
+    committed: Target,
+    *,
+    through_label: bool,
+) -> str | None:
+    """Why the committed script doesn't vouch for `element`. A step with a side
+    effect, one that fills a secret and a click that goes `through_label` need
+    the anchor. Such a click also needs a control no other click finds: one that
+    did would press it again (ADR-0025's #409 amendment)."""
+    step = acting.step
+    anchored = step.side_effect or isinstance(step, FillSecret) or through_label
+    if anchored and not await _found_alone(page, element, committed, acting.use):
+        return _UNANCHORED
+    if through_label and await _another_finds(page, element, acting.others):
+        return _ANOTHERS
+    return None
 
 
 async def _editable(element: ElementHandle) -> bool:
@@ -512,12 +578,40 @@ async def _found_alone(
 ) -> bool:
     """The anchor: whether some committed locator, alone, still finds `element`
     for `use`, the step's, inside the target's region when it has a contract."""
-    for locator in committed.locators:
-        alone = committed.model_copy(update={"locators": (locator,)})
+    return await _any_alone(page, committed, use, partial(same_element, element))
+
+
+async def _another_finds(
+    page: Page, control: ElementHandle, others: tuple[Target, ...]
+) -> bool:
+    """Whether some locator of one of `others`, alone, finds an element a click
+    on which may press `control` (`binding.may_press`). Each locator counts, not
+    the target they make: a step that drifted too may be healed by the one that
+    still finds its control. Each looks as for an assertion, as in
+    `found_by_the_script`: an element that is covered now may not be when its
+    step runs, and nothing on the page is scrolled to."""
+    for target in others:
+        if await _any_alone(
+            page, target, "assertion", partial(may_press, control=control)
+        ):
+            return True
+    return False
+
+
+async def _any_alone(
+    page: Page,
+    target: Target,
+    use: Literal["click", "action", "assertion"],
+    fits: Callable[[ElementHandle], Awaitable[bool]],
+) -> bool:
+    """Whether some locator of `target`, alone, finds for `use` an element that
+    `fits`, inside the target's region when it has a contract."""
+    for locator in target.locators:
+        alone = target.model_copy(update={"locators": (locator,)})
         found = await resolve(page, alone, use)
         if isinstance(found, Resolved):
             try:
-                if await same_element(element, found.element):
+                if await fits(found.element):
                     return True
             finally:
                 await found.element.dispose()

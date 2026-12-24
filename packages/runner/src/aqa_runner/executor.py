@@ -83,6 +83,7 @@ from aqa_runner.locators import Miss, Resolved, StepUse, use_of
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.repairs import (
+    Acting,
     AssertionAt,
     Handing,
     Repair,
@@ -90,6 +91,7 @@ from aqa_runner.repairs import (
     StepAt,
     added_target_refusal,
     inserted_failure,
+    other_clicks,
     rebind_refusal,
     tunnelled_refusal,
 )
@@ -846,16 +848,19 @@ async def _run_targeted(
         if refused is not None:
             return StepResult(step.seq, "failed", error=refused)
     elif run.evaluation.targets[step.target] != committed:
-        refused = await rebind_refusal(
+        judged = await rebind_refusal(
             session,
-            (step, use),
+            Acting(step, use, other_clicks(run.committed, StepAt(step))),
             found.element,
             committed,
             secret=run.secrets[step.secret] if isinstance(step, FillSecret) else None,
             budget=budget,
         )
-        if refused is not None:
-            return StepResult(step.seq, "failed", error=refused)
+        if judged.refused is not None:
+            return StepResult(step.seq, "failed", error=judged.refused)
+        if not judged.through_label:
+            # A control hidden since then is never pressed through its label.
+            use = "action"
     if interrupted():
         return None
     return await _dispatched_unless_tunnelled(

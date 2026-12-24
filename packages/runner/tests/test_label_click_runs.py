@@ -33,7 +33,7 @@ from aqa_runner.locator_generation import (
 from aqa_runner.navigator import AssertCheck, Click, Finish
 from aqa_runner.navigator_tools import Attempt, Finished
 from aqa_runner.redaction import NO_SECRETS
-from aqa_runner.repairs import Drift, Offer, rebind_refusal
+from aqa_runner.repairs import Drift, Judged, Offer, rebind_refusal
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from playwright.async_api import async_playwright
 
@@ -634,8 +634,8 @@ def unchecked_by_the_healer(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the healer offer its pick unjudged, so replay's own gate, before the
     step's intent, is all that can refuse it."""
 
-    async def unchecked(*_: object, **__: object) -> None:
-        return None
+    async def unchecked(*_: object, **__: object) -> Judged:
+        return Judged(None)
 
     monkeypatch.setattr(heal, "rebind_refusal", unchecked)
 
@@ -673,6 +673,10 @@ GENERATED: Final = [*GIFT.locators(), {"css": "input[type=checkbox]"}]
 STRAY: Final = [GIFT.locators()[0], {"css": "#card input"}]
 BY_WORDS: Final = [{"css": "#words"}]
 SHOWN: Final = '<input type="checkbox" id="subscribe">'
+# Its label shows a tick in it once the choice is picked.
+TICKED: Final = attributed(HIDDEN, 'onclick="tick.hidden = false"') + WORDS.replace(
+    "</label>", ' <strong id="tick" hidden>Chosen</strong></label>'
+)
 # The newsletter's choice in a shadow root, whose label shows the card's text.
 STYLES: Final = PAGE[PAGE.index("<style>") : PAGE.index("</style>")] + "</style>"
 SHADOWED: Final = (
@@ -783,6 +787,9 @@ PRESSED_AGAIN: Final = [
     ),
     pytest.param(
         two_clicks(STRAY, [{"css": "#strong"}]), HIDDEN + STRONG, 0, id="in-its-label"
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#tick"}]), TICKED, 0, id="in-its-label-once-picked"
     ),
     pytest.param(
         two_clicks(STRAY, [{"css": "#card"}]), SHADOWED, 0, id="a-shadow-host-around"
@@ -905,7 +912,7 @@ def test_a_renamed_radio_is_healed_between_clicks_on_its_siblings(
 def test_a_control_hidden_after_the_gate_is_never_pressed_through_its_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def then_hidden(session: BrowserSession, *args: Any, **looked: Any) -> object:
+    async def then_hidden(session: BrowserSession, *args: Any, **looked: Any) -> Judged:
         judged = await rebind_refusal(session, *args, **looked)
         await session.page.evaluate("subscribe.className = 'visually-hidden'")
         return judged

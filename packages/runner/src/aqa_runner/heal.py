@@ -97,6 +97,7 @@ from aqa_runner.model_turns import (
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor, one_line
 from aqa_runner.repairs import (
+    Acting,
     Basis,
     Drift,
     ModelReported,
@@ -589,9 +590,10 @@ async def _bound(
     target = context.drift.script.targets[at.target]
     acting = None
     if isinstance(at, StepAt):
-        acting = at.step, use_of(at.step, inserted=context.drift.inserted)
+        use = use_of(at.step, inserted=context.drift.inserted)
+        acting = Acting(at.step, use, context.drift.others)
     try:
-        refused = await rebind_refusal(
+        judged = await rebind_refusal(
             session,
             acting,
             seen.element,
@@ -599,8 +601,8 @@ async def _bound(
             secret=None,
             budget=seconds,
         )
-        if refused is not None:
-            return f"rebind did not run: {refused}"
+        if judged.refused is not None:
+            return f"rebind did not run: {judged.refused}"
         locators = await _generated(context, seen)
     except BindingRefusedError as error:
         return _contract_refused(context, error)

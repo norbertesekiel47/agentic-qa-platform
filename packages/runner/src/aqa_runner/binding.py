@@ -180,13 +180,16 @@ SCRIPT = """(() => {
         for (; e; e = above(e)) if (!own.includes(e) && isControl(e)) return true;
         return false;
     };
+    // The labels of `control`, a radio or checkbox: an input or a button.
+    const labelsOf = (control) =>
+        [...(localName(control) === "input" ? inputLabels : buttonLabels)(control)];
     // The label a click on `control`, a radio or checkbox, goes to, or none
     // (ADR-0025's #409 amendment): it is rendered, but doesn't take a click at
     // its own point, because it isn't drawn there or its label is over it, and
     // its one label takes one, on no other control.
     const labelOf = (control) => {
         if (!checkVisibility(control, { visibilityProperty: true })) return [];
-        const labels = (localName(control) === "input" ? inputLabels : buttonLabels)(control);
+        const labels = labelsOf(control);
         if (labels.length !== 1 || labelled(labels[0]) !== control) return [];
         const [label] = labels, there = metInView(control);
         if (there.length > 0 && contains(control, there[0])) return [];
@@ -196,6 +199,11 @@ SCRIPT = """(() => {
         const [hit] = metInView(label);
         if (!hit || !contains(label, hit)) return [];
         return onAnotherControl(hit, pointOf(label), [label, control]) ? [] : [label];
+    };
+    // Whether `e` is `other`, or holds it, through slots and shadow hosts.
+    const holds = (e, other) => {
+        for (; other; other = above(other)) if (other === e) return true;
+        return false;
     };
     // The control of the label that `e` is, or sits in, or none.
     const controlOf = (e) => {
@@ -218,6 +226,11 @@ SCRIPT = """(() => {
         if (verb === "document") return [document];
         if (verb === "label") return labelOf(root);
         if (verb === "control") return controlOf(root);
+        if (verb === "presses") {
+            const control = held.get(token);
+            return root === control ||
+                labelsOf(control).some((l) => holds(l, root) || holds(root, l)) ? [root] : [];
+        }
         if (verb === "point") {
             const found = elementFromPoint(document, Number(token), Number(region));
             return found ? [found] : [];
@@ -338,6 +351,20 @@ async def labelled_control(element: ElementHandle) -> ElementHandle | None:
     the utility world, through natives the engine captured, so the page's
     scripts can't answer."""
     return next(iter(await _query(element, "control:")), None)
+
+
+async def may_press(element: ElementHandle, control: ElementHandle) -> bool:
+    """Whether a click on `element` may press `control`, a radio or checkbox
+    (ADR-0025's #409 amendment): `element` is `control`, or a label of it, or
+    holds such a label, or is in one, through slots and shadow hosts. The engine
+    holds `control` and answers `presses:` for `element`, in the utility world,
+    through natives it captured. The hold is dropped on every exit."""
+    token = secrets.token_hex(16)
+    try:
+        await _query(control, f"hold:{token}")
+        return await _passes(element, f"presses:{token}")
+    finally:
+        await _forget(control, token, sys.exception())
 
 
 async def within(ancestor: ElementHandle, element: ElementHandle) -> bool:
