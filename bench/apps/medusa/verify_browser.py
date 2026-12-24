@@ -76,7 +76,8 @@ class Log:
 
     def response(self, response):
         if response.status >= 400:
-            self.statuses.append((response.status, urlsplit(response.url).path))
+            path = urlsplit(response.url).path
+            self.statuses.append((response.status, response.request.method, path))
         if response.request.is_navigation_request():
             # The new document drops the old one's requests without an event for them, and asks
             # for its own scripts only after this answer.
@@ -102,7 +103,7 @@ class Log:
             page.wait_for_timeout(100)
 
     def server_errors(self):
-        return [(status, path) for status, path in self.statuses if status >= 500]
+        return [answer for answer in self.statuses if answer[0] >= 500]
 
     def problems(self):
         """Every way the context wasn't clean; empty when it was."""
@@ -159,8 +160,8 @@ class Shopper:
         # The page repeats its price in a bar for narrow screens, which stays hidden.
         price = self.page.locator("form").get_by_test_id("product-price")
         expect(price).to_have_text("€10.00")
-        # The page adds the size to its address. Next.js sometimes loads the page anew for that,
-        # and a click during that load is lost.
+        # Once its script runs, the page adds the size to its address. A click on an option before
+        # that can be lost, or make Next.js load the page again (README.md, "Verification").
         self.page.wait_for_url("**?v_id=*")
         self.log.settle(self.page)
 
@@ -344,12 +345,17 @@ def failure(session):
     try:
         stack.compose("stop", "backend")
         button.click()
-        expect(shopper.on("fake-card-payment-error-message")).to_be_visible()
+        message = shopper.on("fake-card-payment-error-message")
+        expect(message).to_be_visible()
         shopper.log.settle(shopper.page)
+        shown = message.inner_text()
     finally:
         stack.recreate()
     errors, console = shopper.log.server_errors(), shopper.log.console_errors
-    verify.expect(errors and console, f"5xx answers: {errors}; console errors: {console}")
+    found = f"5xx answers: {errors}; console errors: {console}; the message: {shown!r}"
+    # Placing the order is a server action, so its request is a POST to the page itself.
+    failed = any(answer[1:] == ("POST", "/dk/checkout") for answer in errors)
+    verify.expect(failed and console and shown != DECLINED, found)
     return f"without a backend, Place order gives {errors} and {len(console)} console errors"
 
 

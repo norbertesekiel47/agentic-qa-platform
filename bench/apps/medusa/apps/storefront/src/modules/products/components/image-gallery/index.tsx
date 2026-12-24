@@ -1,12 +1,20 @@
+import { benchFlag } from "@lib/bench-flags"
 import { HttpTypes } from "@medusajs/types"
 import { Container } from "@modules/common/components/ui"
 import Image from "next/image"
+import { CSSProperties } from "react"
 
 type ImageGalleryProps = {
   images: HttpTypes.StoreProductImage[]
 }
 
 const ImageGallery = ({ images }: ImageGalleryProps) => {
+  // medusa-bug-005 (ADR-0022 flag): a photo may take half its frame's height at most, and is
+  // stretched to the frame's width instead of cropped.
+  const photoStyle: CSSProperties = benchFlag("az01")
+    ? { objectFit: "fill", maxHeight: "50%" }
+    : { objectFit: "cover" }
+
   return (
     <div className="flex items-start relative">
       <div className="flex flex-col flex-1 small:mx-16 gap-y-4">
@@ -25,9 +33,7 @@ const ImageGallery = ({ images }: ImageGalleryProps) => {
                   alt={`Product image ${index + 1}`}
                   fill
                   sizes="(max-width: 576px) 280px, (max-width: 768px) 360px, (max-width: 992px) 480px, 800px"
-                  style={{
-                    objectFit: "cover",
-                  }}
+                  style={photoStyle}
                 />
               )}
             </Container>

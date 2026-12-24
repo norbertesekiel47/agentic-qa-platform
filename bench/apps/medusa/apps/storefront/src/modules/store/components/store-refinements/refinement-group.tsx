@@ -6,9 +6,15 @@ import { useRefinementList } from "react-instantsearch"
 type RefinementGroupProps = {
   attribute: string
   title: string
+  /** medusa-benign-002: each item is a button, as in the option filter, not a checkbox. */
+  asButtons?: boolean
 }
 
-const RefinementGroup = ({ attribute, title }: RefinementGroupProps) => {
+const RefinementGroup = ({
+  attribute,
+  title,
+  asButtons = false,
+}: RefinementGroupProps) => {
   const { items, refine } = useRefinementList({
     attribute,
     limit: 20,
@@ -17,6 +23,38 @@ const RefinementGroup = ({ attribute, title }: RefinementGroupProps) => {
 
   if (!items.length) {
     return null
+  }
+
+  if (asButtons) {
+    return (
+      <div className="flex flex-col gap-y-3">
+        <span className="txt-compact-small-plus text-ui-fg-subtle">
+          {title}
+        </span>
+        <div className="flex flex-wrap gap-2 pr-6">
+          {items.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              onClick={() => refine(item.value)}
+              aria-pressed={item.isRefined}
+              className={clsx(
+                "border-ui-border-base border text-small-regular h-10 rounded-rounded px-3 flex items-center gap-x-1.5 transition-colors duration-150",
+                {
+                  "border-ui-border-interactive text-ui-fg-base":
+                    item.isRefined,
+                  "text-ui-fg-muted hover:text-ui-fg-base": !item.isRefined,
+                }
+              )}
+              data-testid={`refinement-${attribute}`}
+            >
+              {item.label}
+              <span className="text-ui-fg-muted">({item.count})</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    )
   }
 
   return (

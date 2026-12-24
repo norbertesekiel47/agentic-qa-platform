@@ -18,7 +18,7 @@ from playwright.async_api import Browser, BrowserType
 from aqa_runner import executor
 from aqa_runner.egress import EgressGate
 from aqa_runner.egress_proxy import EgressProxy
-from aqa_runner.evaluation import Verify
+from aqa_runner.evaluation import KeepCrop, Verify
 from aqa_runner.repairs import Repair
 from aqa_runner.reset import reset
 from aqa_runner.run_record import RunRecord
@@ -36,9 +36,11 @@ class Replaying:
     `model_verify` check goes to (#256); the spec root whose
     `.compiled/baselines/` holds each `pixel_diff` check's baseline, which
     only `strict_replay` gives: explore's confirmation and the bench pilot
-    have no baselines place (#324); and whether each `model_verify` check is
+    have no baselines place (#324); whether each `model_verify` check is
     confirmed by its target's binding alone, with no verifier, which only
-    explore's confirmation asks for (#370)."""
+    explore's confirmation asks for (#370); and what takes each `pixel_diff`
+    check's crop as its first baseline, which only explore's confirmation
+    gives (#369)."""
 
     spec: Spec
     config: ProjectConfig
@@ -49,6 +51,7 @@ class Replaying:
     verify: Verify | None = None
     spec_root: Path | None = None
     binding_only: bool = False
+    first_crop: KeepCrop | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +85,8 @@ async def replay_run(
     with each `model_verify` check handed to the verifier `replaying`
     has, if any (#256), or, with `replaying.binding_only`, confirmed by its
     target's binding alone (#370); and with each `pixel_diff` check's
-    baseline read below `replaying.spec_root`, if it has one (#324).
+    baseline read below `replaying.spec_root`, if it has one (#324), or its
+    crop handed to `replaying.first_crop`, if given (#369).
     A failed reset raises `ResetFailedError` before `opening` is entered, so
     no browser starts before the reset passed. What replay raises reaches
     `opening`'s exit, so the caller can tell it before what it opened
@@ -106,6 +110,7 @@ async def replay_run(
                 replaying.verify,
                 replaying.spec_root,
                 replaying.binding_only,
+                replaying.first_crop,
             ),
             chromium=opened.chromium,
             proxy=opened.proxy,

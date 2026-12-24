@@ -1,32 +1,40 @@
-"""Run an app's dev split through `aqa run`'s path and score it: every spec on
-the clean app, then under each dev case's flag (#428; TESTING.md §5, ADR-0015).
+"""Run one split of an app's cases through `aqa run`'s path and score it: every spec
+on the clean app, then under each case's flag (#428; TESTING.md §5, ADR-0015).
 
 Each run is one `aqa run` of one spec, and `scoring.py` judges it. Every input is
 admitted before anything changes, and no run starts unless its whole budget fits
-in what is left of `--max-usd`. bench/README.md, *Benchmark run*, has the files,
-the exit codes and what a stopped run leaves.
+in what is left of `--max-usd`. The test split runs only behind its guard
+(`starts.py`, #374). bench/README.md, *Benchmark run*, has the files, the exit codes
+and what a stopped run leaves.
 
 Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DIR
      [--case ID ...] [--spec ID ...]
+     uv run python bench/harness/run.py conduit --split test --max-usd USD --out DIR
+     [--rerun-reason TEXT]
 """
 
 import argparse
 import asyncio
 import json
 import os
+import shlex
+import shutil
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import flags
+import freeze
 import manifest
 import run_inputs
 import run_report
+import starts
 from aqa_core.config import Effort, ProjectConfig
 from aqa_core.model_costs import CostRecord
 from aqa_core.model_roles import RoutedModel
@@ -40,6 +48,7 @@ from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import Redactor
 from aqa_runner.run_record import STEPS
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
+from machine import ReadMachine, read_machine
 from manifest import Case
 from metrics import CleanRun
 from pilot import FAILURES, ReadSource, Source, git_source
@@ -48,8 +57,9 @@ from pilot_report import write_once
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from run_inputs import Selection
-from run_report import Json, Money, Progress, Record, Start, Why, usd
+from run_report import Json, Money, Progress, Record, Setting, Start, Why, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
+from starts import StartRecord
 
 # What builds one run's healer, once the run has its record.
 type HealFactory = Callable[[Spending], Healing]
@@ -135,6 +145,7 @@ class Tools(NamedTuple):
     source: ReadSource
     client: ClientFactory
     single: Single
+    machine: ReadMachine
 
 
 @dataclass
@@ -320,6 +331,7 @@ class Run:
             calls = run_report.costs(spending.calls)
             progress.unfinished = marked | {"calls": calls}
         progress.spent = self._spent
+        progress.ended_at = run_report.stamp(datetime.now(UTC))
         path = self.out / "report.json"
         write_once(path, run_report.report_document(self.plan, progress))
         self.code = run_report.exit_code(progress)
@@ -352,12 +364,7 @@ def _kept(path: Path, document: Json) -> None:
     """Write `document` once and force it to disk, with the directories that lead
     to it, as a run record's journals are: a resumed run counts on it (#430)."""
     write_once(path, document)
-    for place in (path, *path.parents[:3]):
-        handle = os.open(place, os.O_RDONLY)
-        try:
-            os.fsync(handle)
-        finally:
-            os.close(handle)
+    starts.forced(path)
 
 
 def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
@@ -372,9 +379,7 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     ValueErrors, or an error whose type alone is shown. An unusable test secret
     comes last, since it has an exit code of its own."""
     root, out, app = args.root, args.out, args.app
-    start = tools.source(root, out)
-    if start.dirty:
-        raise ValueError(f"{root}: uncommitted changes, so no report could cite it")
+    start, earlier = _guarded(args, tools)
     if out.exists():
         raise ValueError(f"{out}: exists")
     if app not in flags.STACKS:
@@ -389,11 +394,11 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
         )
     if not selection.partial:
         run_inputs.rehearse(selection)
+    setting = Setting(tools.machine(), freeze.committed(root), args.rerun_reason)
     runs = run_inputs.strict_runs(selection, stack)
     hashes = run_inputs.hashes(root, runs)
-    plan = run_report.plan_document(selection, start, money, hashes)
-    (out / "runs").mkdir(parents=True)
-    _kept(out / "plan.json", plan)
+    plan = run_report.plan_document(selection, start, money, hashes, setting)
+    _open(args, plan, earlier)
     print(
         f"{app}, {args.split} split{', partial' if selection.partial else ''}: "
         f"{money.planned_runs} planned runs, worst case {usd(money.worst_case)} USD, "
@@ -401,12 +406,60 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
         f"stops at --max-usd {usd(money.limit)} USD",
         flush=True,
     )
-    return Run(root, out, selection, runs, start, money, plan, tools)
+    progress = Progress(commands=[args.command])
+    return Run(root, out, selection, runs, start, money, plan, tools, progress)
 
 
-def _dev(text: str) -> str:
-    if text != "dev":
-        raise argparse.ArgumentTypeError("must be dev")
+def _guarded(
+    args: argparse.Namespace, tools: Tools
+) -> tuple[Source, tuple[StartRecord, ...]]:
+    """A clean source that a report can cite. On the test split, also the app's
+    earlier runs, once the guard lets it run (again)."""
+    if args.split == "dev":
+        if args.rerun_reason is not None:
+            raise ValueError("--rerun-reason: only with --split test")
+        return _clean(args, tools), ()
+    with starts.refusing():
+        starts.admit(args.root, args.typed)
+        if args.case or args.spec:
+            raise ValueError("--case and --spec: the test split runs whole")
+        source = _clean(args, tools)
+        return source, starts.guard(args.root, args.out, args.app, args.rerun_reason)
+
+
+def _clean(args: argparse.Namespace, tools: Tools) -> Source:
+    source = tools.source(args.root, args.out)
+    if source.dirty:
+        raise ValueError(
+            f"{args.root}: uncommitted changes, so no report could cite it"
+        )
+    return source
+
+
+def _open(
+    args: argparse.Namespace, plan: Json, earlier: tuple[StartRecord, ...]
+) -> None:
+    """Make `--out` with the plan in it. On the test split the start record comes
+    last, and once it is in place the run counts. A failure leaves no `--out`."""
+    out, record = args.out, None
+    if args.split == "test":
+        with starts.refusing():
+            record = starts.next_record(plan, earlier, datetime.now(UTC))
+    out.mkdir(parents=True)
+    try:
+        (out / "runs").mkdir()
+        _kept(out / "plan.json", plan)
+        if record is not None:
+            with starts.refusing():
+                starts.claim(args.root, record)
+    except (OSError, ValueError):
+        shutil.rmtree(out)
+        raise
+
+
+def _split(text: str) -> str:
+    if text not in ("dev", "test"):
+        raise argparse.ArgumentTypeError("must be dev or test")
     return text
 
 
@@ -421,35 +474,51 @@ def _amount(text: str) -> Decimal:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run an app's dev split through aqa run's path and score it."
+        description="Run an app's dev or test split through aqa run's path and score it."
     )
-    parser.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
+    parser.add_argument("--root", type=Path)
     parser.add_argument("app")
-    parser.add_argument("--split", type=_dev, required=True, metavar="dev")
+    parser.add_argument("--split", type=_split, required=True, metavar="dev|test")
     parser.add_argument("--max-usd", type=_amount, required=True, metavar="USD")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--case", action="append", default=[], metavar="ID")
     parser.add_argument("--spec", action="append", default=[], metavar="ID")
+    parser.add_argument(
+        "--rerun-reason",
+        metavar="TEXT",
+        help="why an app's test split runs again: one line, which is published",
+    )
     return parser
 
 
 def main(
     argv: Sequence[str] | None = None,
     docker: flags.Docker | None = None,
-    source: ReadSource = git_source,
+    source: ReadSource | None = None,
     client: ClientFactory = AnthropicClient,
     single: Single = aqa_run,
+    *,
+    machine: ReadMachine = read_machine,
 ) -> int:
-    args = _parser().parse_args(argv)
+    typed = sys.argv[1:] if argv is None else argv
+    args = _parser().parse_args(typed)
+    args.command = shlex.join([sys.argv[0], *typed])
+    # What the test split refuses an absolute path in: the default isn't typed.
+    args.typed = {"run.py": Path(sys.argv[0]), "--root": args.root, "--out": args.out}
+    args.root = args.root or manifest.REPO_ROOT
     key = os.environ.get(KEY_VARIABLE)
     if not key:
         print(
             f"error: {KEY_VARIABLE}: not set, and the healer needs it", file=sys.stderr
         )
         return 2
+    if source is None:
+        source = git_source if args.split == "dev" else starts.read_source
     # Out of the environment that git, Docker and Playwright's driver inherit.
     del os.environ[KEY_VARIABLE]
-    tools = Tools(docker or flags.LocalDocker(), source, keyed(key, client), single)
+    tools = Tools(
+        docker or flags.LocalDocker(), source, keyed(key, client), single, machine
+    )
     try:
         return _main(args, tools)
     finally:

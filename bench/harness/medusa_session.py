@@ -171,8 +171,8 @@ class MedusaSession:
 
     def open_product(self, page: Page, handle: str) -> None:
         """Open a product's page and wait until it has settled on its first size."""
-        # The page adds the size to its address, and Next.js sometimes loads it anew for
-        # that. So don't wait for the first load, which the second would interrupt.
+        # Until its script has added the size to its address, a click on an option can be
+        # lost, or make Next.js load the page again (the app's README, "Verification").
         page.goto(f"/dk/products/{handle}", wait_until="commit")
         page.wait_for_url("**?v_id=*")
         self.settle(page)

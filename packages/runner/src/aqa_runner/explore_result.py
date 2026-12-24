@@ -36,6 +36,7 @@ from aqa_core.compiled import (
     CompiledScript,
     ModelVerify,
     Navigate,
+    PixelDiff,
     Press,
     Reload,
     Step,
@@ -44,7 +45,7 @@ from aqa_core.spec import Spec
 
 from aqa_runner.egress import InfrastructureEvent
 from aqa_runner.egress_proxy import EgressBlocks, PhaseTraffic
-from aqa_runner.evaluation import AssertionResult
+from aqa_runner.evaluation import UNFAILED, AssertionResult
 from aqa_runner.executor import RunResult, StepResult
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.run_record import PendingIntent, RunRecord, phase_parts
@@ -106,6 +107,17 @@ _MODEL_JUDGED: Final = (
     "yourself: {named}. A confirmation replay calls no model and checks only that "
     "each one's target can be found, and text on the page can sway the model (#401)"
 )
+# The warning each time explore publishes a script with a `pixel_diff` check
+# (`first_baselines`): nothing has judged the picture the check now asks for,
+# and it goes into the repository's history (ADR-0024's #369 amendment).
+_FIRST_BASELINES: Final = (
+    "warning: look at each of these first baselines yourself before you commit "
+    "it: {named}. Check that it shows what the expectation says, since the "
+    "confirmation compared it with nothing, and that it shows nothing sensitive, "
+    "such as personal data, a token or a test secret's value: explore looks only "
+    "for this run's test secrets, and can miss one. Earlier baselines stay in the "
+    "folder until you delete them"
+)
 
 
 @dataclass(frozen=True)
@@ -149,9 +161,10 @@ class ExploreEnd:
     whether it published a compiled script, confirmed or not; whether it
     warns that its confirmation may have changed the app (`REPEATED`); the
     warning of the checks only the model judges in the script it published
-    (`model_judged`), None without one; and each phase before the last
+    (`model_judged`), None without one; each phase before the last
     attempt's, in run order (#56), so `attempt` and `confirmation` are the
-    last attempt's.
+    last attempt's; and the warning of the first baselines it published
+    (`first_baselines`), None without one.
 
     A phase whose record isn't this record's part of its name, made from
     this record, so holding the intents this record's run left unresolved
@@ -171,6 +184,7 @@ class ExploreEnd:
     earlier: tuple[Phase, ...] = ()
     repeated: bool = False
     judged: str | None = None
+    pictured: str | None = None
 
     def __post_init__(self) -> None:
         for part, phase in _phases(self):
@@ -357,21 +371,24 @@ def _reasons(end: ExploreEnd) -> Iterator[Redacted]:
     each stop's reason, scanned again; each planned check that never passed
     in the last attempt; and each step, assertion and invariant of each
     confirmation that didn't, under its part, but for a `model_verify` check
-    the confirmation confirmed by its binding, `bound` (#370), which is no
+    the confirmation confirmed by its binding, `bound` (#370), and a
+    `pixel_diff` check whose crop was taken, `captured` (#369), which are no
     pass and no failure either. Each assembly is scanned
     whole, so a value spanning a join is found, as `redaction.error_text`
     scans its own. `REPEATED` follows the stops when it holds, then the
-    warning of what only the model judges."""
+    warnings of what only the model judges and of the first baselines."""
     scan = end.record.redactor.redact
     yield from (scan(stop.reason) for stop in end.stops)
     if end.repeated:
         yield scan(REPEATED)
     if end.judged is not None:
         yield scan(end.judged)
+    if end.pictured is not None:
+        yield scan(end.pictured)
     for check, result in end.checks.items():
         if result is None:
             yield scan(f"{check}: never bound")
-        elif result.outcome != "pass":
+        elif result.outcome not in UNFAILED:
             yield scan(f"{check}: {assertion_words(result)}")
     for part, replayed in _replays(end):
         yield from map(scan, _confirmation_words(replayed, part))
@@ -382,7 +399,7 @@ def _confirmation_words(replayed: RunResult, part: str) -> Iterator[str]:
         if step.outcome != "completed":
             yield f"{part} step {step.seq}: {_step_words(step)}"
     for assertion in replayed.assertions:
-        if assertion.outcome not in ("pass", "bound"):
+        if assertion.outcome not in UNFAILED:
             yield f"{part} {assertion.id}: {assertion_words(assertion)}"
     for invariant in replayed.invariants:
         if invariant.outcome == "violated":
@@ -405,11 +422,29 @@ def model_judged(script: CompiledScript, spec: Spec) -> str | None:
     return _MODEL_JUDGED.format(named="; ".join(named)) if named else None
 
 
+def first_baselines(script: CompiledScript, spec: Spec) -> str | None:
+    """The warning of the first baselines `script` was published with, each by
+    its path below the spec root, its check and the expectation of `spec` the
+    check covers, unscanned; None when it has no `pixel_diff` (ADR-0024's
+    #369 amendment). A script explore keeps, up to date, doesn't repeat it."""
+    expect = spec.frontmatter.expect
+    named = [
+        f".compiled/baselines/{check.baseline}, {check.id}'s for "
+        f'expect[{check.expect_index}], "{expect[check.expect_index].text}"'
+        for check in script.assertions
+        if isinstance(check, PixelDiff)
+    ]
+    return _FIRST_BASELINES.format(named="; ".join(named)) if named else None
+
+
 def assertion_words(result: AssertionResult) -> str:
     """`result` in outcome words, as the navigator and the run's reasons read
     it: a `model_verify` check the verifier decided nothing of gives only its
     fixed reason, never what the verifier said (ADR-0024's #370
-    amendment)."""
+    amendment), and a `pixel_diff` check whose crop was taken says that this
+    is all it needs, for an attempt compares it with nothing (#369)."""
+    if result.outcome == "captured":
+        return "captured: its picture can be taken, which is all this check needs before finish"
     if result.outcome == "binding_unresolved":
         return f"binding_unresolved ({', '.join(result.misses)})"
     if result.outcome == "not_evaluated" and result.error is not None:
@@ -435,7 +470,8 @@ def feedback(
     """What the attempts after a failed confirmation read of it, as their
     `<confirmation>` block (#56): each step replayed, by its number, with
     what it did and how it ended, then each assertion that didn't pass, but
-    for a `bound` one (#370), and each invariant violated, in the executor's
+    for a `bound` (#370) or `captured` one (#369), and each invariant
+    violated, in the executor's
     outcome words; then the page
     its evidence names (`RunResult.evidence`), its snapshot without its
     refs, scanned, then cut to `_EVIDENCE` characters, so no cut leaves part
@@ -449,7 +485,7 @@ def feedback(
     lines.extend(
         f"{assertion.id}: {assertion_words(assertion)}"
         for assertion in replayed.assertions
-        if assertion.outcome not in ("pass", "bound")
+        if assertion.outcome not in UNFAILED
     )
     lines.extend(
         f"invariant {invariant.name}: violated"

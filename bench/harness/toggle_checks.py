@@ -9,7 +9,8 @@ are not the benchmark's oracle, and the system under test never runs them.
 
 A Medusa check gets a MedusaSession (medusa_session.py) and lives by two rules:
 - Read a state only after the page has settled: `session.settle(page)`, or
-  `session.open_product(page, handle)` for a product's page.
+  `session.open_store(page)` and `session.open_product(page, handle)`, which open
+  a page and settle it.
 - Never let a caught timeout decide. A wait that runs out is an error, because a
   stalled browser would otherwise report "planted". conduit-bug-007,
   conduit-bug-017 and conduit-bug-021 do catch one; don't copy that.
@@ -604,6 +605,128 @@ def log_out_place(session: Session) -> Observation:
         # In both places or in neither is an error.
         found = [place.locator(control).count() for place in places]
         return classify(found, [1, 0], [0, 1])
+
+
+@check("medusa-bug-001")
+def card_price(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        card = page.get_by_test_id("products-list").locator("li", has_text="Shorts")
+        price = card.get_by_test_id("price").inner_text()
+        return classify(price, "€10.00", "$10.00")
+
+
+@check("medusa-bug-002")
+def search_statuses(session: MedusaSession) -> Observation:
+    def search(**query: object) -> int:
+        body = {"queries": [{"entity": "product", **query}]}
+        return session.api.post("/store/search", data=body).status
+
+    # As a click on the store's category filter sends it.
+    statuses = (search(), search(filters={"category": {"$eq": "Shirts"}}))
+    return classify(statuses, (200, 200), (200, 500))
+
+
+@check("medusa-bug-003")
+def titles_from_a_to_z(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        with page.expect_response("**/store/search"):
+            page.get_by_text("Title: A -> Z", exact=True).click()
+        session.settle(page)
+        listed = page.get_by_test_id("products-list").get_by_test_id("product-title")
+        from_a_to_z = medusa_session.PRODUCTS
+        return classify(listed.all_inner_texts(), from_a_to_z, from_a_to_z[::-1])
+
+
+@check("medusa-bug-004")
+def errors_after_picking_a_color(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "t-shirt")
+        # By place, so an option with another name is still found.
+        opened = page.url
+        page.locator("form fieldset").nth(1).locator("label").nth(1).click()
+        # The address names the new variant in either state.
+        page.wait_for_url(lambda url: url != opened)
+        session.settle(page)
+        return classify(session.traffic[page.context].errors, [], ["TypeError"])
+
+
+@check("medusa-bug-005")
+def photo_heights(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "sweatpants")
+        shares = page.locator("main div[id^=img_]").evaluate_all(
+            """frames => frames.map(frame => {
+              const photo = frame.querySelector('img').getBoundingClientRect();
+              return photo.height / frame.getBoundingClientRect().height;
+            })"""
+        )
+        return classify([round(n, 2) for n in shares], [1.0, 1.0], [0.5, 0.5])
+
+
+@check("medusa-bug-006")
+def card_links(session: MedusaSession) -> Observation:
+    path = "/store/products?fields=id,handle"
+    products = answered(session.api.get(path), 200, "listing products").json()
+    with session.page() as page:
+        session.open_store(page)
+        links = page.get_by_test_id("products-list").locator("a")
+        found = links.evaluate_all("links => links.map(a => a.getAttribute('href'))")
+        by_handle, by_id = (
+            sorted(f"/dk/products/{product[key]}" for product in products["products"])
+            for key in ("handle", "id")
+        )
+        return classify(sorted(found), by_handle, by_id)
+
+
+@check("medusa-bug-007")
+def product_heading(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "sweatpants")
+        heading = text(page, "#product-info h1")
+        return classify(heading, "Medusa Sweatpants", "sweatpants")
+
+
+@check("medusa-benign-001")
+def card_text_order(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        parts = ("product-title", "product-price")
+        either = ", ".join(f"[data-testid={part}]" for part in parts)
+        found = page.get_by_test_id("products-list").locator(either)
+        order = found.evaluate_all("parts => parts.map(part => part.dataset.testid)")
+        return classify(order, [*parts] * 4, [*parts[::-1]] * 4)
+
+
+@check("medusa-benign-002")
+def category_filter_kind_and_place(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_store(page)
+        found = page.get_by_test_id("refinement-category").evaluate_all(
+            """controls => {
+              const sort = document.querySelector('[data-testid=sort-by-container]')
+                .getBoundingClientRect();
+              return controls.map(control => {
+                const box = control.getBoundingClientRect();
+                const kind = control.matches('input[type=checkbox]') ? 'checkbox'
+                  : control.matches('button') ? 'button' : 'neither';
+                const place = box.bottom <= sort.top ? 'above'
+                  : box.top >= sort.bottom ? 'below' : 'beside';
+                return `${kind} ${place}`;
+              });
+            }"""
+        )
+        return classify(found, ["checkbox below"] * 4, ["button above"] * 4)
+
+
+@check("medusa-benign-003")
+def color_names(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "t-shirt")
+        colors = page.locator("form fieldset").nth(1).aria_snapshot()
+        names = re.findall(r'radio "([^"]*)"', colors)
+        return classify(names, ["Black", "White"], ["Color Black", "Color White"])
 
 
 @contextmanager

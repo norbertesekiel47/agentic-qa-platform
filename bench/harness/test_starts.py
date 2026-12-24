@@ -1,0 +1,488 @@
+"""Tests for starts.py: the test split's start records, its clean-tree check and
+which record a plan belongs to (#374, ADR-0022).
+
+Git is real, in throwaway repositories that have this one's .gitignore.
+
+Run: uv run pytest bench/harness/test_starts.py
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from typing import IO, Any, cast
+from unittest.mock import patch
+
+import manifest
+import run_report
+import starts
+from starts import STARTS, StartRecord
+
+HARNESS = Path(__file__).parent
+PLAN: dict[str, Any] = {
+    "commit": "c" * 40,
+    "hashes": {"manifest": "sha256:m"},
+    "machine": {"os": "Fake 1.0"},
+    "money": {"max_usd": "5", "planned_runs": 8},
+    "rerun_reason": None,
+}
+
+
+class Repo:
+    """A throwaway Git repository with one commit."""
+
+    def __init__(self, test: unittest.TestCase) -> None:
+        directory = tempfile.TemporaryDirectory()
+        test.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.git("init", "-q")
+        shutil.copy(manifest.REPO_ROOT / ".gitignore", self.root)
+        self.head = self.commit()
+
+    def git(self, *args: str) -> str:
+        """Git without the caller's variables or settings."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        who = ("-c", "user.name=fake", "-c", "user.email=fake@example.invalid")
+        command = ["git", *who, *args]
+        return subprocess.check_output(command, cwd=self.root, env=env, text=True)
+
+    def commit(self) -> str:
+        """Commit every file: the new HEAD."""
+        self.git("add", "--", ".")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD").strip()
+
+
+def record(commit: str, app: str = "conduit", number: int = 1) -> StartRecord:
+    return StartRecord(
+        app=app,
+        manifest="v1",
+        number=number,
+        commit=commit,
+        plan="sha256:" + "a" * 64,
+        reason=None if number == 1 else "Power cut",
+        started_at="2026-12-23T10:00:00Z",
+    )
+
+
+class StartsTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo = Repo(self)
+        self.root, self.folder = self.repo.root, self.repo.root / STARTS
+
+    def put(self, found: StartRecord, name: str | None = None) -> Path:
+        """`found`, as the command writes it, under its own name or `name`."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / (name or found.name)
+        path.write_bytes(found.content)
+        return path
+
+    def head(self, app: str = "conduit", number: int = 1) -> StartRecord:
+        return record(self.repo.head, app, number)
+
+    def dirty(self, out: str = ".scratch/out") -> bool:
+        return starts.read_source(self.root, self.root / out).dirty
+
+
+class SourceTests(StartsTestCase):
+    def test_records_of_runs_at_head_leave_the_tree_clean(self) -> None:
+        self.assertFalse(self.dirty())
+        self.put(self.head())
+        self.put(self.head("shop"))
+        self.put(self.head("shop", 2))
+        self.assertFalse(self.dirty())
+        commit, tree, _ = starts.read_source(self.root, self.root / "out")
+        found = self.repo.git("rev-parse", "HEAD", "HEAD^{tree}").split()
+        self.assertEqual([commit, tree], found)
+
+    def test_anything_else_in_the_folder_makes_the_tree_dirty(self) -> None:
+        ours = self.head()
+        text = ours.content.decode()
+        document = json.loads(text)
+
+        def written(content: str, name: str = ours.name) -> Callable[[], object]:
+            return lambda: (self.folder / name).write_text(content)
+
+        def dumped(**changes: object) -> Callable[[], object]:
+            changed = {k: v for k, v in (document | changes).items() if v != "gone"}
+            return written(json.dumps(changed, indent=2, sort_keys=True) + "\n")
+
+        def linked() -> None:
+            (self.root / ".scratch").mkdir()
+            (self.root / ".scratch" / ours.name).write_text(text)
+            (self.folder / ours.name).symlink_to(self.root / ".scratch" / ours.name)
+
+        def copied(place: str) -> Callable[[], object]:
+            """The record in its place, and a copy of it in `place`."""
+
+            def both() -> None:
+                self.put(ours)
+                (self.folder / place).mkdir(exist_ok=True)
+                (self.folder / place / ours.name).write_text(text)
+
+            return both
+
+        cases: dict[str, Callable[[], object]] = {
+            "another file": written("notes", "notes.txt"),
+            "an extra key": dumped(note="fake"),
+            "a missing key": dumped(reason="gone"),
+            "a key given twice": written(text.replace("{", '{\n  "number": 1,', 1)),
+            "other whitespace": written(json.dumps(document, sort_keys=True) + "\n"),
+            "no last newline": written(text.rstrip()),
+            "another app's name": written(text, "v1.shop.1.json"),
+            "another number's name": written(text, "v1.conduit.2.json"),
+            "another version's name": written(text, "v2.conduit.1.json"),
+            "another commit": dumped(commit="d" * 40),
+            "another schema version": dumped(schema_version=2),
+            "a number that is a boolean": dumped(number=True),
+            "a time that never was": dumped(started_at="2026-13-23T10:00:00Z"),
+            "a time that has another name": dumped(started_at="2026-12-23T24:00:00Z"),
+            "a time in another zone": dumped(started_at="0001-01-01T00:00:00+23:59"),
+            "a reason with a line break": dumped(reason="a\nb"),
+            "not JSON": written("fake"),
+            "a link": linked,
+            "a copy one folder below": copied("more"),
+            "a copy one folder above": copied(".."),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.folder.mkdir(parents=True)
+                change()
+                self.assertTrue(self.dirty())
+                shutil.rmtree(self.root / "bench")
+                shutil.rmtree(self.root / ".scratch", ignore_errors=True)
+                self.assertFalse(self.dirty())
+
+    def test_a_record_reached_through_a_linked_folder_is_dirty(self) -> None:
+        for place in (STARTS, STARTS.parent):
+            with self.subTest(place.name):
+                elsewhere = self.root / ".scratch" / "elsewhere"
+                inner = elsewhere / STARTS.relative_to(place)
+                inner.mkdir(parents=True)
+                (inner / self.head().name).write_bytes(self.head().content)
+                (self.root / place).parent.mkdir(parents=True)
+                (self.root / place).symlink_to(elsewhere)
+                self.assertTrue(self.dirty())
+                shutil.rmtree(self.root / "bench")
+                shutil.rmtree(self.root / ".scratch")
+
+    def test_a_tracked_record_that_is_edited_deleted_or_staged_is_dirty(self) -> None:
+        path = self.put(self.head())
+        self.repo.git("add", "--", str(path))
+        self.assertTrue(self.dirty(), "staged")
+        self.repo.head = self.repo.commit()
+        self.assertFalse(self.dirty())
+        # Byte for byte a record of a run at HEAD, but no longer what was committed.
+        path.write_bytes(self.head().content)
+        self.assertTrue(self.dirty(), "edited")
+        path.unlink()
+        self.assertTrue(self.dirty(), "deleted")
+
+    def test_any_other_change_is_dirty_and_the_output_is_not(self) -> None:
+        self.put(self.head())
+        (self.root / "out").mkdir()
+        (self.root / "out" / "plan.json").write_text("{}")
+        self.assertFalse(self.dirty("out"))
+        self.assertTrue(self.dirty())
+
+    def test_an_output_that_would_hide_the_records_is_refused(self) -> None:
+        """Git would leave a deleted record out of the status it prints."""
+        self.put(self.head())
+        self.repo.head = self.repo.commit()
+        outs = [STARTS, STARTS / "out", STARTS.parent, Path("bench/x/../results")]
+        # On a disk that ignores case, the same folders, there or not.
+        outs += [Path("bench/results/STARTS/out"), Path("BENCH/Results")]
+        for gone in (False, True):
+            if gone:
+                shutil.rmtree(self.root / "bench")
+            for out in outs:
+                with (
+                    self.subTest(out, gone=gone),
+                    self.assertRaisesRegex(ValueError, "^--out: "),
+                ):
+                    self.dirty(str(out))
+
+    def test_an_output_beside_the_records_is_not_refused_for_them(self) -> None:
+        self.put(self.head())
+        self.repo.head = self.repo.commit()
+        for out in ("bench/results/out", "bench/results/starts2", ".gitignore/out"):
+            with self.subTest(out):
+                self.assertFalse(self.dirty(out))
+
+    def test_each_reading_asks_git_for_one_status(self) -> None:
+        """A record that appears between two could look like a change."""
+        asked: list[str] = []
+        real = subprocess.check_output
+
+        def noting(command: list[str], **kwargs: Any) -> Any:
+            asked.append(command[1])
+            return real(command, **kwargs)
+
+        with patch("starts.subprocess.check_output", noting):
+            self.dirty()
+        self.assertEqual(asked, ["status", "rev-parse"])
+
+    def test_an_inherited_git_dir_is_ignored(self) -> None:
+        with patch.dict(os.environ, {"GIT_DIR": "/nowhere"}):
+            self.assertFalse(self.dirty())
+
+
+class RunningTests(unittest.TestCase):
+    def test_the_code_that_runs_is_found_where_it_was_loaded_from(self) -> None:
+        packages = (
+            Path("packages/runner/src/aqa_runner"),
+            Path("packages/core/src/aqa_core"),
+        )
+        places = (Path("bench/harness"), *packages)
+        self.assertEqual(
+            starts.running(), {place: manifest.REPO_ROOT / place for place in places}
+        )
+
+    def test_a_copied_module_is_found_where_it_was_loaded_from(self) -> None:
+        """The copy comes first on the path of a process that only imports. Then the
+        module has no file at all."""
+        place = "bench/harness/metrics.py"
+        script = (
+            "import sys, types, pathlib, starts\n"
+            f"place = pathlib.Path({place!r})\n"
+            "others = {k: v for k, v in starts.modules().items() if k != place}\n"
+            f"root = pathlib.Path({str(manifest.REPO_ROOT)!r})\n"
+            "assert others and others == {k: root / k for k in others}, others\n"
+            "print(starts.modules()[place])\n"
+            "sys.modules['metrics'] = types.ModuleType('metrics')\n"
+            "print(starts.modules()[place])\n"
+        )
+        with tempfile.TemporaryDirectory() as name:
+            copy = Path(name).resolve() / "metrics.py"
+            shutil.copy(manifest.REPO_ROOT / place, copy)
+            found = subprocess.check_output(
+                [sys.executable, "-c", script],
+                cwd=copy.parent,
+                env=os.environ | {"PYTHONPATH": str(HARNESS)},
+                text=True,
+            )
+        self.assertEqual(found.splitlines(), [str(copy), "None"])
+
+    def test_this_repositorys_own_command_is_admitted(self) -> None:
+        """Every module that `run.py` loads, in a process that starts no run."""
+        script = (
+            "import sys, pathlib\n"
+            "sys.path.insert(0, 'bench/harness')\n"
+            "sys.argv = ['bench/harness/run.py']\n"
+            "import run, starts\n"
+            "typed = {'run.py': pathlib.Path(sys.argv[0])}\n"
+            "starts.admit(pathlib.Path('.'), typed)\n"
+            "print(*sorted(path.stem for path in starts.modules()))\n"
+        )
+        command = [sys.executable, "-c", script]
+        found = subprocess.check_output(command, cwd=manifest.REPO_ROOT, text=True)
+        self.assertLessEqual({"flags", "metrics", "run", "starts"}, set(found.split()))
+
+
+class ElsewhereTests(StartsTestCase):
+    """`guard` looks elsewhere for records before it looks for the hash files, which
+    these repositories don't have."""
+
+    def said(self) -> str:
+        with self.assertRaises(ValueError) as raised:
+            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+        return str(raised.exception)
+
+    def test_a_stashed_record_is_compared_in_a_sha256_repository_too(self) -> None:
+        inner = ".scratch/inner"
+        self.repo.git("init", "-q", "--object-format=sha256", inner)
+        self.repo.root = self.root = self.root / inner
+        self.folder = self.root / STARTS
+        self.repo.head = self.repo.commit()
+        path = self.put(self.head())
+        self.repo.git("stash", "push", "-q", "-u")
+        self.assertIn("stash@{0}: ", self.said())
+        self.repo.git("stash", "apply", "-q")
+        self.assertIn("not committed", self.said())
+        path.write_text("fake")
+        self.assertIn("stash@{0}: ", self.said())
+
+    def test_git_is_asked_as_often_for_five_records_as_for_one(self) -> None:
+        real, counts = subprocess.run, []
+        for last in (1, 5):
+            for number in range(1, last + 1):
+                self.put(self.head(number=number))
+            self.repo.git("stash", "push", "-q", "-u")
+            for restored in (False, True):
+                if restored:
+                    self.repo.git("stash", "pop", "-q")
+                    self.repo.git("stash", "push", "-q", "-u")
+                    self.repo.git("stash", "apply", "-q")
+                with patch("subprocess.run", side_effect=real) as asked:
+                    said = self.said()
+                self.assertEqual("stash@{0}: " in said, not restored, said)
+                counts.append(asked.call_count)
+            self.repo.git("stash", "clear")
+        self.assertEqual(counts[:2], counts[2:])
+
+
+class RecordsTests(StartsTestCase):
+    def test_every_record_is_read_in_order_committed_or_not(self) -> None:
+        self.assertEqual(starts.records(self.root), ())
+        written = [self.head(number=n) for n in range(1, 12)]
+        for each in written[:3]:
+            self.put(each)
+        self.repo.commit()
+        for each in [*written[3:], self.head("shop")]:
+            self.put(each)
+        (self.folder / "v1.shop.2.json.0.partial").write_text("half a rec")
+        self.assertEqual(starts.records(self.root), (*written, self.head("shop")))
+
+    def test_a_folder_with_anything_else_in_it_is_refused_by_the_files_name(
+        self,
+    ) -> None:
+        self.put(self.head())
+        for name in ("notes.txt", "v1.shop.2.json"):
+            with self.subTest(name):
+                path = self.put(self.head("shop"), name)
+                with self.assertRaisesRegex(ValueError, name):
+                    starts.records(self.root)
+                path.unlink()
+        (self.folder / "more").mkdir()
+        with self.assertRaisesRegex(ValueError, "starts/more"):
+            starts.records(self.root)
+
+    def test_a_missing_number_is_refused(self) -> None:
+        for numbers in ((2,), (1, 3)):
+            with self.subTest(numbers):
+                for number in numbers:
+                    self.put(self.head(number=number))
+                self.put(self.head("shop"))
+                with self.assertRaisesRegex(ValueError, "conduit.*missing"):
+                    starts.records(self.root)
+                shutil.rmtree(self.folder)
+
+    def test_a_folder_behind_a_link_or_that_is_a_file_is_refused(self) -> None:
+        (self.root / "real").mkdir()
+        self.folder.parent.mkdir(parents=True)
+        self.folder.symlink_to(self.root / "real")
+        with self.assertRaisesRegex(ValueError, "bench/results/starts"):
+            starts.records(self.root)
+        self.folder.unlink()
+        self.folder.write_text("")
+        with self.assertRaisesRegex(ValueError, "bench/results/starts"):
+            starts.records(self.root)
+
+
+class ClaimTests(StartsTestCase):
+    def test_a_record_in_place_reads_back_and_leaves_the_tree_clean(self) -> None:
+        starts.claim(self.root, self.head())
+        self.assertEqual(starts.records(self.root), (self.head(),))
+        self.assertEqual(
+            [path.name for path in self.folder.iterdir()], ["v1.conduit.1.json"]
+        )
+        self.assertFalse(self.dirty())
+
+    def test_a_name_that_is_taken_is_refused_and_keeps_its_record(self) -> None:
+        path = self.put(self.head())
+        rival = self.head().model_copy(update={"plan": "sha256:" + "b" * 64})
+        with self.assertRaisesRegex(ValueError, r"v1\.conduit\.1\.json"):
+            starts.claim(self.root, rival)
+        self.assertEqual(path.read_bytes(), self.head().content)
+        self.assertEqual(list(self.folder.iterdir()), [path])
+
+    def test_the_whole_record_is_on_disk_before_it_has_its_name(self) -> None:
+        """Then the folder is forced, so a power cut can't lose the name."""
+        done: list[str] = []
+        sync, link = os.fsync, os.link
+
+        def noting_sync(handle: int) -> None:
+            size = os.fstat(handle).st_size
+            whole = size == len(self.head().content)
+            done.append("record" if whole else "folder")
+            sync(handle)
+
+        def noting_link(source: Path, name: Path) -> None:
+            self.assertEqual(source.read_bytes(), self.head().content)
+            self.assertEqual(source.suffix, ".partial")
+            done.append("link")
+            link(source, name)
+
+        with (
+            patch("starts.os.fsync", noting_sync),
+            patch("starts.os.link", noting_link),
+        ):
+            starts.claim(self.root, self.head())
+        self.assertEqual(done[:2], ["record", "link"])
+        self.assertIn("folder", done[2:])
+
+    def test_half_a_record_dirties_nothing_and_no_reader_sees_it(self) -> None:
+        def seen(*_: Path) -> None:
+            self.assertFalse(self.dirty())
+            self.assertEqual(starts.records(self.root), ())
+            raise OSError("fake-full")
+
+        with (
+            patch("starts.os.link", seen),
+            self.assertRaisesRegex(ValueError, "couldn't be written") as raised,
+        ):
+            starts.claim(self.root, self.head())
+        self.assertNotIn("fake-full", str(raised.exception))
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_of_two_processes_at_once_exactly_one_gets_the_name(self) -> None:
+        """Each round, both are told the same root and claim the same record."""
+        script = (
+            "import sys, pathlib, starts, test_starts\n"
+            "for line in sys.stdin:\n"
+            "    root, commit = line.split()\n"
+            "    try:\n"
+            "        starts.claim(pathlib.Path(root), test_starts.record(commit))\n"
+            "        print('won', flush=True)\n"
+            "    except ValueError:\n"
+            "        print('lost', flush=True)\n"
+        )
+        rivals = [
+            subprocess.Popen(
+                [sys.executable, "-c", script],
+                cwd=HARNESS,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        for number in range(40):
+            root = self.root / str(number)
+            root.mkdir()
+            for rival in rivals:
+                cast(IO[str], rival.stdin).write(f"{root} {self.repo.head}\n")
+                cast(IO[str], rival.stdin).flush()
+            answers = [cast(IO[str], rival.stdout).readline() for rival in rivals]
+            self.assertEqual(sorted(answers), ["lost\n", "won\n"])
+            self.assertEqual(starts.records(root), (self.head(),))
+        for rival in rivals:
+            rival.communicate()
+            self.assertEqual(rival.returncode, 0)
+
+
+class BelongingTests(unittest.TestCase):
+    def test_a_plan_finds_its_record_whatever_its_spending_limit(self) -> None:
+        first = record("c" * 40)
+        plan_hash = run_report.plan_hash(PLAN)
+        ours = record("c" * 40, number=2).model_copy(update={"plan": plan_hash})
+        larger = PLAN | {"money": PLAN["money"] | {"max_usd": "9"}}
+        for plan in (PLAN, larger):
+            self.assertEqual(starts.record_of(plan, (first, ours)), ours)
+        for name, changed in {
+            "commit": "d" * 40,
+            "rerun_reason": "Power cut",
+            "machine": {"os": "Fake 2.0"},
+            "hashes": {"manifest": "sha256:n"},
+        }.items():
+            with self.subTest(name):
+                self.assertIsNone(
+                    starts.record_of(PLAN | {name: changed}, (first, ours))
+                )
+        self.assertIsNone(starts.record_of(PLAN, ()))

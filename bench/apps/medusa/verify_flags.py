@@ -112,8 +112,8 @@ class Walk:
         shopper.page.goto("/dk/account")
         expect(shopper.on("sign-in-button")).to_be_visible()
         self.stop("sign-in page")
-        # Next.js cancels and repeats prefetches, and sometimes loads the product page twice, so
-        # the number and order of requests and console messages differ between any two runs.
+        # Next.js cancels and repeats prefetches, so the number and order of requests and console
+        # messages differ between any two runs.
         self.record_set("requests", "the walk", self.requests)
         self.record_set("console", "the walk", self.console)
         self.record("uncaught exceptions", "the walk", self.log.exceptions)
