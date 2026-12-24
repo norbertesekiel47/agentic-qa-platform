@@ -647,12 +647,20 @@ def main(
     machine: ReadMachine = read_machine,
 ) -> int:
     typed = sys.argv[1:] if argv is None else argv
+    key = os.environ.get(KEY_VARIABLE)
+    # Before argparse, which quotes what it refuses.
+    if key and any(key in each for each in (sys.argv[0], *typed)):
+        print(
+            f"error: the command holds the value of {KEY_VARIABLE}, and it is kept as "
+            "typed",
+            file=sys.stderr,
+        )
+        return 2
     args = _parser().parse_args(typed)
     args.command = shlex.join([sys.argv[0], *typed])
     # What the test split refuses an absolute path in: the default isn't typed.
     args.typed = {"run.py": Path(sys.argv[0]), "--root": args.root, "--out": args.out}
     args.root = args.root or manifest.REPO_ROOT
-    key = os.environ.get(KEY_VARIABLE)
     if not key:
         print(
             f"error: {KEY_VARIABLE}: not set, and the healer needs it", file=sys.stderr

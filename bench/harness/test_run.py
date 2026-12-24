@@ -1269,6 +1269,30 @@ class KeyTests(RunTestCase):
             self.command()
         self.assertEqual(os.environ[KEY_VARIABLE], KEY)
 
+    def test_a_command_that_holds_the_key_is_refused_before_anything_else(self) -> None:
+        """Its line would be kept in `commands/`, and published. The key isn't shown,
+        not even by argparse."""
+        ways = {
+            "in --out": (),
+            "an unknown option": (f"--{KEY}",),
+            "a value": ("--rerun-reason", f"see {KEY}'s"),
+            "a second amount": (f"--max-usd={KEY}",),
+            "a resume": ("--resume", "--case", KEY),
+        }
+        for name, extra in ways.items():
+            with self.subTest(name):
+                self.fresh("plain" if extra else f"for-{KEY}")
+                code, shown = self.command(*extra)
+                self.assertEqual(
+                    (code, self.docker.calls, self.out.exists()), (2, [], False)
+                )
+                self.assertEqual(
+                    shown,
+                    f"error: the command holds the value of {KEY_VARIABLE}, and it is "
+                    "kept as typed\n",
+                )
+        self.assertEqual((self.source_keyed, os.environ[KEY_VARIABLE]), ([], KEY))
+
     def test_the_real_client_keeps_the_key_it_was_built_with(self) -> None:
         del os.environ[KEY_VARIABLE]
         model = ModelRouter.from_config(ProjectConfig(), self.client).roles["healer"]
