@@ -273,9 +273,8 @@ def _files(out: Path, qa: Path) -> _Files:
     after = [stop.after_run for stop in stops]
     for number, each in enumerate(after, 2):
         if each > len(receipts):
-            raise ValueError(
-                f"{out / 'commands' / numbered(number)}: stop: after a run with no receipt"
-            )
+            path = out / "commands" / numbered(number)
+            raise ValueError(f"{path}: stop: after a run with no receipt")
     for before, receipt in enumerate(receipts):
         if receipt["outcome"] == STOPPED and before not in after:
             raise ValueError(
