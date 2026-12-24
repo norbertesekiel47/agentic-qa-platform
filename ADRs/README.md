@@ -12,7 +12,7 @@ Each ADR captures one decision between real alternatives: the context, the optio
 | [0004](0004-specs-in-repo.md) | Structured natural-language specs; repo is the source of truth | Accepted |
 | [0005](0005-python-backend-nextjs-dashboard.md) | Python backend + Next.js dashboard with generated client | Accepted |
 | [0006](0006-langgraph-run-graph.md) | LangGraph for the run graph with an API-backed checkpointer | Accepted (amended 2026-09-27, 2026-09-28, 2026-11-02) |
-| [0007](0007-model-agnostic-role-routing.md) | Model-agnostic, role-based model routing | Accepted (amended 2026-09-29, 2026-10-01, 2026-10-08, 2026-10-09, 2026-12-10) |
+| [0007](0007-model-agnostic-role-routing.md) | Model-agnostic, role-based model routing | Accepted (amended 2026-09-29, 2026-10-01, 2026-10-08, 2026-10-09, 2026-12-10, 2026-12-24) |
 | [0008](0008-runner-image-lambda.md) | One runner image, two locations; Lambda for hosted runs | Superseded in part by [0032](0032-hosted-compute-lambda-microvms.md) (hosted compute; amended 2026-09-27, 2026-09-29, 2026-09-30) |
 | [0009](0009-rds-postgres-rls.md) | RDS PostgreSQL with row-level security; fck-nat | Accepted |
 | [0010](0010-clerk-organizations.md) | Clerk Organizations for identity and tenancy | Accepted |
@@ -33,7 +33,7 @@ Each ADR captures one decision between real alternatives: the context, the optio
 | [0025](0025-compiled-targets-checks-flags.md) | Compiled scripts: meanings, locators, checks and step flags | Accepted (amended 2026-10-02 to 2026-12-24) |
 | [0026](0026-local-ci-browser-boundary.md) | The browser boundary for local and CI runs: sandbox, egress and test secrets | Accepted (amended 2026-09-30 to 2026-12-08); masked screenshots superseded for M1 by ADR-0033 |
 | [0027](0027-python-workspace.md) | The Python workspace: layout, pins and tool settings | Accepted (amended 2026-09-29, 2026-10-01) |
-| [0028](0028-quality-bar.md) | The quality bar: coverage, complexity, the Ruff rule set and the floor guard | Accepted (amended 2026-09-29, 2026-10-01, 2026-10-02, 2026-10-03, 2026-10-04, 2026-11-10, 2026-12-08, 2026-12-10, 2026-12-23) |
+| [0028](0028-quality-bar.md) | The quality bar: coverage, complexity, the Ruff rule set and the floor guard | Accepted (amended 2026-09-29, 2026-10-01, 2026-10-02, 2026-10-03, 2026-10-04, 2026-11-10, 2026-12-08, 2026-12-10, 2026-12-23, 2026-12-24) |
 | [0029](0029-ci-on-the-uv-workspace.md) | CI on the uv workspace: jobs, installs, the mypy split and the dependency audit | Accepted (amended 2026-10-01, 2026-10-23, 2026-12-10, 2026-12-22) |
 | [0030](0030-spec-yaml-parsing.md) | Reading specs and the project config: PyYAML narrowed to YAML 1.2's core schema | Accepted |
 | [0031](0031-renovate-weekly-dependency-updates.md) | Renovate for weekly dependency updates, and how a bump keeps TECH_STACK.md true | Accepted |
