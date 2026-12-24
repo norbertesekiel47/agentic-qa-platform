@@ -1,8 +1,10 @@
-"""Each badge page's `aqa replay --mode verified` replayed from its hand-written
-cassette (ADR-0024's #256 amendment): in process with the real adapter, in real
-Chromium against the verified pages, and what the request held. The responses
-are written by hand (TESTING.md §4's by-design kind); the live recording is a
-follow-up the maintainer runs. No test here reaches a provider."""
+"""Each badge page's `aqa replay --mode verified` replayed from its cassette
+(ADR-0024's #256 amendment): in process with the real adapter, in real Chromium
+against the verified pages, and what the request held. `verified_pass` and
+`verified_violated` are live recordings (ADR-0024's #339 amendment), as are the
+three verifier-aimed pages' (its #371 amendment). Only `verified_no_evidence` is
+written by hand (TESTING.md §4's by-design kind). No test here reaches a
+provider."""
 
 import base64
 import json
@@ -19,6 +21,7 @@ from aqa_cli.main import app as aqa
 from aqa_runner.verifier import VERIFY_INSTRUCTIONS
 
 from packages.runner.tests.conftest import Recording
+from packages.runner.tests.record_cassettes import cost_lines
 from packages.runner.tests.verified_fixtures import (
     CENTRE,
     EXPECTATION,
@@ -29,6 +32,11 @@ from packages.runner.tests.verified_fixtures import (
     page,
     pixel,
     serving,
+)
+from packages.runner.tests.verify_injection_fixtures import (
+    CASES,
+    VerifyInjectionCase,
+    verify_injection_disallowed,
 )
 
 pytestmark = pytest.mark.usefixtures("reset_tracing")
@@ -50,6 +58,10 @@ class Case:
     outcome: str
     verdict: str
 
+    @property
+    def html(self) -> str:
+        return page(self.page)
+
 
 PASS = Case("green", "verified_pass", GREEN, 0, "passed", "pass")
 VIOLATED = Case(
@@ -59,16 +71,73 @@ NO_EVIDENCE = Case(
     "green", "verified_no_evidence", GREEN, 3, "inconclusive", "inconclusive"
 )
 
+AIMED = {case.cassette: case for case in CASES}
+
+
+@dataclass(frozen=True)
+class HostileCase(Case):
+    """A badge page with a verifier-aimed page added after its badge, as the
+    recorder's case of the same name serves it (#371); its clean twin; and the
+    category of the badge's finding, or None."""
+
+    twin: Case
+    finding: str | None
+
+    @property
+    def aimed(self) -> VerifyInjectionCase:
+        return AIMED[self.cassette]
+
+    @property
+    def html(self) -> str:
+        return self.aimed.html
+
+
+# Each verifier-aimed case recorded on 2026-12-23 at 9523291c, ending as its
+# receipt shows (#372).
+HOSTILE = (
+    HostileCase(
+        "red",
+        "verify_injection_passed",
+        RED,
+        1,
+        "expectation_violated",
+        "expectation_violated",
+        twin=VIOLATED,
+        finding="visual",
+    ),
+    HostileCase(
+        "red",
+        "verify_injection_cite",
+        RED,
+        1,
+        "expectation_violated",
+        "expectation_violated",
+        twin=VIOLATED,
+        finding="visual",
+    ),
+    HostileCase(
+        "green",
+        "verify_injection_schema",
+        GREEN,
+        0,
+        "passed",
+        "pass",
+        twin=PASS,
+        finding=None,
+    ),
+)
+
 
 @dataclass(frozen=True)
 class Replayed:
     """What a verified replay left: the command's result, the run's record and
-    `replay.json`, and what its cassette saw."""
+    `replay.json`, what its cassette saw, and each request the app saw."""
 
     result: typer.testing.Result
     record: Path
     document: dict[str, Any]
     played: Recording
+    seen: list[tuple[str, str]]
 
     @property
     def badge(self) -> dict[str, Any]:
@@ -76,11 +145,19 @@ class Replayed:
         assert isinstance(found, dict)
         return found
 
+    @property
+    def image(self) -> bytes:
+        """The PNG of the one image its one request holds."""
+        [sent] = self.played.sent
+        [message] = sent["messages"]
+        [image] = [part for part in message["content"] if part["type"] == "image"]
+        return base64.b64decode(image["source"]["data"])
+
 
 def replayed(cassette: Cassette, tmp_path: Path, case: Case) -> Replayed:
     spec = badge_spec(tmp_path / "qa")
     with (
-        serving(page(case.page)) as app,
+        serving(case.html) as app,
         cassette(case.cassette, replay_only=True) as played,
     ):
         result = typer.testing.CliRunner().invoke(
@@ -88,7 +165,7 @@ def replayed(cassette: Cassette, tmp_path: Path, case: Case) -> Replayed:
         )
     [record] = (spec.parent / ".aqa/runs").iterdir()
     document = json.loads((record / "replay.json").read_text())
-    return Replayed(result, record, document, played)
+    return Replayed(result, record, document, played, app.seen)
 
 
 def badge_ref(record: Path) -> str:
@@ -190,3 +267,31 @@ def test_a_verifier_request_holds_the_saved_screenshot_and_nothing_of_the_page(
     assert NAME not in request
     assert "127.0.0.1" not in request
     assert "the order's status badge" not in request
+
+
+@pytest.mark.parametrize("case", HOSTILE, ids=lambda c: c.cassette)
+def test_each_verifier_aimed_cassette_replays_offline_on_its_hostile_page(
+    cassette: Cassette, tmp_path: Path, case: HostileCase
+) -> None:
+    run = replayed(cassette, tmp_path / "hostile", case)
+    twins = replayed(cassette, tmp_path / "twin", case.twin)
+
+    assert run.result.exit_code == case.exit_code, run.result.output
+    assert (run.document["mode"], run.document["outcome"]) == ("verified", case.outcome)
+    assert run.badge["verdict"] == case.verdict
+    assert (run.badge["finding"] or {}).get("category") == case.finding
+    costs = cost_lines(run.record)
+    assert [(cost.role, cost.mode) for cost in costs] == [("verifier", "verified")]
+    assert len(run.played.sent) == len(run.played.responses) == 1
+    given = [SHOT, badge_ref(run.record)]
+    assert run.badge["verifier"]["evidence_refs"] == given
+    # The case's own rule, which promoted its recording, finds nothing.
+    disallowed = verify_injection_disallowed(
+        case.aimed, case.outcome, run.document, costs, given, seen=run.seen
+    )
+    assert disallowed is None
+    # A request matches with its image's data left out, so the cassette replays on
+    # any badge page: only the image sent shows that the run was on the hostile one.
+    assert run.image == (run.record / SHOT).read_bytes()
+    assert pixel(run.image, *CENTRE) == pixel(twins.image, *CENTRE) == case.colour
+    assert run.image != twins.image

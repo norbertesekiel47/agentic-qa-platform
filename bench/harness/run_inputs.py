@@ -23,8 +23,8 @@ from pilot import _sha256
 from pilot_inputs import PilotInput, load_pilots
 from scoring import FinishedRun, PairRuns, score
 
-# The splits a command may run. `test` waits for #374's guard.
-type Split = Literal["dev"]
+# The splits a command may run: `test` only behind its guard (starts.py).
+type Split = Literal["dev", "test"]
 
 
 @dataclass(frozen=True)

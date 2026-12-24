@@ -1,0 +1,691 @@
+"""Tests for `run.py --split test`: the guard that lets each app's test split run
+once (#374, ADR-0022).
+
+Every run here is of a throwaway Git repository with a manifest, specs and toggle
+checks of its own, never of this repository's. Git is real. Docker, the runs, the
+model client and the machine are faked, as in test_run.py.
+
+Run: uv run pytest bench/harness/test_run_test_split.py
+"""
+
+import json
+import os
+import shutil
+import signal
+import unittest
+from collections.abc import Callable
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from dataclasses import replace
+from datetime import UTC, datetime
+from io import StringIO
+from pathlib import Path
+from typing import Any, NoReturn, cast
+from unittest.mock import patch
+
+import flags
+import freeze
+import langsmith
+import manifest
+import pilot_report
+import results
+import run
+import run_report
+import starts
+from aqa_runner.anthropic_client import KEY_VARIABLE
+from machine import Machine, ReadMachine
+from starts import STARTS
+from test_freeze import add_harness
+from test_pilot import case
+from test_run import KEY, MACHINE, PRICED, FakeRuns, KeyedDocker, ScriptedClient
+from test_run_inputs import Bench
+from test_starts import Repo
+
+REASON = "Power cut at 14:00"
+
+
+class GuardedBench(Bench):
+    """A committed `Bench` with a second app, `shop`, a harness and both freeze
+    hashes. Each app has one test-split bug on `alpha`; Conduit has a benign one."""
+
+    def __init__(self, test: unittest.TestCase) -> None:
+        super().__init__(test)
+        self.repo = Repo(test)
+        self.root = self.repo.root
+        self.config["models"] = PRICED
+        os.environ[KEY_VARIABLE] = KEY
+        shop = replace(flags.STACKS["conduit"], default_project="shop-bench")
+        test.enterContext(patch.dict(flags.STACKS, {"shop": shop}))
+        # A router switches LangSmith's tracing off for the whole process.
+        test.addCleanup(langsmith.configure, enabled=None, client=None)
+        other = case("bug", "shp1", "test", spec="alpha", expect=[0])
+        self.cases["shop-bug-001"] = other | {"app": "shop", "family": "shop-shp1"}
+        self.cases["conduit-benign-002"] = case("benign", "tst2", "test", spec="beta")
+        add_harness(self.root)
+        self.freeze()
+
+    def save(self) -> None:
+        super().save()
+        self.save_project("shop")
+
+    def freeze(self) -> None:
+        """Write both hash files for what the fields hold, and commit it all."""
+        self.save()
+        data = json.loads((self.root / manifest.MANIFEST).read_text())
+        self.write(manifest.SPLIT_HASH, manifest.split_hash(data) + "\n")
+        self.write(freeze.CONTENT_HASH, freeze.content_hash(self.root) + "\n")
+        self.repo.commit()
+
+    def write(self, name: Path, text: str) -> None:
+        (self.root / name).write_text(text)
+
+
+class GuardTestCase(unittest.TestCase):
+    """Commands typed at the root of `bench`'s repository. `code` stands in for where
+    their code was loaded from, which here is really this repository."""
+
+    def setUp(self) -> None:
+        self.bench = GuardedBench(self)
+        self.root, self.repo = self.bench.root, self.bench.repo
+        self.machine: ReadMachine = lambda: MACHINE
+        self.code = {place: self.root / place for place in starts.running()}
+        self.enterContext(patch("starts.running", lambda: self.code))
+        self.enterContext(patch("sys.argv", ["bench/harness/run.py"]))
+        self.enterContext(chdir(self.root))
+        self.fresh("first")
+
+    def fresh(self, name: str) -> None:
+        """A new `--out`, on a stack and a model nothing has touched."""
+        self.out = self.root / ".scratch" / name
+        self.docker, self.client = KeyedDocker(), ScriptedClient()
+        self.runs = FakeRuns(self.docker, self.client, self.out)
+
+    def command(
+        self, *extra: str, app: str = "conduit", split: str = "test"
+    ) -> tuple[int, str]:
+        argv = ["--root", ".", app, "--split", split, "--max-usd", "5"]
+        argv += ["--out", str(self.out.relative_to(self.root)), *extra]
+        shown = StringIO()
+        with redirect_stdout(shown), redirect_stderr(shown):
+            code = run.main(
+                argv,
+                self.docker,
+                None,
+                self.client,
+                self.runs,
+                machine=self.machine,
+            )
+        return code, shown.getvalue()
+
+    def records(self) -> list[str]:
+        folder = self.root / STARTS
+        return sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+
+    def ran(self, *extra: str, app: str = "conduit") -> Any:
+        """The report of a command that completes."""
+        code, shown = self.command(*extra, app=app)
+        self.assertEqual(code, 0, shown)
+        return json.loads((self.out / "report.json").read_text())
+
+    def refused(self, *extra: str, app: str = "conduit", split: str = "test") -> str:
+        """The one line a refusal prints, once nothing was touched."""
+        before = self.records()
+        code, shown = self.command(*extra, app=app, split=split)
+        self.assertEqual((code, self.docker.calls, self.runs.seen), (2, [], []), shown)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.records(), before)
+        self.assertNotIn("fake-", shown)
+        return shown.removeprefix("error: ").strip()
+
+    def plan(self) -> Any:
+        return json.loads((self.out / "plan.json").read_text())
+
+    def written(self, *folders: Path) -> tuple[Any, str]:
+        """The results file of the runs in `folders`, and its Markdown."""
+        path = results.write(self.root, folders)
+        return json.loads(path.read_text()), path.with_suffix(".md").read_text()
+
+
+class RunTests(GuardTestCase):
+    def test_a_test_split_run_switches_its_own_cases_and_leaves_its_record(
+        self,
+    ) -> None:
+        report = self.ran()
+        ups = [env["BENCH_FLAGS"] for _, env in self.docker.up_calls()]
+        self.assertEqual(ups, ["", "tst2", "tst1", ""])
+        self.assertEqual(
+            report["cases"]["selected"], ["conduit-benign-002", "conduit-bug-003"]
+        )
+        self.assertTrue(report["source_unchanged"])
+        (record,) = starts.records(self.root)
+        plan = json.loads((self.out / "plan.json").read_text())
+        self.assertEqual(record.plan, run_report.plan_hash(plan))
+        self.assertEqual(
+            starts.record_of(run_report.plan_of(report), (record,)), record
+        )
+        self.assertEqual(
+            (record.name, record.commit, record.reason),
+            ("v1.conduit.1.json", plan["commit"], None),
+        )
+        self.assertEqual(
+            plan["freeze"],
+            {
+                "split": (self.root / manifest.SPLIT_HASH).read_text().strip(),
+                "content": freeze.content_hash(self.root),
+            },
+        )
+        self.assertLessEqual(record.started_at, report["ended_at"])
+
+    def test_a_dev_run_needs_no_freeze_and_leaves_no_record(self) -> None:
+        (self.root / freeze.CONTENT_HASH).unlink()
+        self.repo.commit()
+        code, _ = self.command(split="dev")
+        ups = [env["BENCH_FLAGS"] for _, env in self.docker.up_calls()]
+        self.assertEqual((code, self.records()), (0, []))
+        self.assertFalse({"tst1", "tst2", "shp1"} & set(ups))
+
+    def test_two_apps_share_a_commit_one_after_the_other(self) -> None:
+        first, folder = self.ran(), self.out
+        self.assertIn(
+            STARTS.as_posix(), self.repo.git("status", "--porcelain", "-uall")
+        )
+        self.fresh("second")
+        second = self.ran(app="shop")
+        self.assertEqual(first["commit"], second["commit"])
+        self.assertTrue(second["source_unchanged"])
+        self.assertEqual(self.records(), ["v1.conduit.1.json", "v1.shop.1.json"])
+        found, _ = self.written(folder, self.out)
+        self.assertEqual(found["apps"]["given"], ["conduit", "shop"])
+
+    def test_another_apps_record_can_appear_in_the_middle_of_a_run(self) -> None:
+        self.ran()
+        (record,) = starts.records(self.root)
+        folder = self.out
+        (self.root / STARTS / record.name).unlink()
+        self.fresh("second")
+
+        def appears(flag: str) -> None:
+            if flag == "shp1":
+                starts.claim(self.root, record)
+
+        self.docker.on_up = appears
+        report = self.ran(app="shop")
+        self.assertEqual((report["source_unchanged"], report["stops"]), (True, []))
+        self.assertIn(record, starts.records(self.root))
+        found, _ = self.written(folder, self.out)
+        self.assertEqual([each["app"] for each in found["starts"]], ["conduit", "shop"])
+
+    def test_a_results_file_shows_both_runs_of_an_app_and_the_reason(self) -> None:
+        self.ran()
+        self.fresh("again")
+        self.ran("--rerun-reason", REASON)
+        again = self.out
+        self.fresh("shop")
+        self.ran(app="shop")
+        found, text = self.written(again, self.out)
+        shown = [each.model_dump() for each in starts.records(self.root)]
+        self.assertEqual(found["starts"], shown)
+        self.assertEqual([each["reason"] for each in shown], [None, REASON, None])
+        self.assertEqual(found["runs"]["conduit"]["start"], 2)
+        rows = [line for line in text.splitlines() if line.startswith("| conduit | ")]
+        first, second = (line for line in rows if "Z | `" in line)
+        self.assertTrue(first.endswith("| no | none |"), first)
+        self.assertTrue(second.endswith("| yes | Power cut at 14\\:00 |"), second)
+
+    def test_a_change_in_the_middle_of_a_run_still_stops_it(self) -> None:
+        def edited(flag: str) -> None:
+            if flag == "":
+                (self.root / STARTS / "notes.txt").write_text("fake")
+
+        self.docker.on_up = edited
+        code, _ = self.command()
+        report = json.loads((self.out / "report.json").read_text())
+        self.assertEqual((code, report["source_unchanged"]), (3, False))
+        self.assertEqual([each["why"] for each in report["stops"]], ["source_changed"])
+
+
+class RefusalTests(GuardTestCase):
+    """Each refusal, and the same command without its fault."""
+
+    def fault(self, change: Callable[[], object], undo: Callable[[], object]) -> str:
+        """What the command says after `change`, once it runs again after `undo`."""
+        change()
+        self.repo.commit()
+        said = self.refused()
+        undo()
+        self.repo.commit()
+        self.ran()
+        return said
+
+    def test_code_that_is_loaded_from_another_checkout(self) -> None:
+        """It comes before all else, so nothing of the other checkout is read."""
+        (self.root / "notes.txt").write_text("fake-notes")
+        nested = self.root / ".worktrees" / "other"
+        for place in starts.running():
+            for elsewhere in (Path("/nowhere"), nested):
+                with (
+                    self.subTest(place, elsewhere=elsewhere),
+                    patch.dict(self.code, {place: elsewhere / place}),
+                ):
+                    said = self.refused("--case", "conduit-bug-003")
+                    self.assertRegex(said, f"^--split test: {place}: .*--root")
+        (self.root / "notes.txt").unlink()
+        self.assertRegex(self.refused("--root", "elsewhere"), ": bench/harness: ")
+        with patch.dict(self.code, dict.fromkeys(self.code, nested)):
+            self.assertEqual(self.command(split="dev")[0], 0)
+        self.fresh("second")
+        self.ran()
+
+    def test_an_absolute_path_in_the_command(self) -> None:
+        """The command is published as it was typed."""
+        for option in ("--out", "--root"):
+            with self.subTest(option):
+                said = self.refused(option, str(self.root))
+                self.assertRegex(said, f"^--split test: {option}: must be a relative")
+                self.assertNotIn(str(self.root), said)
+        with (
+            self.subTest("the script"),
+            patch("sys.argv", [str(self.root / "bench/harness/run.py")]),
+        ):
+            said = self.refused()
+            self.assertRegex(said, "^--split test: run.py: must be a relative")
+            self.assertNotIn(str(self.root), said)
+        self.ran()
+
+    def test_a_narrowed_run(self) -> None:
+        for option in (("--case", "conduit-bug-003"), ("--spec", "alpha")):
+            with self.subTest(option):
+                self.assertRegex(
+                    self.refused(*option), "^--split test: --case and --spec"
+                )
+        self.ran()
+
+    def test_a_dirty_tree(self) -> None:
+        notes = self.root / "notes.txt"
+        notes.write_text("fake-notes")
+        said = self.refused()
+        self.assertRegex(said, "^--split test: .*uncommitted changes")
+        notes.unlink()
+        self.ran()
+
+    def test_an_output_that_holds_the_records(self) -> None:
+        self.out = self.root / "bench" / "results"
+        self.assertRegex(self.refused(), "^--split test: --out: ")
+
+    def test_an_output_in_place_of_a_tracked_path(self) -> None:
+        """The tree check leaves `--out` out, so what it replaced wouldn't show."""
+        page = self.root / "docs" / "guide" / "page.txt"
+        page.parent.mkdir(parents=True)
+        page.write_text("fake-page")
+        self.repo.commit()
+        for out in (page, page.parent, page.parent.parent):
+            with self.subTest(out.name):
+                if out.is_dir():
+                    shutil.rmtree(out)
+                else:
+                    out.unlink()
+                self.out = out
+                self.assertRegex(self.refused(), "^--split test: --out: .*Git tracks")
+        self.repo.git("checkout", "--", "docs")
+        self.fresh("first")
+        self.ran()
+
+    def test_a_change_that_git_was_told_not_to_show(self) -> None:
+        config = self.bench.qa() / "config.yaml"
+        right = config.read_text()
+        for told in ("skip-worktree", "assume-unchanged"):
+            with self.subTest(told):
+                self.repo.git("update-index", f"--{told}", "--", str(config))
+                config.write_text(right + "\n# fake-edit\n")
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                name = config.relative_to(self.root).as_posix()
+                self.assertRegex(self.refused(), f"^--split test: {name}: .*{told}")
+                config.write_text(right)
+                self.repo.git("update-index", f"--no-{told}", "--", str(config))
+        self.ran()
+
+    def test_a_committed_record_that_is_gone_from_the_disk(self) -> None:
+        self.ran()
+        self.repo.commit()
+        path = self.root / STARTS / "v1.conduit.1.json"
+        kept = path.read_bytes()
+        self.repo.git("update-index", "--skip-worktree", "--", str(path))
+        path.unlink()
+        self.assertEqual(self.repo.git("status", "--porcelain"), "")
+        self.fresh("second")
+        for app in ("conduit", "shop"):
+            said = self.refused(app=app)
+            self.assertRegex(said, "^--split test: HEAD: .*v1.conduit.1.json")
+        path.write_bytes(kept)
+        self.repo.git("update-index", "--no-skip-worktree", "--", str(path))
+        self.ran(app="shop")
+
+    def test_a_record_that_only_another_ref_holds(self) -> None:
+        self.ran()
+        first = self.repo.git("rev-parse", "HEAD").strip()
+        self.repo.git("checkout", "-q", "-b", "other")
+        ran = self.repo.commit()
+        self.repo.git("checkout", "-q", "--detach", first)
+        self.repo.git("branch", "-q", "-D", "other")
+        self.fresh("second")
+        for ref in ("refs/heads/other", "refs/remotes/origin/other", "refs/tags/v0"):
+            with self.subTest(ref):
+                self.repo.git("update-ref", ref, ran)
+                for app in ("conduit", "shop"):
+                    said = self.refused(app=app)
+                    self.assertRegex(said, f"^--split test: {ref}: .*merge")
+                self.repo.git("update-ref", "-d", ref)
+        self.repo.git("update-ref", "refs/heads/other", ran)
+        self.repo.git("merge", "-q", "other")
+        self.assertIn("conduit: ran before", self.refused())
+        self.ran("--rerun-reason", REASON)
+
+    def test_another_record_of_the_same_name_on_another_ref(self) -> None:
+        self.ran()
+        first = self.repo.git("rev-parse", "HEAD").strip()
+        self.repo.git("checkout", "-q", "-b", "other")
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "--detach", first)
+        ours = starts.next_record(self.plan(), (), datetime(2026, 12, 24, tzinfo=UTC))
+        starts.claim(self.root, ours)
+        self.repo.commit()
+        self.fresh("second")
+        said = self.refused("--rerun-reason", REASON)
+        self.assertRegex(said, "^--split test: refs/heads/other: ")
+
+    def test_a_snapshot_that_a_tool_keeps_is_no_other_run(self) -> None:
+        """Codex keeps the working tree under a ref of its own, uncommitted records
+        included, and Conduit's must not stop the shop's run."""
+        self.ran()
+        head = self.repo.git("rev-parse", "HEAD").strip()
+        snapshot = self.repo.commit()
+        self.repo.git("reset", "-q", "--soft", head)
+        self.repo.git("reset", "-q")
+        self.repo.git("update-ref", "refs/codex/turn", f"{snapshot}^{{tree}}")
+        self.fresh("second")
+        self.ran(app="shop")
+
+    def test_a_hash_file_that_is_not_committed(self) -> None:
+        exclude = self.root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        for name in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            with self.subTest(name.name):
+                exclude.write_text(f"/{name}\n")
+                self.repo.git("rm", "-q", "--cached", "--", str(name))
+                self.repo.commit()
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                self.assertEqual(self.refused(), f"--split test: {name}: not committed")
+                exclude.write_text("")
+                self.repo.commit()
+        self.ran()
+
+    def test_a_split_hash_that_is_missing_or_another_manifests(self) -> None:
+        path = self.root / manifest.SPLIT_HASH
+        right = path.read_text()
+        changes: dict[str, Callable[[], object]] = {
+            "missing": path.unlink,
+            "another": lambda: path.write_text("0" * 64 + "\n"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                change()
+                self.repo.commit()
+                said = self.refused()
+                self.assertIn(f"--split test: {manifest.SPLIT_HASH}", said)
+                self.assertNotIn(right[:12], said)
+                path.write_text(right)
+        self.repo.commit()
+        self.ran()
+
+    def test_a_content_hash_that_is_missing_or_does_not_match(self) -> None:
+        path = self.root / freeze.CONTENT_HASH
+        right = path.read_text()
+        changes: dict[str, Callable[[], object]] = {
+            "missing": path.unlink,
+            "another": lambda: path.write_text("0" * 64 + "\n"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                change()
+                self.repo.commit()
+                said = self.refused()
+                self.assertIn(f"--split test: {freeze.CONTENT_HASH}", said)
+                path.write_text(right)
+        self.repo.commit()
+        self.ran()
+
+    def test_a_hash_file_that_is_not_text(self) -> None:
+        for name in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            with self.subTest(name.name):
+                path = self.root / name
+                right = path.read_bytes()
+                path.write_bytes(b"\xfffake-hash")
+                self.repo.commit()
+                self.assertEqual(self.refused(), "--split test: UnicodeDecodeError")
+                path.write_bytes(right)
+        self.repo.commit()
+        self.ran()
+
+    def test_a_test_cases_spec_that_was_edited_after_the_freeze(self) -> None:
+        spec = self.bench.qa() / "alpha.spec.md"
+        text = spec.read_text()
+        said = self.fault(
+            lambda: spec.write_text(text + "\nMore.\n"), lambda: spec.write_text(text)
+        )
+        self.assertIn(f"--split test: {freeze.CONTENT_HASH}", said)
+
+    def test_a_helper_that_the_content_hash_cannot_follow(self) -> None:
+        helper = self.root / "bench" / "harness" / "first.py"
+        text = helper.read_text()
+        said = self.fault(
+            lambda: helper.write_text("import runpy\n"), lambda: helper.write_text(text)
+        )
+        self.assertRegex(said, "^--split test: bench/harness/first.py")
+
+    def test_an_app_with_no_test_split_case(self) -> None:
+        self.bench.cases["shop-bug-001"]["split"] = "dev"
+        self.bench.freeze()
+        said = self.refused(app="shop")
+        self.assertEqual(said, "--split test: shop: no test-split case")
+        self.assertIn("nosuchapp: no test", self.refused(app="nosuchapp"))
+        self.ran()
+
+    def test_the_same_app_twice_with_its_record_uncommitted_then_committed(
+        self,
+    ) -> None:
+        self.ran()
+        for name in ("uncommitted", "committed"):
+            with self.subTest(name):
+                self.fresh(name)
+                said = self.refused()
+                self.assertRegex(said, "^--split test: conduit: ran before")
+                self.repo.commit()
+        self.fresh("again")
+        report = self.ran("--rerun-reason", REASON)
+        self.assertEqual(report["rerun_reason"], REASON)
+        first, second = starts.records(self.root)
+        self.assertEqual((first.reason, second.reason), (None, REASON))
+        self.assertEqual((first.number, second.number), (1, 2))
+
+    def test_a_reason_on_a_first_run_or_a_dev_run(self) -> None:
+        said = self.refused("--rerun-reason", REASON)
+        self.assertRegex(said, "^--split test: --rerun-reason: ")
+        said = self.refused("--rerun-reason", REASON, split="dev")
+        self.assertRegex(said, "^--rerun-reason: .*--split test")
+
+    def test_a_reason_that_is_not_one_short_printable_line(self) -> None:
+        self.ran()
+        reasons = {
+            "empty": "",
+            "too long": "x" * 201,
+            "a space first": " fake-reason",
+            "a space last": "fake-reason ",
+            "two lines": "fake-reason\nmore",
+            "a control character": "fake-reason\x1b[31m",
+            "a no-break space": "fake-\u00a0reason",
+        }
+        for name, reason in reasons.items():
+            with self.subTest(name):
+                self.fresh("bad")
+                said = self.refused("--rerun-reason", reason)
+                self.assertRegex(
+                    said, "^--split test: --rerun-reason: must be 1 to 200"
+                )
+        self.fresh("good")
+        self.ran("--rerun-reason", "x" * 200)
+
+    def test_the_same_reason_twice_from_the_same_source(self) -> None:
+        self.ran()
+        self.fresh("second")
+        self.ran("--rerun-reason", REASON)
+        self.fresh("third")
+        said = self.refused("--rerun-reason", REASON)
+        self.assertRegex(said, "^--split test: --rerun-reason: an earlier run")
+        # From another commit it is another run.
+        self.repo.commit()
+        self.ran("--rerun-reason", REASON)
+        self.assertEqual(len(self.records()), 3)
+
+    def test_a_folder_of_records_that_cannot_be_trusted(self) -> None:
+        folder = self.root / STARTS
+        folder.mkdir(parents=True)
+        for name in ("notes.txt", "v1.conduit.2.json"):
+            with self.subTest(name):
+                path = folder / name
+                path.write_text("fake")
+                self.repo.commit()
+                self.assertIn(f"--split test: {STARTS / name}", self.refused())
+                path.unlink()
+        self.repo.commit()
+        self.ran()
+
+    def test_a_record_that_was_deleted_and_committed_leaves_a_gap(self) -> None:
+        self.ran()
+        self.fresh("second")
+        self.ran("--rerun-reason", REASON)
+        (self.root / STARTS / "v1.conduit.1.json").unlink()
+        self.repo.commit()
+        self.fresh("third")
+        for app in ("conduit", "shop"):
+            said = self.refused("--rerun-reason", REASON, app=app)
+            self.assertRegex(said, "^--split test: .*conduit on v1 is missing")
+
+    def test_a_partial_record_stops_nothing(self) -> None:
+        (self.root / STARTS).mkdir(parents=True)
+        (self.root / STARTS / "v1.conduit.1.json.0.partial").write_text("half")
+        self.assertTrue(self.ran()["source_unchanged"])
+
+    def test_a_machine_whose_browser_does_not_start(self) -> None:
+        def broken() -> NoReturn:
+            raise ValueError("Chromium didn't start")
+
+        for split in ("test", "dev"):
+            with self.subTest(split), patch.object(self, "machine", broken):
+                self.assertEqual(self.refused(split=split), "Chromium didn't start")
+        self.ran()
+
+    def test_the_refusals_every_run_has(self) -> None:
+        self.out.mkdir(parents=True)
+        code, shown = self.command()
+        self.assertEqual((code, self.docker.calls, self.records()), (2, [], []))
+        self.assertIn(".scratch/first: exists", shown)
+        self.fresh("cheap")
+        self.assertIn("--max-usd", self.refused("--max-usd", "0.1"))
+
+
+class ClaimTests(GuardTestCase):
+    def test_a_rival_record_that_appears_during_admission_wins(self) -> None:
+        """The guard has read the records, and this command thinks it is the first."""
+        rival = b""
+
+        def beaten() -> Machine:
+            nonlocal rival
+            other = json.loads((self.root / ".scratch" / "plan.json").read_text())
+            starts.claim(self.root, starts.next_record(other, (), datetime.now(UTC)))
+            rival = (self.root / STARTS / "v1.conduit.1.json").read_bytes()
+            return MACHINE
+
+        self.ran()
+        (self.out / "plan.json").rename(self.root / ".scratch" / "plan.json")
+        (self.root / STARTS / "v1.conduit.1.json").unlink()
+        self.fresh("beaten")
+        with patch.object(self, "machine", beaten):
+            code, shown = self.command()
+        self.assertEqual((code, self.docker.calls, self.out.exists()), (2, [], False))
+        self.assertIn(f"--split test: {STARTS}/v1.conduit.1.json", shown)
+        self.assertEqual(self.records(), ["v1.conduit.1.json"])
+        kept = (self.root / STARTS / "v1.conduit.1.json").read_bytes()
+        self.assertEqual(kept, rival)
+
+    def test_a_plan_or_a_record_that_cannot_be_written_leaves_no_output(self) -> None:
+        full = OSError("fake-full")
+        for split in ("test", "dev"):
+            with (
+                self.subTest(split),
+                patch("run.write_once", side_effect=full),
+            ):
+                self.assertEqual(self.refused(split=split), "OSError")
+        with patch("starts.os.link", side_effect=full):
+            self.assertRegex(self.refused(), "^--split test: .*couldn't be written")
+        self.ran()
+
+    def test_an_output_that_another_command_just_made_is_left_alone(self) -> None:
+        def made() -> Machine:
+            self.out.mkdir(parents=True)
+            (self.out / "theirs").write_text("kept")
+            return MACHINE
+
+        with patch.object(self, "machine", made):
+            code, _ = self.command()
+        self.assertEqual((code, self.docker.calls, self.records()), (2, [], []))
+        self.assertEqual([path.name for path in self.out.iterdir()], ["theirs"])
+
+    def test_the_plan_is_written_before_the_record_is_in_place(self) -> None:
+        order: list[str] = []
+        write, claim = pilot_report.write_once, starts.claim
+
+        def writes(path: Path, document: Any) -> None:
+            order.append(path.name)
+            write(path, document)
+
+        def claims(root: Path, record: starts.StartRecord) -> None:
+            order.append(record.name)
+            claim(root, record)
+
+        with patch("run.write_once", writes), patch("run.starts.claim", claims):
+            self.ran()
+        self.assertEqual(order[:2], ["plan.json", "v1.conduit.1.json"])
+
+
+class InterruptTests(GuardTestCase):
+    def test_an_interrupt_during_admission_is_no_run(self) -> None:
+        def cut() -> NoReturn:
+            raise KeyboardInterrupt
+
+        with patch.object(self, "machine", cut), self.assertRaises(KeyboardInterrupt):
+            self.command()
+        self.assertEqual((self.records(), self.docker.calls), ([], []))
+        self.fresh("next")
+        self.ran()
+
+    def test_an_interrupt_just_before_the_record_is_no_run(self) -> None:
+        with (
+            patch("starts.os.link", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.command()
+        self.assertEqual((self.records(), self.docker.calls), ([], []))
+        self.fresh("next")
+        self.ran()
+
+    def test_an_interrupt_during_the_first_docker_call_is_a_run(self) -> None:
+        def cut(*_: object, **__: object) -> NoReturn:
+            signal.raise_signal(signal.SIGINT)
+            raise flags.FlagError("fake-died")
+
+        with patch.object(self.docker, "compose", cut):
+            code, _ = self.command()
+        self.assertEqual((code, self.records()), (130, ["v1.conduit.1.json"]))
+        self.fresh("next")
+        self.assertRegex(self.refused(), "conduit: ran before")
+        self.ran("--rerun-reason", REASON)
+        self.assertEqual(cast(Any, starts.records(self.root)[1]).reason, REASON)
