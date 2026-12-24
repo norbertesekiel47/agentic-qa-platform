@@ -153,6 +153,8 @@ In `apps/storefront/`:
 
 **No upstream file changed for the storefront's clock.** The storefront's server loads `docker/steady-clock.cjs` before Next.js, so that `Date.now()` reads the clock that Next.js compares its cache's stamps with. Without the script, the page after a save can show the cart as it was before ([ADR-0020's 2026-12-24 amendment](../../../ADRs/0020-benchmark-apps-conduit-medusa.md#amendment-2026-12-24-the-storefronts-server-reads-one-clock-462)).
 
+After the Mac has slept, recreate the stack (`docker compose up -d --force-recreate --wait`): the server's clock may stand still during a sleep, so a cache entry that Next.js reads back from its file could be dated ahead of the next save. The script also doesn't help with a read of the cart that begins before a save and is stored after it; both come from reading Next.js's code, and neither has been seen.
+
 **The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
 **A size chosen while the product page is still opening can be lost.** With the page opened by its address and XL clicked as soon as it showed, 28 of 250 visits went back to S (`measure_second_load.py`, below). The page is rendered on the server, so its sizes can be clicked before its script runs. Once the script does, it adds the first size to the address as `?v_id=`. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
