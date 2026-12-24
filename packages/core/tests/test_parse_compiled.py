@@ -188,6 +188,22 @@ def test_a_held_value_names_an_earlier_fill_step_and_its_value(
     assert refusals(data, tmp_path) == [(problem,), (problem,)]
 
 
+def test_a_scope_found_by_a_dotted_name_holds_only_a_value_its_step_fills(
+    tmp_path: Path,
+) -> None:
+    css = 'fieldset[name="billing.address"]'
+    data = holding("pay_button", 0, {"step": 2, "value": EMAIL})
+    data["targets"]["pay_button"]["locators"][0]["scope"]["css"] = css
+    other = holding("pay_button", 0, {"step": 2, "value": "someone@example.test"})
+    other["targets"]["pay_button"]["locators"][0]["scope"]["css"] = css
+
+    scope = read(data, tmp_path).targets["pay_button"].locators[0].scope
+
+    assert scope == ByCss(css=css, holds_value=HeldValue(step=2, value=EMAIL))
+    problem = f"{PAY}.value: isn't the value step 2 fills"
+    assert refusals(other, tmp_path) == [(problem,), (problem,)]
+
+
 HOODIE = "Classic Hoodie in M"
 
 
