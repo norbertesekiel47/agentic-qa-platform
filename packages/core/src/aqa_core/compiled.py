@@ -447,6 +447,18 @@ type Locator = Annotated[
 ]
 
 
+def by_row_text(locator: Locator) -> bool:
+    """Whether `locator`, or a scope under it, holds its row's text, by which
+    only a step's target is found and which no heal writes or changes
+    (ADR-0025's #434 amendment)."""
+    level: Locator | None = locator
+    while level is not None:
+        if isinstance(level, ByCss) and level.holds_text is not None:
+            return True
+        level = level.scope
+    return False
+
+
 def allowed_for_assertion(locator: Locator, *, checks_text: bool) -> bool:
     """Whether the grammar lets `locator` find an assertion's target
     (ADR-0025): by no label or placeholder, and by a role's name only when
