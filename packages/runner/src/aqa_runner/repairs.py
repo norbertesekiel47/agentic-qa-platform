@@ -637,9 +637,9 @@ async def _unvouched(
     effect, one that fills a secret and a click that goes `through_label` need
     the anchor. Such a click also needs a control that no key the script presses
     may click and no other click finds: that step would press it again
-    (ADR-0025's #409 amendment). Every other click, a step of the kind and not of
-    `acting.use`, needs an element whose click presses nothing another step does
-    (its #442 amendment)."""
+    (ADR-0025's #409 amendment). Every other `Click` step, whatever its use, needs
+    an element whose click may press nothing that another step does (its #442
+    amendment)."""
     step = acting.step
     anchored = step.side_effect or isinstance(step, FillSecret) or through_label
     if anchored and not await _found_alone(page, element, committed, acting.use):
@@ -661,11 +661,11 @@ async def _pressed_again(
     step names no element, so what a click on `element` may press may be what a
     side-effect key clicks, by its kind (`binding.clicked_by`), and a label's
     control may be what any key clicks, as when a click goes through a label. A
-    click of the step's own target, moved `along` with it, presses `element`
-    whatever its committed locators find."""
-    keys = {clicking_key(key) for key in others.effects}
-    for key in keys:
-        if key is not None and await clicked_by(element, key):
+    click of the step's own target moves `along` with it, so one still to come
+    presses `element` whatever its committed locators find, and nothing records
+    what one already made did press."""
+    for key in {kind for key in others.effects if (kind := clicking_key(key))}:
+        if await clicked_by(element, key):
             return _OF_A_KEY
     controls = await label_controls(element)
     try:

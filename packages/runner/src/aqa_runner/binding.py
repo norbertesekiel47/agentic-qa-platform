@@ -55,17 +55,29 @@ _CONTROLS = (
 
 # The elements each kind of key clicks once they have the focus, by the element's
 # own kind, or by an explicit role whose keys its page's script answers (ADR-0025's
-# #442 amendment).
+# #442 amendment). Enter and a space both click an element with one of these roles.
+_ROLES_BOTH_CLICK = (
+    "[role~=button i], [role~=menuitem i], [role~=menuitemcheckbox i], "
+    "[role~=menuitemradio i], [role~=option i], [role~=tab i], [role~=treeitem i], "
+    "[role~=switch i]"
+)
 _BUTTONS = (
     "button, input[type=button], input[type=submit], input[type=reset], "
-    "input[type=image], input[type=file], input[type=color], summary, [role~=button i]"
+    "input[type=image], input[type=file], input[type=color], summary, "
+    f"{_ROLES_BOTH_CLICK}"
 )
+_LINKS = "a[*|href], area[href], [role~=link i]"
 _RADIOS = "input[type=radio], [role~=radio i]"
 _CLICKED_BY: dict[ClickingKey, str] = {
-    "enter": f"{_BUTTONS}, a[*|href], area[href], [role~=link i]",
+    "enter": f"{_BUTTONS}, {_LINKS}",
     "space": f"{_BUTTONS}, {_RADIOS}, input[type=checkbox], [role~=checkbox i]",
     "arrow": _RADIOS,
 }
+# The controls that a click on any part of them presses.
+_PRESSED_BY_PARTS = (
+    f"button, summary, {_LINKS}, {_ROLES_BOTH_CLICK}, [role~=checkbox i], "
+    "[role~=radio i]"
+)
 
 # An ID React's `useId` made, in a longer token, as 19.2 and later write it:
 # `_r_1_`, or `_R_1lcqH1_` where the server rendered. A hyphen may come first,
@@ -241,8 +253,13 @@ SCRIPT = (
     // The control of each label that `e` is, sits in or holds, but `e` itself.
     const controlsOf = (e) => [...new Set(near(e, "label").map((l) => labelled(l)))]
         .filter((c) => c && c !== e);
-    // What a click on `e` may press: `e`, and each of those controls.
-    const pressedBy = (e) => [e, ...controlsOf(e)];
+    // The innermost control `e` is or sits in, which a click on `e` presses.
+    const partOf = (e) => {
+        while (e && !fits(e, $PRESSED_BY_PARTS)) e = above(e);
+        return e ? [e] : [];
+    };
+    // What a click on `e` may press: `e`, that control, and each of its labels'.
+    const pressedBy = (e) => [e, ...partOf(e), ...controlsOf(e)];
     const clickedBy = $CLICKED_BY;
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
@@ -285,6 +302,7 @@ SCRIPT = (
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
     .replace("$CLICKED_BY", json.dumps(_CLICKED_BY))
+    .replace("$PRESSED_BY_PARTS", json.dumps(_PRESSED_BY_PARTS))
 )
 
 # A chain's last part keeping the elements that show, by the engine's own
@@ -411,18 +429,19 @@ async def label_controls(element: ElementHandle) -> list[ElementHandle]:
 
 async def clicked_by(element: ElementHandle, key: ClickingKey) -> bool:
     """Whether a key of the kind `key` may click what a click on `element` may
-    press (ADR-0025's #442 amendment): `element` or one of its `label_controls`
-    is, sits in or holds an element of a kind such a key clicks once it has the
-    focus. One read in the utility world, through natives the engine captured."""
+    press (`may_press`; ADR-0025's #442 amendment): one of these is, sits in or
+    holds an element of a kind such a key clicks once it has the focus. One read in
+    the utility world, through natives the engine captured."""
     return await _passes(element, f"clicked:{key}")
 
 
 async def may_press(element: ElementHandle, other: ElementHandle) -> bool:
     """Whether clicks on `element` and on `other`, each an element of any kind,
     may press one thing (ADR-0025's #409 and #442 amendments). A click on an
-    element may press the element and its `label_controls`, and two clicks may
-    press one thing when any of the first one's is, holds or sits in any of the
-    second one's, through slots and shadow hosts. A label is asked for its control,
+    element may press the element, the innermost control it is or sits in, such as
+    the button around an icon, and its `label_controls`. Two clicks may press one
+    thing when any of the first one's is, holds or sits in any of the second one's,
+    through slots and shadow hosts. A label is asked for its control,
     never a control for its labels: that getter is an input's or a button's own,
     and throws on an element of any other kind. The engine holds `other` and
     answers `presses:` for `element`, in the utility world, through natives it
