@@ -57,7 +57,7 @@ The reset drops the live database and copies it again from `medusa_pristine`, a 
 
 ## Specs (`qa/`)
 
-The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
+The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
 ## Seeded data
 

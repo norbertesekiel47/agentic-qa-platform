@@ -24,7 +24,6 @@ import metrics
 import run_report
 import starts
 from aqa_core.spec import InvariantName, canonical_hash
-from aqa_runner.replay_result import Outcome
 from manifest import Case
 from metrics import BenignCase, BugCase, Count, Rate
 from pilot import _sha256
@@ -33,7 +32,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from results_table import file_name, render
 from run_inputs import split_cases
 from run_report import Json, Record, Why, usd
-from scoring import FinishedRun, PairRuns, Scores, score, score_pair
+from scoring import (
+    STOPPED,
+    Ending,
+    FinishedRun,
+    PairRuns,
+    Scores,
+    score,
+    score_pair,
+)
 from starts import Commit, Hash, Stamp, StartRecord
 
 RESULTS: Final = Path("bench/results")
@@ -48,7 +55,7 @@ NOT_DETECTED: Final = "No bug was detected"
 NO_CHANGE: Final = "There was no harmless change to repair"
 NO_CLEAN_RUN: Final = "No spec ran on the clean app"
 NO_OTHER_SPEC: Final = "No other spec gave an answer"
-NO_MODEL_CALL: Final = "No run called a paid model"
+NO_MODEL_CALL: Final = "No run that ended called a paid model"
 NO_FLAKE: Final = "Repeated replays aren't measured yet (#375)"
 NO_TIME: Final = "Replay time isn't measured yet (#375)"
 NO_REPLAY_COST: Final = "The cost of a plain replay isn't measured yet (#375)"
@@ -78,7 +85,7 @@ class Receipt(_Read):
     number: int
     case: Name | None
     spec: Name
-    outcome: Outcome
+    outcome: Ending
     failed_expectations: list[int]
     violated_invariants: list[InvariantName]
     complete: bool
@@ -86,6 +93,10 @@ class Receipt(_Read):
     proposed: bool
     calls: list[Call]
     digest: Hash
+
+    @property
+    def spent(self) -> Decimal:
+        return run_report.total(call.cost_usd for call in self.calls)
 
     @property
     def finished(self) -> FinishedRun:
@@ -346,7 +357,41 @@ def gathered(root: Path, folders: Sequence[Path]) -> Json:
             f"{starts.STARTS}: a record of {', '.join(strangers)}, and no report was "
             "given"
         )
+    for each in given:
+        _adds_up(each)
     return _document(runs, missing, records)
+
+
+def _adds_up(given: Given) -> None:
+    """Refuse a report whose own account of its commands and stops can't be true."""
+    report = given.report
+    numbers = [each.number for each in report.runs]
+    after = [stop.after_run for stop in report.stops]
+    cut = {each.number - 1 for each in report.runs if each.outcome == STOPPED}
+    moved = any(stop.why == "source_changed" for stop in report.stops)
+    spent = run_report.total(each.spent for each in report.runs)
+    for wrong, what in (
+        (numbers != list(range(1, len(numbers) + 1)), "runs: not numbered from 1 up"),
+        (
+            len(report.commands) != len(after) + 1,
+            "commands, stops: not one command more than stops",
+        ),
+        (
+            after != sorted(after) or not {*after} <= {0, *numbers},
+            "stops: after_run goes down, or is no run's number",
+        ),
+        (
+            not cut <= {*after},
+            "runs, stops: a run was cut short where no command stopped",
+        ),
+        (
+            moved and report.source_unchanged,
+            "source_unchanged, stops: only one says that the source changed",
+        ),
+        (report.spent_usd != spent, "spent_usd: not the sum of what its runs spent"),
+    ):
+        if wrong:
+            raise ValueError(f"{given.path}: {what}")
 
 
 def _document(
@@ -398,6 +443,16 @@ def _run(run: AppRun) -> Json:
         "spent_usd": usd(run.report.spent_usd),
         "cases": {"bugs": len(run.scores.bugs), "benign": len(run.scores.benign)},
         "specs": len(run.report.specs.selected),
+        "stopped_runs": [
+            {
+                "run": each.number,
+                "case": each.case,
+                "spec": each.spec,
+                "spent_usd": usd(each.spent),
+            }
+            for each in run.report.runs
+            if each.outcome == STOPPED
+        ],
         "start": None if run.start is None else run.start.number,
     }
 
@@ -441,12 +496,14 @@ def _by_category(runs: Sequence[AppRun]) -> Json:
 
 def _median_cost(runs: Sequence[AppRun]) -> Json:
     """Over every run that a model answered, whatever it ended as: leaving out the
-    failed attempts would hide what they cost (ADR-0015's #374 amendment)."""
+    failed attempts would hide what they cost (ADR-0015's #374 amendment). A run that
+    a stop cut short is left out: what it spent isn't the cost of a whole attempt
+    (its #430 amendment)."""
     costs = [
-        run_report.total(call.cost_usd for call in receipt.calls)
+        receipt.spent
         for run in runs
         for receipt in run.report.runs
-        if receipt.calls
+        if receipt.calls and receipt.outcome != STOPPED
     ]
     if not costs:
         return _unmeasured(NO_MODEL_CALL)

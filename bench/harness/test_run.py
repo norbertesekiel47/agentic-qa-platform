@@ -14,16 +14,18 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import unittest
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from types import SimpleNamespace
+from typing import IO, Any, NoReturn, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import flags
@@ -31,7 +33,9 @@ import langsmith
 import manifest
 import pilot_report
 import run
+import run_report
 import scoring
+import starts
 from aqa_cli.run import _repair
 from aqa_core.config import Effort, ProjectConfig
 from aqa_core.model_costs import Usage
@@ -159,6 +163,8 @@ class FakeRuns:
             (record.path / STEPS).write_text(end.journal)
         spending = Spending(record, Decimal(1))
         healing = heal(spending)
+        # No run that acted leaves an empty record.
+        (record.path / "run.json").write_text("{}")
         self.files.append(sorted(path.name for path in (self.out / "runs").iterdir()))
         for usd in end.spends:
             self.client.usd = usd
@@ -215,11 +221,52 @@ def ctrl_c(error: Exception) -> Callable[..., NoReturn]:
     return fails
 
 
+@contextmanager
+def forcing() -> Iterator[list[int]]:
+    """The inode of each file and folder that is forced to disk, in order."""
+    forced: list[int] = []
+    force = os.fsync
+
+    def noting(handle: int) -> None:
+        force(handle)
+        forced.append(os.fstat(handle).st_ino)
+
+    with patch("os.fsync", noting):
+        yield forced
+
+
+def writing(name: str, act: Callable[[Path], object]) -> Any:
+    """`act` on the path of each file `name` that a command writes, just before."""
+    real = pilot_report.write_once
+
+    def write(path: Path, document: Mapping[str, object]) -> None:
+        if path.name == name:
+            act(path)
+        real(path, document)
+
+    return patch("run.write_once", write)
+
+
+def torn(name: str, *errors: BaseException) -> Any:
+    """Half of the file `name` is written before each of `errors` in turn, and all
+    of it after them."""
+    left = list(errors)
+
+    def half(path: Path) -> None:
+        if left:
+            path.write_text("{")
+            raise left.pop(0)
+
+    return writing(name, half)
+
+
 class RunTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.bench = Bench(self)
         self.bench.config["models"] = PRICED
         os.environ[KEY_VARIABLE] = KEY
+        # Nothing here has to outlive a power cut, and asking the drive takes a while.
+        self.enterContext(patch("starts.fcntl", SimpleNamespace()))
         # What each read of the source finds, or a function that raises instead.
         self.sources: list[Source | Callable[[], NoReturn]] = []
         self.source_keyed: list[bool] = []
@@ -485,7 +532,7 @@ class FullRunTests(RunTestCase):
         code, shown = self.command()
         self.assertEqual(code, 3)
         files = [path for path in self.out.rglob("*") if path.is_file()]
-        self.assertEqual(len(files), 9, [path.name for path in files])
+        self.assertEqual(len(files), 10, [path.name for path in files])
         written = shown + "".join(path.read_text() for path in files)
         for private in ("fake-sensitive", "http", KEY):
             self.assertNotIn(private, written)
@@ -588,6 +635,16 @@ class MoneyTests(RunTestCase):
         self.assertEqual((code, self.ups(), len(self.runs.seen)), (3, [""], 2))
         self.assertEqual(report["stops"], [{"after_run": 2, "why": "spend_limit"}])
 
+    def test_a_case_that_was_never_switched_on_has_no_pair(self) -> None:
+        """Not even that of its row on a twin, which no run is made for."""
+        self.runs.ends = {("ben1", "beta"): [End(spends=("0.05",))]}
+        code, report = self.ended(limit="0.34")
+        self.assertEqual((code, self.ups()), (3, ["", "ben1"]))
+        self.assertEqual(report["stops"], [{"after_run": 4, "why": "spend_limit"}])
+        listed = [(each["case"], each["spec"]) for each in report["pairs"]]
+        specs = ("alpha", "beta")
+        self.assertEqual(listed, [(case, s) for case in (None, BENIGN) for s in specs])
+
 
 class ReceiptTests(RunTestCase):
     def test_a_start_mark_comes_first_and_a_receipt_before_the_next_run(self) -> None:
@@ -613,7 +670,7 @@ class ReceiptTests(RunTestCase):
         with patch("run.os.fsync", noting):
             self.command("--case", BENIGN, "--spec", "alpha")
         kept = [self.out, *self.out.rglob("*")]
-        self.assertEqual(len(kept), 8)
+        self.assertEqual(len(kept), 10)
         for path in kept:
             if path.name != "report.json":
                 self.assertIn(path.stat().st_ino, forced, path.name)
@@ -638,6 +695,54 @@ class ReceiptTests(RunTestCase):
         self.assertEqual(
             [each["cost_usd"] for each in first["calls"]], ["0.01", "0.02"]
         )
+
+
+class CommandTests(RunTestCase):
+    def test_the_command_is_kept_before_the_plan_and_the_first_docker_call(
+        self,
+    ) -> None:
+        """So a killed command's line is known (#430)."""
+        kept: list[bool] = []
+        path = self.out / "commands" / "0001.json"
+        with forcing() as forced:
+
+            def built(*args: Any, **kwargs: Any) -> str:
+                kept.append(path.stat().st_ino in forced)
+                return KeyedDocker.compose(self.docker, *args, **kwargs)
+
+            def planned(_: Path) -> None:
+                kept.append(path.stat().st_ino in forced)
+
+            with (
+                patch.object(self.docker, "compose", built),
+                writing("plan.json", planned),
+            ):
+                code, report = self.ended("--case", BENIGN, "--spec", "alpha")
+        self.assertEqual((code, set(kept)), (0, {True}))
+        self.assertGreater(len(kept), 2)
+        (typed,) = report["commands"]
+        self.assertIn(f" --out {self.out} --max-usd 5 ", typed)
+        self.assertEqual(
+            self.document("commands/0001.json"), run_report.command(1, typed, None)
+        )
+
+    def test_a_runs_record_is_forced_before_its_mark_is_written(self) -> None:
+        """Or a power cut could leave a mark that leads nowhere."""
+        records = self.bench.qa() / ".aqa" / "runs"
+        for number in (1, 2):
+            with self.subTest(number), forcing() as forced:
+                self.fresh(f"forced-{number}")
+                seen: list[bool] = []
+
+                def marking(
+                    _: Path, seen: list[bool] = seen, forced: list[int] = forced
+                ) -> None:
+                    (newest, *_older) = sorted(records.iterdir(), reverse=True)
+                    seen.append(newest.stat().st_ino in forced)
+
+                with writing(f"{number:04}.started.json", marking):
+                    self.command("--case", BENIGN, "--spec", "alpha")
+                self.assertEqual(seen, [True])
 
 
 class JournalTests(RunTestCase):
@@ -896,6 +1001,109 @@ class EndingTests(RunTestCase):
             code, shown = self.command()
             self.assertEqual((code, shown.endswith(line)), (130, True), shown)
 
+    def test_a_file_that_cannot_be_finished_leaves_no_half(self) -> None:
+        """A receipt cut short can't be told from one that a power cut tore."""
+        full = OSError(PRIVATE)
+        force = starts.forced
+
+        def unforced(path: Path) -> None:
+            if path.name in ("0002.json", "report.json"):
+                raise full
+            force(path)
+
+        faults = {
+            "a receipt": ("0002.json", torn("0002.json", full)),
+            "a report": ("report.json", torn("report.json", full)),
+            "a receipt that isn't forced": (
+                "0002.json",
+                patch("run.starts.forced", unforced),
+            ),
+        }
+        for what, (name, fault) in faults.items():
+            with self.subTest(what), fault:
+                self.fresh(what.replace(" ", "-"))
+                code, _ = self.command()
+                self.assertEqual(code, 3)
+                left = {path.name for path in self.out.rglob("*")}
+                self.assertNotIn(name, left)
+                self.assertIn("0001.json", left)
+
+    def test_a_file_that_was_there_before_is_never_removed(self) -> None:
+        def theirs(_flags: str) -> None:
+            (self.out / "report.json").write_text("theirs")
+
+        self.docker.on_up = theirs
+        code, shown = self.command()
+        self.assertEqual(code, 3)
+        self.assertIn("report.json couldn't be written", shown)
+        self.assertEqual((self.out / "report.json").read_text(), "theirs")
+
+    def test_a_second_ctrl_c_during_the_report_adds_no_stop(self) -> None:
+        """The first is what stopped the command, whatever ends the reporting."""
+        cut = End(error=asyncio.CancelledError())
+        again = KeyboardInterrupt
+        for name, ends, limit, wanted in (
+            ("interrupted", {("", "beta"): [cut]}, "5", "interrupted"),
+            (
+                "the limit",
+                {("", "alpha"): [End(spends=("0.05",))]},
+                "0.34",
+                "spend_limit",
+            ),
+        ):
+            stops = [{"after_run": 1, "why": wanted}]
+            with self.subTest(name, during="its making"):
+                self.fresh(f"making-{wanted}")
+                self.runs.ends = {key: list(value) for key, value in ends.items()}
+                self.sources = [SOURCE, raising(again())]
+                code, report = self.ended(limit=limit)
+                self.assertEqual((code, report["stops"]), (130, stops))
+                self.assertTrue(report["source_unchanged"])
+            with self.subTest(name, during="its writing"):
+                self.fresh(f"writing-{wanted}")
+                self.runs.ends = {key: list(value) for key, value in ends.items()}
+                with torn("report.json", again()):
+                    code, report = self.ended(limit=limit)
+                self.assertEqual((code, report["stops"]), (130, stops))
+
+    def test_a_closed_stdout_at_the_last_line_changes_nothing(self) -> None:
+        """The report is written by then, and it holds the exit code."""
+        for error in (BrokenPipeError(PRIVATE), ValueError(PRIVATE)):
+
+            def closed(*line: str, error: Exception = error, **how: Any) -> None:
+                if line[0].startswith("completed"):
+                    raise error
+                print(*line, **how)
+
+            with (
+                self.subTest(type(error).__name__),
+                patch("run.print", closed, create=True),
+            ):
+                self.fresh(type(error).__name__)
+                code, report = self.ended()
+                self.assertEqual((code, report["exit"], report["stops"]), (0, 0, []))
+
+    def test_the_process_exits_as_the_report_says_with_its_stdout_closed(self) -> None:
+        """Python flushes stdout once more as it exits, and would exit 120."""
+        script = (
+            "import sys, run\n"
+            "sys.stdin.readline()\n"
+            "run._last_line('fake line')\n"
+            "sys.exit(3)\n"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", script],
+            cwd=Path(__file__).parent,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as child:
+            cast(IO[bytes], child.stdout).close()
+            cast(IO[bytes], child.stdin).write(b"go on\n")
+            cast(IO[bytes], child.stdin).close()
+            said = cast(IO[bytes], child.stderr).read()
+            self.assertEqual((child.wait(), said), (3, b""))
+
     def test_a_background_error_is_shown_by_its_type_alone(self) -> None:
         fake = self.runs
 
@@ -1060,6 +1268,30 @@ class KeyTests(RunTestCase):
         with self.assertRaises(LookupError):
             self.command()
         self.assertEqual(os.environ[KEY_VARIABLE], KEY)
+
+    def test_a_command_that_holds_the_key_is_refused_before_anything_else(self) -> None:
+        """Its line would be kept in `commands/`, and published. The key isn't shown,
+        not even by argparse."""
+        ways = {
+            "in --out": (),
+            "an unknown option": (f"--{KEY}",),
+            "a value": ("--rerun-reason", f"see {KEY}'s"),
+            "a second amount": (f"--max-usd={KEY}",),
+            "a resume": ("--resume", "--case", KEY),
+        }
+        for name, extra in ways.items():
+            with self.subTest(name):
+                self.fresh("plain" if extra else f"for-{KEY}")
+                code, shown = self.command(*extra)
+                self.assertEqual(
+                    (code, self.docker.calls, self.out.exists()), (2, [], False)
+                )
+                self.assertEqual(
+                    shown,
+                    f"error: the command holds the value of {KEY_VARIABLE}, and it is "
+                    "kept as typed\n",
+                )
+        self.assertEqual((self.source_keyed, os.environ[KEY_VARIABLE]), ([], KEY))
 
     def test_the_real_client_keeps_the_key_it_was_built_with(self) -> None:
         del os.environ[KEY_VARIABLE]

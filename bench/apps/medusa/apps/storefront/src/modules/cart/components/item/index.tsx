@@ -1,6 +1,7 @@
 "use client"
 
-import { Table, Text, clx } from "@modules/common/components/ui"
+import { benchFlag } from "@lib/bench-flags"
+import { Label, Table, Text, clx } from "@modules/common/components/ui"
 import { updateLineItem } from "@lib/data/cart"
 import { HttpTypes } from "@medusajs/types"
 import CartItemSelect from "@modules/cart/components/cart-item-select"
@@ -18,9 +19,16 @@ type ItemProps = {
   item: HttpTypes.StoreCartLineItem
   type?: "full" | "preview"
   currencyCode: string
+  /** medusa-bug-008: the line that the remove button takes, when it isn't the item's own. */
+  removeId?: string
 }
 
-const Item = ({ item, type = "full", currencyCode }: ItemProps) => {
+const Item = ({
+  item,
+  type = "full",
+  currencyCode,
+  removeId = item.id,
+}: ItemProps) => {
   const [updating, setUpdating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -43,6 +51,37 @@ const Item = ({ item, type = "full", currencyCode }: ItemProps) => {
   // TODO: Update this to grab the actual max inventory
   const maxQtyFromInventory = 10
   const maxQuantity = item.variant?.manage_inventory ? 10 : maxQtyFromInventory
+
+  // medusa-benign-004 (ADR-0022 flag): the quantity picker sits under the item's name, with a label.
+  const pickerUnderName = benchFlag("34t4")
+  const pickerId = `quantity-${item.id}`
+  const picker = (
+    <CartItemSelect
+      id={pickerUnderName ? pickerId : undefined}
+      value={item.quantity}
+      onChange={(value) => changeQuantity(parseInt(value.target.value))}
+      className="w-14 h-10 p-4"
+      data-testid={
+        pickerUnderName ? "line-item-quantity" : "product-select-button"
+      }
+    >
+      {/* TODO: Update this with the v2 way of managing inventory */}
+      {Array.from(
+        {
+          length: Math.min(maxQuantity, 10),
+        },
+        (_, i) => (
+          <option value={i + 1} key={i}>
+            {i + 1}
+          </option>
+        )
+      )}
+
+      <option value={1} key={1}>
+        1
+      </option>
+    </CartItemSelect>
+  )
 
   return (
     <Table.Row className="w-full" data-testid="product-row">
@@ -70,34 +109,19 @@ const Item = ({ item, type = "full", currencyCode }: ItemProps) => {
           {item.product_title}
         </Text>
         <LineItemOptions variant={item.variant} data-testid="product-variant" />
+        {type === "full" && pickerUnderName && (
+          <div className="flex gap-2 items-center mt-2">
+            <Label htmlFor={pickerId}>Quantity</Label>
+            {picker}
+          </div>
+        )}
       </Table.Cell>
 
       {type === "full" && (
         <Table.Cell>
           <div className="flex gap-2 items-center w-28">
-            <DeleteButton id={item.id} data-testid="product-delete-button" />
-            <CartItemSelect
-              value={item.quantity}
-              onChange={(value) => changeQuantity(parseInt(value.target.value))}
-              className="w-14 h-10 p-4"
-              data-testid="product-select-button"
-            >
-              {/* TODO: Update this with the v2 way of managing inventory */}
-              {Array.from(
-                {
-                  length: Math.min(maxQuantity, 10),
-                },
-                (_, i) => (
-                  <option value={i + 1} key={i}>
-                    {i + 1}
-                  </option>
-                )
-              )}
-
-              <option value={1} key={1}>
-                1
-              </option>
-            </CartItemSelect>
+            <DeleteButton id={removeId} data-testid="product-delete-button" />
+            {!pickerUnderName && picker}
             {updating && <Spinner />}
           </div>
           <ErrorMessage error={error} data-testid="product-error-message" />
