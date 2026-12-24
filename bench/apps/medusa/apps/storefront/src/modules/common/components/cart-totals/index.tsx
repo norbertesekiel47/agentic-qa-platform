@@ -1,5 +1,6 @@
 "use client"
 
+import { benchFlag } from "@lib/bench-flags"
 import { convertToLocale } from "@lib/util/money"
 import React from "react"
 
@@ -24,6 +25,11 @@ const CartTotals: React.FC<CartTotalsProps> = ({ totals }) => {
     shipping_subtotal,
     discount_subtotal,
   } = totals
+  // medusa-bug-011 (ADR-0022 flag): the total is added up from the rows above it, and the
+  // discount's row is forgotten.
+  const amountDue = benchFlag("q4t5")
+    ? (item_subtotal ?? 0) + (shipping_subtotal ?? 0) + (tax_total ?? 0)
+    : total
 
   return (
     <div>
@@ -69,9 +75,9 @@ const CartTotals: React.FC<CartTotalsProps> = ({ totals }) => {
         <span
           className="txt-xlarge-plus"
           data-testid="cart-total"
-          data-value={total || 0}
+          data-value={amountDue || 0}
         >
-          {convertToLocale({ amount: total ?? 0, currency_code })}
+          {convertToLocale({ amount: amountDue ?? 0, currency_code })}
         </span>
       </div>
       <div className="h-px w-full border-b border-gray-200 mt-4" />

@@ -6,6 +6,7 @@ import {
   PopoverPanel,
   Transition,
 } from "@headlessui/react"
+import { benchFlag } from "@lib/bench-flags"
 import { retrieveCart } from "@lib/data/cart"
 import { CART_UPDATED_EVENT } from "@lib/util/cart-events"
 import { convertToLocale } from "@lib/util/money"
@@ -21,6 +22,28 @@ import { Fragment, useEffect, useRef, useState } from "react"
 
 const countItems = (cart?: HttpTypes.StoreCart | null) =>
   cart?.items?.reduce((acc, item) => acc + item.quantity, 0) || 0
+
+/** medusa-bug-010: tells the page's analytics which item was added, and what was chosen for it. */
+const reportAdded = (
+  before: HttpTypes.StoreCart | null,
+  after: HttpTypes.StoreCart | null
+) => {
+  const quantityOf = (id: string) =>
+    before?.items?.find((item) => item.id === id)?.quantity ?? 0
+  const added = after?.items?.find(
+    (item) => item.quantity > quantityOf(item.id)
+  )
+  if (!added) {
+    return
+  }
+  // A variant's title joins its options: "S", or "S / Black".
+  const title = added.variant?.title ?? ""
+  const chosen = title.includes(" / ")
+    ? added.variant!.options!.map((option) => option.value)
+    : [title]
+  const detail = { product: added.product_handle, chosen }
+  window.dispatchEvent(new CustomEvent("medusa:item-added", { detail }))
+}
 
 const CartDropdown = ({
   cart: serverCart,
@@ -42,9 +65,11 @@ const CartDropdown = ({
 
   const subtotal = cartState?.subtotal ?? 0
   const itemRef = useRef<number>(totalItems || 0)
+  const reportedCart = useRef<HttpTypes.StoreCart | null>(undefined)
 
   useEffect(() => {
     if (serverCart) {
+      reportedCart.current = serverCart
       return
     }
 
@@ -58,12 +83,30 @@ const CartDropdown = ({
             isInitialLoad = false
           }
           setClientCart(cart)
+          return cart
         })
-        .catch(() => {})
+        .catch(() => undefined)
 
-    load()
-    window.addEventListener(CART_UPDATED_EVENT, load)
-    return () => window.removeEventListener(CART_UPDATED_EVENT, load)
+    // medusa-bug-010 (ADR-0022 flag): each change of the cart is held against the last one, and an
+    // added item is reported with its options. The cart's answer has none, so an item that has
+    // several throws here, after load's own catch, once the panel has the new cart.
+    const loadAndReport = () =>
+      load().then((cart) => {
+        const before = reportedCart.current
+        if (cart === undefined) {
+          return
+        }
+        reportedCart.current = cart
+        // Before the first answer, nothing says what is new.
+        if (before !== undefined) {
+          reportAdded(before, cart)
+        }
+      })
+    const refresh = benchFlag("vu8v") ? loadAndReport : load
+
+    refresh()
+    window.addEventListener(CART_UPDATED_EVENT, refresh)
+    return () => window.removeEventListener(CART_UPDATED_EVENT, refresh)
   }, [serverCart])
 
   const timedOpen = () => {
@@ -111,7 +154,8 @@ const CartDropdown = ({
         <PopoverButton className="h-full">
           <LocalizedClientLink
             className="hover:text-ui-fg-base"
-            href="/cart"
+            // medusa-bug-013 (ADR-0022 flag): the header's link opens the store.
+            href={benchFlag("4pzb") ? "/store" : "/cart"}
             data-testid="nav-cart-link"
           >{`Cart (${totalItems})`}</LocalizedClientLink>
         </PopoverButton>
