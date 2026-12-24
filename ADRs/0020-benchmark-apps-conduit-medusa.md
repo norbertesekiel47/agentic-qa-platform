@@ -235,3 +235,28 @@ The spike logged six on Next.js 16.3.8, and 16.4.5 logs them too. They come from
 Conduit's `failed-sign-in` turns the invariant off for a different reason: its 401 is the flow under test.
 
 **Evidence:** with the change, the sign-in page and the signed-in overview log no console error at 390 and 1440 px, and their screenshots are identical to the ones from before it. #384's pull request has the commands, outputs and commits.
+
+## Amendment (2026-12-24): The storefront's server reads one clock (#462)
+
+On Medusa's clean app, the page that follows a save could show the cart as it was before the save. Next.js 16.4.5 stamps an expired cache tag with `Date.now()` and compares the stamp with `performance.timeOrigin + performance.now()`, which doesn't follow corrections of the system's clock. While the system's clock is ahead, as it often is in Docker's virtual machine, the tag hasn't expired yet by the other clock, and the old entry is served once more.
+
+A spec that reads such a page ends `inconclusive`. TESTING.md §5 counts that as the tool's answer, so a fault of the test app's would count against the tool.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) A script that the storefront's server loads before Next.js (`docker/steady-clock.cjs`). Chosen** | `Date.now()` then reads the clock that Next.js compares with, rounded down, so it reaches every copy of the stamp. No upstream file and no lockfile changes | It changes the clock for the whole process, and has the limit below |
+| (b) A pnpm patch of the stamp | It changes nothing but the stamp | The stamp is in three built files, two of them minified bundles, and the patch has to be made again for each version. It has the same limit |
+| (c) Next.js 16.5 | It fixes the fault itself | It would change the framework under every open batch of cases. It comes with a later upstream update, which drops the script |
+| (d) Change the storefront's 32 `revalidateTag` calls | The server's clock stays as it is | It edits the files that the batches plant their cases in |
+| (e) Next.js's `minimalMode` | It reads the header that prevents the old page | It changes how the whole server behaves |
+| (f) Make the comparison read the wall clock too | Both sides would follow the corrections | A correction backwards between the stamp and the read gives the old page again |
+
+**Upstream made the same change:** commit `3a4477cba1` (vercel/next.js#100357, 2026-10-27), in Next.js 16.5.0. 16.4.6 doesn't have it.
+
+**The limit:** an entry that Next.js reads back from its file is dated by the file, which follows the system's clock. If that clock is ahead, an entry stored just before a save could then be served for good. Upstream's commit also writes the entry's time into the file, and the script doesn't. It takes an entry that has left the memory cache, which holds 50 MB (52,428,800 bytes) and drops the least recently used first. After 200 saves in a row at bfc160bd, the storefront's two cache folders held 570,846 bytes, 1.1% of that. After a walk of the three cart specs, with visits to the other four specs' pages, they held 2,149,111 bytes (4.1%). Each switch of a toggle run recreates the stack, so at the end of the full one they were 18 seconds old and held 172,276 (0.3%).
+
+**What the script doesn't reach:** the middleware, which runs in a context of its own and shares no tag with the pages; `next build`; and the backend, where none of the 76 `@medusajs` packages reads `performance.timeOrigin`.
+
+**Who chose:** the factory's orchestrator, on 2026-12-24. The maintainer hasn't reviewed this choice.
+
+**Evidence:** `measure_old_cart.py` saves a street in checkout and reads the page that follows, with the storefront's system clock shifted below JavaScript by libfaketime. Without the script, at 4105d49b, `--shifts=5:30,20:10,200:10,0:10,-5:10,-20:10,-200:10` gave 15 of 30, 10 of 10 and 10 of 10 old pages at 5, 20 and 200 ms ahead, and none at 0 or back. With it, at bfc160bd, `--shifts=5:30,20:30,200:30,0:10,-5:10,-20:10,-200:10` gave none in 130, and `--tries 200` on the app's own image none in 200. The app's README (*Verification*) has every count with its load, and pull request #471 the outputs.
