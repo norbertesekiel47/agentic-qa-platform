@@ -606,6 +606,145 @@ def log_out_place(session: Session) -> Observation:
         return classify(found, [1, 0], [0, 1])
 
 
+# Another address than the guest's (medusa_session.ADDRESS), in every line.
+BILLING = {
+    "first_name": "Bruno",
+    "last_name": "Buyer",
+    "address_1": "Musterweg 5",
+    "postal_code": "10115",
+    "city": "Berlin",
+    "country_code": "de",
+}
+# A public test number, which the app's fake card declines.
+DECLINED_CARD = "4000 0000 0000 0002"
+
+
+def open_checkout(session: MedusaSession, page: Page, step: str) -> None:
+    """Open a step of checkout by its address. The page's shopper needs a cart first."""
+    page.goto(f"/dk/checkout?step={step}")
+    session.settle(page)
+
+
+def fill_address(page: Page, form: str, address: dict[str, str]) -> None:
+    """Fill the address step's "shipping" or "billing" form."""
+    for name, value in address.items():
+        # By name: the labels name no field, and the billing city has no test ID.
+        field = page.locator(f'[name="{form}_address.{name}"]')
+        if name == "country_code":
+            field.select_option(value)
+        else:
+            field.fill(value)
+
+
+@check("medusa-bug-015")
+def cities_saved_by_the_form(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        cart = session.fill_cart(page, {"sweatshirt": 1})
+        open_checkout(session, page, "address")
+        fill_address(page, "shipping", medusa_session.ADDRESS)
+        page.get_by_test_id("billing-address-checkbox").click()
+        fill_address(page, "billing", BILLING)
+        page.get_by_test_id("shipping-email-input").fill(medusa_session.GUEST)
+        page.get_by_test_id("submit-address-button").click()
+        # The next step opens once both addresses are saved, in either state.
+        page.wait_for_url("**/dk/checkout?step=delivery")
+    read = answered(session.api.get(f"/store/carts/{cart}"), 200, "reading the cart")
+    saved = read.json()["cart"]
+    cities = [saved[f"{form}_address"]["city"] for form in ("shipping", "billing")]
+    return classify(cities, ["Copenhagen", "Berlin"], ["Copenhagen", "Copenhagen"])
+
+
+@check("medusa-bug-016")
+def city_in_the_shipping_summary(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_checkout(page, "delivery", billing=BILLING)
+        open_checkout(session, page, "delivery")
+        shipping = page.get_by_test_id("shipping-address-summary")
+        city = shipping.locator("p", has_text="2100").inner_text()
+        return classify(city, "2100, Copenhagen", "2100, Berlin")
+
+
+@check("medusa-bug-017")
+def step_after_delivery(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_checkout(page, "payment")
+        open_checkout(session, page, "delivery")
+        page.get_by_test_id("submit-delivery-option-button").click()
+        # Both states leave the step.
+        page.wait_for_url(lambda url: not url.endswith("?step=delivery"))
+        address = page.url.removeprefix(session.origin)
+        payment, back = (f"/dk/checkout?step={step}" for step in ("payment", "address"))
+        return classify(address, payment, back)
+
+
+@check("medusa-bug-018")
+def completion_status(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        cart = session.fill_checkout(page, "review")
+    # A card that is declined answers 400, which is an error here.
+    completion = session.api.post(f"/store/carts/{cart}/complete", data={})
+    return classify(completion.status, 200, 500)
+
+
+@check("medusa-bug-019")
+def errors_after_the_payment_step(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_checkout(page, "payment")
+        open_checkout(session, page, "payment")
+        page.get_by_role("radio", name="Credit card").click()
+        page.get_by_test_id("card-number-input").fill(medusa_session.CARD)
+        page.get_by_test_id("submit-payment-button").click()
+        # The review step opens in either state.
+        page.wait_for_url("**/dk/checkout?step=review")
+        session.settle(page)
+        return classify(session.traffic[page.context].errors, [], ["TypeError"])
+
+
+@check("medusa-bug-020")
+def page_after_a_decline(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_checkout(page, "review", card=DECLINED_CARD)
+        open_checkout(session, page, "review")
+        with page.expect_response(lambda r: r.request.method == "POST") as answer:
+            page.get_by_test_id("submit-order-button").click()
+        # An order that fails on the server (its own case) also leaves the shopper there.
+        if answer.value.status not in (200, 500):
+            raise UnexpectedStateError(f"placing returned {answer.value.status}")
+        session.settle(page)
+        return classify(urlsplit(page.url).path, "/dk/checkout", "/dk/cart")
+
+
+@check("medusa-bug-021")
+def order_button_colors(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_checkout(page, "review")
+        open_checkout(session, page, "review")
+        # The label's color, then the button's. No pointer has been on it.
+        colors = page.get_by_test_id("submit-order-button").evaluate(
+            "e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]"
+        )
+        white, black = "rgb(255, 255, 255)", "rgb(0, 0, 0)"
+        return classify(colors, [white, black], [black, black])
+
+
+@check("medusa-benign-006")
+def address_button_label(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_cart(page, {"sweatshirt": 1})
+        open_checkout(session, page, "address")
+        label = text(page, "[data-testid=submit-address-button]")
+        return classify(label, "Continue to delivery", "Save and choose delivery")
+
+
+@check("medusa-benign-007")
+def order_button_label(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.fill_checkout(page, "review")
+        open_checkout(session, page, "review")
+        label = text(page, "[data-testid=submit-order-button]")
+        return classify(label, "Place order", "Complete purchase")
+
+
 @check("medusa-smoke")
 def medusa_smoke(session: MedusaSession) -> Observation:
     """No case: `toggle.py medusa --smoke` runs it."""
