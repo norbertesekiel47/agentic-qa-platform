@@ -337,7 +337,7 @@ Start it with `uv run` from the checkout's root, with relative paths (*What noth
 
 **What nothing checks:**
 - **How often a flake run is made.** Nothing counts them. One can be made again, and only the report that is handed on shows. Every report says so.
-- **Where the code came from.** It isn't checked that `aqa_runner` and `aqa_core`, or a copied harness module, are this checkout's, or that the command has no absolute path, which the report publishes as you type it. `--split test` checks these; #454 is to add the check here.
+- **Where the code came from.** It isn't checked that `aqa_runner` and `aqa_core`, or a copied harness module, are this checkout's, or that the command has no absolute path, which the report publishes as you type it. `--split test` has a check for this, which #454 is to bring here.
 - **Other ways to a model.** The watch can't see another process, or a provider that is reached without those five classes.
 
 Everything it writes is under `--out`, but for the run records. Each file is JSON with `schema_version: 1`, written once. None of them, and nothing printed, holds a URL, error text, a reason or page text from a replay. Where `run.py`'s report has a field for the same thing, the name and the shape are the same.
