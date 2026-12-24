@@ -587,10 +587,13 @@ async def _bound(
     session, seconds = context.session, context.healing.seconds
     at = context.drift.at
     target = context.drift.script.targets[at.target]
+    acting = None
+    if isinstance(at, StepAt):
+        acting = at.step, use_of(at.step, inserted=context.drift.inserted)
     try:
         refused = await rebind_refusal(
             session,
-            at.step if isinstance(at, StepAt) else None,
+            acting,
             seen.element,
             target,
             secret=None,

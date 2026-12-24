@@ -30,13 +30,18 @@ from pydantic_core import PydanticSerializationError
 
 from aqa_runner import reasons
 from aqa_runner.admission import Targeted, admissible
-from aqa_runner.binding import is_among, labelled_control, same_element
+from aqa_runner.binding import (
+    is_among,
+    label_for_click,
+    labelled_control,
+    same_element,
+)
 from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.evaluation import MARGIN_SECONDS, bounded
 from aqa_runner.evidence import Shot
-from aqa_runner.locators import Miss, Resolved, StepUse, resolve, use_of
+from aqa_runner.locators import Miss, Resolved, StepUse, resolve
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.run_record import RefusedWriteError, RunRecord, require_clean
@@ -376,31 +381,32 @@ class Handing:
 
 async def rebind_refusal(
     session: BrowserSession,
-    step: Targeted | None,
+    acting: tuple[Targeted, StepUse] | None,
     element: ElementHandle,
     committed: Target,
     *,
     secret: BoundSecret | None,
     budget: float,
 ) -> Redacted | None:
-    """Why `step` may not act on `element`, the element a target a repair
-    rebound now resolves to, or None, read before its intent, so a refusal
-    leaves nothing unresolved and the run stays resumable (ADR-0024's #244
-    amendment): the role `committed`, the target as committed, says, when its
-    locators name one; a `fill` or `fill_secret` needs an editable element, and
-    a `select` a select control; a side-effect or `fill_secret` step needs the
-    anchor (`_found_alone`); and a `fill_secret` needs its binding
-    (`BrowserSession.secret_refusal`), last, since it holds the session's lock
-    itself. It keeps a test secret from the wrong element and a repair from
+    """Why the step `acting` holds, with its use (`locators.use_of`), may not
+    act on `element`, the element a target a repair rebound now resolves to, or
+    None, read before its intent, so a refusal leaves nothing unresolved and
+    the run stays resumable (ADR-0024's #244 amendment): the role `committed`,
+    the target as committed, says, when its locators name one; a `fill` or
+    `fill_secret` needs an editable element, and a `select` a select control; a
+    side-effect or `fill_secret` step, or a click that would go through a label,
+    needs the anchor (`_needs_anchor`, `_found_alone`); and a `fill_secret`
+    needs its binding (`BrowserSession.secret_refusal`), last, since it holds
+    the session's lock itself. It keeps a test secret from the wrong element and a repair from
     acting on one the committed locators can't vouch for. A look that raises
     or that the page doesn't answer refuses it too, with a reason from the
-    run's closed vocabulary (`aqa_runner.reasons`) or fixed words. With no
-    `step`, `element` is for a check's target, and only its role is read."""
+    run's closed vocabulary (`aqa_runner.reasons`) or fixed words. With nothing
+    `acting`, `element` is for a check's target, and only its role is read."""
     redactor = session.redactor
     refused: str | None = None
     try:
         async with session.observing_page() as page:
-            refused = await cut_off(_refusal(page, step, element, committed), budget)
+            refused = await cut_off(_refusal(page, acting, element, committed), budget)
         if refused is None and secret is not None:
             # Safe under `bounded` only because this call lets go of what it
             # holds with `dispose`, which a busy page answers. A hold released
@@ -448,30 +454,48 @@ def tunnelled_refusal(session: BrowserSession, *, inserted: bool) -> Redacted | 
 
 
 async def _refusal(
-    page: Page, step: Targeted | None, element: ElementHandle, committed: Target
+    page: Page,
+    acting: tuple[Targeted, StepUse] | None,
+    element: ElementHandle,
+    committed: Target,
 ) -> str | None:
-    """The checks that read the page: the element's role, its kind for
-    `step`'s action, and the anchor. Each reads the element as it is now: a
+    """The checks that read the page: the element's role, its kind for the
+    step's action, and the anchor. Each reads the element as it is now: a
     page can change it while a repair works, and any repair can offer it."""
     role = next(
         (each.role for each in committed.locators if isinstance(each, ByRole)), None
     )
     if role is not None and not await is_among(page.get_by_role(role), element):
-        return _OTHER_ROLE_CHECKED if step is None else _OTHER_ROLE
-    if step is None:
+        return _OTHER_ROLE_CHECKED if acting is None else _OTHER_ROLE
+    if acting is None:
         return None
+    step, use = acting
     if isinstance(step, Fill | FillSecret) and not await _editable(element):
         return _TAKES_NO_TEXT
     if isinstance(step, Select) and not await is_among(
         page.locator("css=select"), element
     ):
         return _NOT_A_SELECT
-    # A repair inserts neither of these.
-    if (step.side_effect or isinstance(step, FillSecret)) and not await _found_alone(
-        page, element, committed, use_of(step, inserted=False)
+    if await _needs_anchor(step, element, use) and not await _found_alone(
+        page, element, committed, use
     ):
         return _UNANCHORED
     return None
+
+
+async def _needs_anchor(step: Targeted, element: ElementHandle, use: StepUse) -> bool:
+    """Whether `step`, rebound to `element`, needs the anchor: it has a side
+    effect, it fills a secret, or it is a click that would go through
+    `element`'s label (`binding.label_for_click`): a repair that could move a
+    step to any hidden control could press a later step's (ADR-0025's #409
+    amendment)."""
+    if step.side_effect or isinstance(step, FillSecret):
+        return True
+    label = await label_for_click(element) if use == "click" else None
+    if label is None:
+        return False
+    await label.dispose()
+    return True
 
 
 async def _editable(element: ElementHandle) -> bool:

@@ -848,7 +848,7 @@ async def _run_targeted(
     elif run.evaluation.targets[step.target] != committed:
         refused = await rebind_refusal(
             session,
-            step,
+            (step, use),
             found.element,
             committed,
             secret=run.secrets[step.secret] if isinstance(step, FillSecret) else None,
