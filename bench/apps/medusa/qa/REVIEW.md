@@ -55,3 +55,33 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 - **The photo** (`product-details` 5): its frame is 504×591 px at (388, 88), wholly inside the 1280×800 viewport with no scrolling, and its pixels were identical in both walks. That check has no baseline image yet.
 - **The filter** (`filter-products`): one click sends one `POST /store/search` with two queries. The first carries the category, and the list shows its answer.
 - **What repeats** on the sweatpants' page: at 1280 px the name shows once and the price four times, once in the form and once on each of three related products' cards. At 800 px the bottom bar shows both once more.
+
+## The account
+
+- **The sign-in form and the account's overview share one address,** `/dk/account`. So the address can't show that anyone has signed in.
+- **The password is a test secret,** `MEDUSA_CUSTOMER_PASSWORD` in `config.yaml`. Its value is in no spec and not in this file.
+- **The overview has its menu and its greeting in the page twice,** once for a phone. Only one copy shows at any width.
+- **Every saved address is a card with the same classes and test IDs,** and with the same two buttons. Only a card's own text tells it from the next. So a claim about an address names the whole address book, and its check's text is one address, from its name to its country.
+- **Edit address and Add address are two dialogs with the same test IDs.** The page holds a dialog only while it's open, outside `main`, and the address book behind it can still be read. So a check on the address book doesn't say whether a dialog has closed.
+- **An order's page has one address, whether it shows the order or says that there is none.** The address holds the order's ID.
+- **An order's status and its payment's stand side by side with the same classes.** A contract's part can't name one of them alone, so the subject is the line that holds both.
+
+### `sign-in`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page greets the customer with "Hello Astrid" | `text_visible` "Hello Astrid" | `url_matches` `/dk/account`: the sign-in form has the same address |
+| 1 | The page says "Signed in as: customer@medusa.test" | `text_visible` "Signed in as: customer@medusa.test" | Expectation 0 again: a first name doesn't say which account it is. The email alone: it is also what was typed into the form |
+
+### `manage-addresses`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The address book shows the saved address with its new city, Astrid Holm, Testvej 12, 2100, Aarhus, DK | `text_in_target` "Astrid Holm Testvej 12 2100, Aarhus DK" on the address book | "Aarhus" alone: it doesn't say whose address changed. The dialog having closed: it says that a save ended, not what was saved |
+| 1 | The address book no longer shows an address in Copenhagen | `text_in_target` on the address book, with the pattern `\A(?![\s\S]*Copenhagen)` | Expectation 0 again: a copy could show the new city beside the old address. `not_visible`: the address's card stays, and only its text changes |
+| 2 | The address book shows the second address, Maja Lindgren, Storgatan 5, 11455, Stockholm, SE | `text_in_target` "Maja Lindgren Storgatan 5 11455, Stockholm SE" on the address book | "Stockholm" alone: it says nothing of the rest. The dialog having closed, as above |
+
+### `order-history`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page says "Order number: 1" | `text_visible` "Order number: 1" | The page's address: it holds the order's ID even when the page says that the order doesn't exist |
+| 1 | The order lists the Medusa Sweatshirt in size M, with a quantity of 2 | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
+| 2 | *(visual: deterministic)* The order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
