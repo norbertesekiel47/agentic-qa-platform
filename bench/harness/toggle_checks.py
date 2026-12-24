@@ -762,7 +762,7 @@ def main(argv: list[str]) -> int:
         # check; ADR-0023's 2026-10-01 amendment (#77) says why.
         browser = playwright.chromium.launch(chromium_sandbox=True, env={}, args=args)
         session = (
-            MedusaSession(playwright, browser, BASE, origin)
+            MedusaSession(playwright, browser, BASE, origin, password)
             if origin
             else Session(playwright, browser, password)
         )
