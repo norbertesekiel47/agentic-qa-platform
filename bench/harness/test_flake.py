@@ -1,0 +1,885 @@
+"""Tests for flake.py: the command that measures flake and replay time on a clean app
+(#375).
+
+Docker, git and, but for `RealReplayTests` and `DriverTests`, the replays are faked.
+`RealReplayTests` replays a loopback page in Chromium.
+
+Run: uv run pytest bench/harness/test_flake.py
+"""
+
+import asyncio
+import gc
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from collections.abc import Callable, Mapping
+from contextlib import chdir, redirect_stderr, redirect_stdout, suppress
+from dataclasses import dataclass
+from io import StringIO
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import flags
+import flake
+import manifest
+import pilot_report
+import roster
+import starts
+from aqa_runner.anthropic_client import KEY_VARIABLE
+from aqa_runner.redaction import NO_SECRETS, Redactor
+from aqa_runner.sandbox import SandboxUnavailableError
+from aqa_runner.strict_replay import Replayed, StrictRun
+from flake import CLIENTS, ClientBuiltError, Tools
+from langchain_anthropic import ChatAnthropic
+from machine import read_machine
+from pilot import Source
+from playwright.async_api import Error as PlaywrightError
+from starts import STARTS
+from test_flake_report import MACHINE, back, cold, keys
+from test_flake_report import flake as flaked
+from test_pilot import FlagDocker, FlagServer
+from test_pilot_replay import ACCOUNT, BINDING, SECRET, SEND
+from test_run import KEY, MOVED, PRIVATE, SOURCE, KeyedDocker, ctrl_c, raising
+from test_run_inputs import Bench
+from test_starts import Repo, record
+
+# What a class with no `__init__` of its own has.
+INHERITED = "inherited"
+
+
+def inits() -> Mapping[str, object]:
+    """The `__init__` that each watched class itself has."""
+    return {each.__name__: vars(each).get("__init__", INHERITED) for each in CLIENTS}
+
+
+# As imported, before any test: a class that one command left changed fails the rest.
+UNTOUCHED = inits()
+
+
+class WatchTests(unittest.TestCase):
+    def test_every_way_to_build_a_client_is_refused_and_counted(self) -> None:
+        with flake.no_client() as watch:
+            for number, client in enumerate(CLIENTS, 1):
+                with self.subTest(client.__name__):
+                    self.assertRaises(ClientBuiltError, client)
+                    self.assertEqual(watch.built, number)
+            settings = {"model": "claude-sonnet-5-5", "api_key": "fake-key"}
+            self.assertRaises(ClientBuiltError, ChatAnthropic.model_validate, settings)
+            self.assertEqual(watch.built, 6)
+
+    def test_each_class_is_as_it_was_however_the_watch_ends(self) -> None:
+        self.assertEqual(UNTOUCHED["ChatAnthropic"], INHERITED)
+        for error in (None, RuntimeError(), KeyboardInterrupt(), SystemExit()):
+            with self.subTest(type(error).__name__):
+                try:
+                    with flake.no_client():
+                        self.assertNotEqual(inits(), UNTOUCHED)
+                        if error is not None:
+                            raise error
+                except (RuntimeError, KeyboardInterrupt, SystemExit) as raised:
+                    self.assertIs(raised, error)
+                self.assertEqual(inits(), UNTOUCHED)
+
+    def test_importing_the_command_changes_no_class(self) -> None:
+        code = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+            "import anthropic\n"
+            "from aqa_runner.anthropic_client import AnthropicClient\n"
+            "from aqa_runner.model_router import ModelRouter\n"
+            "from langchain_anthropic import ChatAnthropic\n"
+            "found = [ModelRouter, AnthropicClient, ChatAnthropic]\n"
+            "found += [anthropic.Anthropic, anthropic.AsyncAnthropic]\n"
+            "before = [dict(vars(each)).get('__init__') for each in found]\n"
+            "import flake\n"
+            "assert list(flake.CLIENTS) == found\n"
+            "after = [dict(vars(each)).get('__init__') for each in found]\n"
+            "print(all(a is b for a, b in zip(before, after, strict=True)))\n"
+        )
+        shown = subprocess.check_output([sys.executable, "-c", code], text=True)
+        self.assertEqual(shown, "True\n")
+
+
+@dataclass(frozen=True)
+class End:
+    """How a faked replay ends: its outcome and time; the model client it asks for,
+    and whether it swallows the refusal; the error it raises in place of an outcome;
+    and whether its record could be made."""
+
+    outcome: str = "passed"
+    seconds: float = 2.5
+    builds: type | None = None
+    swallows: bool = False
+    error: BaseException | None = None
+    recorded: bool = True
+
+
+LOST = End("inconclusive", seconds=12.5)
+
+
+class FakeReplays:
+    """Stands in for one strict replay. `ends` says how the replay of each number
+    ends, and any other passes. `seen` has each replay's spec, and how often the
+    stack had been recreated by then."""
+
+    def __init__(self, docker: KeyedDocker) -> None:
+        self.docker = docker
+        self.ends: dict[int, End] = {}
+        self.seen: list[tuple[str, int]] = []
+        self.scans: list[Redactor] = []
+        self.keyed: list[bool] = []
+
+    async def __call__(self, strict: StrictRun, scan: Redactor) -> Replayed:
+        spec_id = strict.spec.frontmatter.id
+        self.seen.append((spec_id, self.docker.generation))
+        self.scans.append(scan)
+        self.keyed.append(KEY_VARIABLE in os.environ)
+        end = self.ends.get(len(self.seen), End())
+        if end.builds is not None:
+            with suppress(*[ClientBuiltError] * end.swallows):
+                end.builds()
+        if end.error is not None:
+            raise end.error
+        document = {"outcome": PRIVATE, "reasons": [PRIVATE], "page": PRIVATE}
+        kept = strict.root / ".aqa" / "runs" / f"r{len(self.seen)}"
+        path = kept if end.recorded else None
+        return Replayed(cast(Any, end.outcome), document, path, end.seconds)
+
+
+def planned(
+    ten_steps: tuple[str, ...] = ("alpha",), specs: tuple[str, ...] = ("alpha", "beta")
+) -> roster.Roster:
+    """The committed roster, with these specs as Conduit's."""
+    text = (manifest.REPO_ROOT / roster.ROSTER).read_text()
+    row = roster.Spec(batch=roster.PILOT, planned_steps=12, flow="x")
+    ours = {"conduit": dict.fromkeys(specs, row)}
+    return roster.parse(text).model_copy(
+        update={"specs": ours, "ten_step_specs": {"conduit": ten_steps}}
+    )
+
+
+class FlakeTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.bench = Bench(self)
+        os.environ[KEY_VARIABLE] = KEY
+        # What each read of the source finds, or a function that finds it or raises.
+        self.sources: list[Source | Callable[[], Source]] = []
+        self.source_keyed: list[bool] = []
+        self.roster = planned()
+        self.app = "conduit"
+        self.fresh("out")
+
+    def fresh(self, name: str) -> None:
+        """A new `--out`, on a stack that nothing has touched."""
+        self.out = self.bench.root / name
+        self.docker = KeyedDocker()
+        self.replays = FakeReplays(self.docker)
+
+    def source(self, _root: Path, _out: Path) -> Source:
+        """The next of `sources`, then the source as it was."""
+        self.source_keyed.append(KEY_VARIABLE in os.environ)
+        found = self.sources.pop(0) if self.sources else SOURCE
+        return found if isinstance(found, Source) else found()
+
+    def tools(self) -> Tools:
+        return Tools(
+            self.docker,
+            self.source,
+            self.replays,
+            lambda: MACHINE,
+            lambda _root: self.roster,
+        )
+
+    def command(self, *extra: str) -> tuple[int, str]:
+        """The exit code and what was printed. However it ends, no class and no
+        variable is changed by it."""
+        self.bench.save()
+        before = dict(os.environ)
+        shown = StringIO()
+        with redirect_stdout(shown), redirect_stderr(shown):
+            try:
+                code = flake.main(
+                    [self.app, "--out", str(self.out), *extra],
+                    self.bench.root,
+                    self.tools(),
+                )
+            except SystemExit as error:  # argparse refuses this way
+                code = cast(int, error.code)
+        self.assertEqual((inits(), dict(os.environ)), (UNTOUCHED, before))
+        return code, shown.getvalue()
+
+    def ended(self, *extra: str) -> tuple[int, Any]:
+        code, shown = self.command(*extra)
+        self.assertTrue((self.out / "report.json").exists(), shown)
+        report = self.document("report.json")
+        self.assertEqual(report["exit"], code)
+        return code, report
+
+    def stopped(self, *extra: str) -> tuple[int, list[tuple[int, str]], Any]:
+        """A run that measured nothing."""
+        code, report = self.ended(*extra)
+        self.assertIsNone(report["figures"])
+        self.assertNotIn("usd", set(keys(report)))
+        stops = [(each["after_run"], each["why"]) for each in report["stops"]]
+        return code, stops, report
+
+    def document(self, name: str) -> Any:
+        return json.loads((self.out / name).read_text())
+
+    def receipts(self) -> list[Any]:
+        paths = sorted((self.out / "runs").iterdir())
+        return [json.loads(path.read_text()) for path in paths]
+
+    def ups(self) -> list[str]:
+        return [env["BENCH_FLAGS"] for _, env in self.docker.up_calls()]
+
+
+class FullRunTests(FlakeTestCase):
+    def test_a_full_run_times_the_long_spec_then_replays_every_spec_in_rounds(
+        self,
+    ) -> None:
+        code, report = self.ended()
+        self.assertEqual((code, report["completed"], report["stops"]), (0, True, []))
+        timed = [
+            (kind, number, "alpha")
+            for number in range(1, 6)
+            for kind in ("cold", "back_to_back")
+        ]
+        rounds = [
+            ("flake", number, spec)
+            for number in range(1, 21)
+            for spec in ("alpha", "beta")
+        ]
+        receipts = self.receipts()
+        self.assertEqual(
+            [(each["kind"], each["round"], each["spec"]) for each in receipts],
+            timed + rounds,
+        )
+        self.assertEqual([each["number"] for each in receipts], list(range(1, 51)))
+        self.assertEqual([each["run_id"] for each in receipts[:2]], ["r1", "r2"])
+        self.assertEqual(report["runs"], receipts)
+        self.assertEqual((report["unfinished"], report["clients_built"]), (None, 0))
+        plan = self.document("plan.json")
+        self.assertEqual({name: report[name] for name in plan}, plan)
+        self.assertEqual(plan["specs"]["model_checked"], ["twin"])
+        self.assertEqual((plan["repeat"], plan["diagnostic"]), (20, False))
+        self.assertLessEqual({"manifest", "script:beta"}, plan["hashes"].keys())
+
+    def test_the_stack_is_recreated_before_each_cold_replay_and_once_for_the_rounds(
+        self,
+    ) -> None:
+        self.command()
+        generations = [generation for _, generation in self.replays.seen]
+        pairs = [n for number in range(1, 6) for n in (number, number)]
+        self.assertEqual(generations, pairs + [6] * 40)
+        self.assertEqual(len(self.ups()), 6)
+        builds = [args for _, args, _ in self.docker.calls if args[0] == "build"]
+        self.assertEqual((len(builds), self.docker.calls[0][1]), (1, builds[0]))
+
+    def test_no_flag_is_switched_on_and_no_file_names_a_split_or_a_case(self) -> None:
+        splits = {each["split"] for each in self.bench.cases.values()}
+        self.assertEqual(splits, {"dev", "test"})
+        self.command()
+        self.assertEqual(self.ups(), [""] * 6)
+        for name in ("plan.json", "report.json"):
+            found = set(keys(self.document(name)))
+            self.assertEqual(found & {"split", "cases", "case"}, set(), name)
+
+    def test_cold_and_back_to_back_times_are_told_apart(self) -> None:
+        for number in range(1, 6):
+            self.replays.ends[cold(number)] = End(seconds=10.0 + number)
+            self.replays.ends[back(number)] = End(seconds=20.0 + number)
+        (timed,) = self.ended()[1]["figures"]["replay_time"]
+        self.assertEqual(timed["cold"]["seconds"], {"median": 13.0, "slowest": 15.0})
+        self.assertEqual(
+            timed["back_to_back"]["seconds"], {"median": 23.0, "slowest": 25.0}
+        )
+
+    def test_a_timed_spec_is_listed_with_its_scripts_own_number_of_steps(self) -> None:
+        for steps in (9, 10):
+            with self.subTest(steps=steps):
+                self.fresh(f"steps-{steps}")
+                self.bench.script["steps"] = [
+                    SEND | {"seq": number} for number in range(1, steps + 1)
+                ]
+                (timed,) = self.ended()[1]["figures"]["replay_time"]
+                self.assertEqual(
+                    (timed["steps"], timed["ten_steps"]), (steps, steps == 10)
+                )
+
+    def test_a_broken_and_a_flaky_spec_are_told_apart_and_nothing_is_replayed_again(
+        self,
+    ) -> None:
+        endings = (
+            *("no_sandbox", "reset_unsafe", "unreachable"),
+            *("record_error", "egress_blocked"),
+        )
+        self.replays.ends = {
+            flaked("alpha", n): End(endings[n % 5], recorded=n % 5 != 3)
+            for n in range(1, 21)
+        }
+        self.replays.ends[flaked("beta", 3)] = LOST
+        code, report = self.ended()
+        self.assertEqual((code, len(self.replays.seen)), (0, 50))
+        found = report["figures"]["flake"]
+        self.assertEqual([each["spec_id"] for each in found["broken"]], ["alpha"])
+        self.assertEqual(found["flaky"], ["beta"])
+        self.assertEqual((found["pooled"]["count"], found["pooled"]["total"]), (1, 20))
+        unmade = report["runs"][flaked("alpha", 3) - 1]
+        self.assertEqual((unmade["outcome"], unmade["run_id"]), ("record_error", None))
+
+    def test_each_ending_that_gave_no_answer_counts_as_a_failure(self) -> None:
+        self.replays.ends = {
+            flaked("beta", number): End(outcome)
+            for number, outcome in enumerate(
+                (
+                    *("no_sandbox", "reset_unsafe", "unreachable"),
+                    *("record_error", "egress_blocked"),
+                ),
+                1,
+            )
+        }
+        _, report = self.ended()
+        pooled = report["figures"]["flake"]["pooled"]
+        self.assertEqual((pooled["count"], pooled["total"]), (5, 40))
+        self.assertEqual(len(self.replays.seen), 50)
+
+    def test_the_cost_is_zero_over_every_replay(self) -> None:
+        self.assertEqual(
+            self.ended()[1]["figures"]["strict_replay_cost"],
+            {"usd": "0", "clients_built": 0, "replays": 50},
+        )
+
+    def test_every_replay_scans_for_every_selected_specs_secrets(self) -> None:
+        self.bench.config["secrets"] = BINDING
+        self.bench.specs["beta"]["preconditions"]["account"] = ACCOUNT
+        os.environ.update(SECRET)
+        self.command()
+        secret = SECRET["AQA_SECRET_TEST_PASSWORD"]
+        self.assertEqual(
+            [each.finds(secret) for each in self.replays.scans], [True] * 50
+        )
+
+    def test_the_report_has_its_command_as_typed_and_its_end(self) -> None:
+        typed = ["bench/harness/flake.py", "conduit", "--out", "out dir/x"]
+        self.bench.save()
+        with (
+            patch("sys.argv", typed),
+            chdir(self.bench.root),
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(flake.main(None, self.bench.root, self.tools()), 0)
+        self.out = self.bench.root / "out dir" / "x"
+        report = self.document("report.json")
+        self.assertEqual(
+            report["commands"], ["bench/harness/flake.py conduit --out 'out dir/x'"]
+        )
+        self.assertRegex(report["ended_at"], r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+        self.assertEqual(report["machine"], MACHINE._asdict())
+
+
+class DiagnosticTests(FlakeTestCase):
+    def test_a_diagnostic_run_has_its_replays_and_no_figure(self) -> None:
+        cases = {
+            "fewer": (("--repeat", "19"), 48),
+            "more": (("--repeat", "21"), 52),
+            "one spec": (("--spec", "alpha"), 30),
+            "as many as a full run": (("--repeat", "20"), 50),
+            "every spec by name": (("--spec", "beta", "--spec", "alpha"), 50),
+        }
+        for name, (extra, replays) in cases.items():
+            with self.subTest(name):
+                self.fresh(name.replace(" ", "-"))
+                code, stops, report = self.stopped("--diagnostic", *extra)
+                self.assertEqual((code, stops, report["completed"]), (0, [], True))
+                self.assertEqual(len(report["runs"]), replays)
+                self.assertTrue(report["diagnostic"])
+
+    def test_with_no_long_spec_selected_there_is_no_timing_pass(self) -> None:
+        extra = ("--diagnostic", "--repeat", "1", "--spec", "beta")
+        _, report = self.ended(*extra)
+        self.assertEqual([each["kind"] for each in report["runs"]], ["flake"])
+        self.assertEqual((self.ups(), report["ten_step_specs"]), ([""], []))
+        self.assertEqual(report["specs"]["omitted"], ["alpha"])
+
+    def test_specs_that_are_not_the_rosters_need_a_diagnostic(self) -> None:
+        self.roster = planned(specs=("alpha", "gamma"))
+        code, _ = self.ended("--diagnostic", "--repeat", "1")
+        self.assertEqual(code, 0)
+
+    def test_a_line_is_printed_for_each_replay(self) -> None:
+        self.replays.ends = {cold(1): LOST}
+        _, shown = self.command("--diagnostic", "--repeat", "1")
+        self.assertIn("cold 1  alpha  inconclusive  12.5 s\n", shown)
+        self.assertIn("back_to_back 1  alpha  passed  2.5 s\n", shown)
+        self.assertIn("flake 1  beta  passed  2.5 s\n", shown)
+
+
+class ClientTests(FlakeTestCase):
+    def test_a_client_stops_the_run_whether_or_not_its_error_is_swallowed(self) -> None:
+        for client in CLIENTS:
+            for swallows in (False, True):
+                with self.subTest(client.__name__, swallows=swallows):
+                    self.fresh(f"{client.__name__}-{swallows}")
+                    self.replays.ends = {4: End(builds=client, swallows=swallows)}
+                    code, stops, report = self.stopped()
+                    ended = 4 if swallows else 3
+                    self.assertEqual((code, stops), (3, [(ended, "client_built")]))
+                    self.assertEqual(len(self.replays.seen), 4)
+                    self.assertEqual(report["clients_built"], 1)
+                    built = [each["clients_built"] for each in report["runs"]]
+                    self.assertEqual(built, [0, 0, 0, 1][:ended])
+                    left = report["unfinished"]
+                    self.assertEqual(left and left["number"], None if swallows else 4)
+
+    def test_a_client_in_the_last_replay_leaves_no_figure(self) -> None:
+        self.replays.ends = {50: End(builds=ChatAnthropic, swallows=True)}
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (3, [(50, "client_built")]))
+        self.assertFalse(report["completed"])
+
+    def test_a_client_outside_a_replay_stops_the_run_too(self) -> None:
+        """In a switch, which its error fails, and once every replay has ended, as the
+        source is read again, where its error is swallowed."""
+
+        def builds(_flags: str) -> None:
+            if len(self.replays.seen) == 2:
+                ChatAnthropic(model_name="fake", timeout=None, stop=None)
+
+        def late() -> Source:
+            with suppress(ClientBuiltError):
+                ChatAnthropic(model_name="fake", timeout=None, stop=None)
+            return SOURCE
+
+        self.docker.on_up = builds
+        code, stops, _ = self.stopped()
+        self.assertEqual((code, stops), (3, [(2, "client_built")]))
+        self.fresh("late")
+        self.sources = [*[SOURCE] * 26, late]
+        code, _, report = self.stopped()
+        self.assertEqual((code, report["clients_built"]), (3, 1))
+        self.assertTrue(report["completed"] and report["source_unchanged"])
+
+    def test_a_client_decides_over_the_process_ending(self) -> None:
+        exits = SystemExit(PRIVATE)
+        self.replays.ends = {2: End(builds=ChatAnthropic, swallows=True, error=exits)}
+        code, stops, _ = self.stopped()
+        self.assertEqual((code, stops), (3, [(1, "client_built")]))
+
+
+class EndingTests(FlakeTestCase):
+    def test_a_changed_source_stops_before_the_round_it_is_found_in(self) -> None:
+        for name, reads, after, ups in (
+            ("the third timing round", 3, 4, 2),
+            ("the first flake round", 6, 10, 6),
+            ("the second flake round", 7, 12, 6),
+        ):
+            with self.subTest(name):
+                self.fresh(name.replace(" ", "-"))
+                self.sources = [*[SOURCE] * reads, MOVED]
+                code, stops, report = self.stopped()
+                self.assertEqual((code, stops), (3, [(after, "source_changed")]))
+                self.assertEqual(
+                    (len(self.ups()), len(self.replays.seen)), (ups, after)
+                )
+                # It is as it was again by now, and still changed under the run.
+                self.assertFalse(report["source_unchanged"])
+
+    def test_a_source_that_changes_in_the_last_round_leaves_no_figure(self) -> None:
+        for name, last in (("changed", MOVED), ("unread", raising(OSError(PRIVATE)))):
+            with self.subTest(name):
+                self.fresh(name)
+                self.sources = [*[SOURCE] * 26, last]
+                code, stops, report = self.stopped()
+                self.assertEqual((code, stops, report["completed"]), (3, [], True))
+                self.assertFalse(report["source_unchanged"])
+                self.assertEqual(self.sources, [])
+
+    def test_a_ctrl_c_during_a_replay_leaves_it_unfinished(self) -> None:
+        for error in (asyncio.CancelledError(), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__):
+                self.fresh(type(error).__name__)
+                self.replays.ends = {flaked("beta", 1): End(error=error)}
+                code, stops, report = self.stopped()
+                self.assertEqual((code, stops), (130, [(11, "interrupted")]))
+                self.assertEqual(
+                    report["unfinished"],
+                    {"number": 12, "kind": "flake", "round": 1, "spec": "beta"},
+                )
+                self.assertEqual(len(report["runs"]), 11)
+
+    def test_a_replay_that_ends_as_the_ctrl_c_lands_counts_neither_way(self) -> None:
+        """Chromium and the driver die of the same Ctrl-C."""
+        fake = self.replays
+
+        async def spoiled(*args: Any) -> Replayed:
+            ended = await fake(*args)
+            signal.raise_signal(signal.SIGINT)
+            return ended
+
+        with patch.object(self, "replays", MagicMock(side_effect=spoiled)):
+            code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (130, [(0, "interrupted")]))
+        self.assertEqual((report["runs"], report["unfinished"]["number"]), ([], 1))
+
+    def test_a_ctrl_c_during_a_switch_or_after_the_last_replay_ends_in_130(
+        self,
+    ) -> None:
+        """Docker and git die of the same Ctrl-C, before the task is cancelled."""
+
+        def third(_flags: str) -> None:
+            if len(self.replays.seen) == 4:
+                ctrl_c(flags.FlagError(PRIVATE))()
+
+        self.docker.on_up = third
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (130, [(4, "interrupted")]))
+        self.assertIsNone(report["unfinished"])
+
+        self.fresh("last")
+        git = subprocess.CalledProcessError(-2, PRIVATE)
+        self.sources = [*[SOURCE] * 26, ctrl_c(git)]
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (130, []))
+        self.assertEqual((report["completed"], len(report["runs"])), (True, 50))
+
+    def test_an_error_in_place_of_an_outcome_stops_the_run(self) -> None:
+        for error in (RuntimeError(PRIVATE), SystemExit(PRIVATE)):
+            with self.subTest(type(error).__name__):
+                self.fresh(type(error).__name__)
+                self.replays.ends = {3: End(error=error)}
+                code, stops, report = self.stopped()
+                self.assertEqual((code, stops), (3, [(2, "unexpected")]))
+                self.assertEqual(report["unfinished"]["number"], 3)
+                self.assertEqual(len(self.replays.seen), 3)
+
+    def test_a_failed_switch_or_build_stops_the_run(self) -> None:
+        def second(_flags: str) -> None:
+            if len(self.replays.seen) == 2:
+                raise flags.FlagError(PRIVATE)
+
+        self.docker.on_up = second
+        code, stops, _ = self.stopped()
+        self.assertEqual((code, stops), (3, [(2, "switch_failed")]))
+        self.fresh("build")
+        with patch("flags.build", raising(flags.FlagError(PRIVATE))):
+            code, stops, _ = self.stopped()
+        self.assertEqual((code, stops), (3, [(0, "switch_failed")]))
+
+    def broken(self, name: str) -> Any:
+        """Writing the file `name` fails, as a full disk makes it."""
+        real = pilot_report.write_once
+
+        def write(path: Path, document: Mapping[str, object]) -> None:
+            if path.name == name:
+                raise OSError(PRIVATE)
+            real(path, document)
+
+        return patch("flake.write_once", write)
+
+    def test_a_receipt_that_cannot_be_written_stops_the_run(self) -> None:
+        with self.broken("0002.json"):
+            code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (3, [(1, "unexpected")]))
+        self.assertEqual(report["unfinished"]["number"], 2)
+
+    def test_a_report_that_cannot_be_written_is_said_in_fixed_words(self) -> None:
+        line = "error: report.json couldn't be written\n"
+        with self.broken("report.json"):
+            code, shown = self.command()
+            self.assertEqual((code, shown.endswith(line)), (3, True), shown)
+            self.assertNotIn("fake-sensitive", shown)
+            self.fresh("interrupted")
+            self.replays.ends = {1: End(error=asyncio.CancelledError())}
+            code, shown = self.command()
+            self.assertEqual((code, shown.endswith(line)), (130, True), shown)
+
+
+class RefusalTests(FlakeTestCase):
+    def refused(self, *extra: str, want: int = 2) -> str:
+        """The one line a refusal prints, once nothing was touched."""
+        existed = self.out.exists()
+        code, shown = self.command(*extra)
+        self.assertEqual(
+            (code, self.docker.calls, self.replays.seen), (want, [], []), shown
+        )
+        self.assertEqual(self.out.exists(), existed)
+        self.assertNotIn("fake-", shown)
+        return shown.splitlines()[-1]
+
+    def test_other_repeats_and_named_specs_need_a_diagnostic(self) -> None:
+        for option, value in (
+            ("--repeat", "19"),
+            ("--repeat", "21"),
+            ("--spec", "alpha"),
+        ):
+            with self.subTest(value):
+                shown = self.refused(option, value)
+                self.assertRegex(shown, rf"\Aerror: {option}: .*--diagnostic")
+        self.assertEqual(self.source_keyed, [])
+
+    def test_a_repeat_that_is_no_count_is_refused_either_way(self) -> None:
+        for value in ("0", "-1", "1.5", "x"):
+            for extra in ((), ("--diagnostic",)):
+                with self.subTest(value, extra=extra):
+                    shown = self.refused("--repeat", value, *extra)
+                    self.assertIn("--repeat: must be a whole number from 1", shown)
+
+    def test_what_the_split_run_takes_is_no_option_here(self) -> None:
+        for option in ("--root", "--split", "--max-usd"):
+            with self.subTest(option):
+                self.assertIn(option, self.refused(option, "x"))
+
+    def test_a_dirty_tree(self) -> None:
+        self.sources = [SOURCE._replace(dirty=True)]
+        self.assertIn("uncommitted changes", self.refused())
+
+    def test_an_out_that_exists(self) -> None:
+        self.out.mkdir()
+        self.assertEqual(self.refused(), f"error: {self.out}: exists")
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_an_app_with_no_stack_and_an_invalid_stack_variable(self) -> None:
+        self.app = "shop"
+        self.assertEqual(self.refused(), "error: shop: no stack for this app")
+        self.app = "conduit"
+        os.environ["CONDUIT_BENCH_PORT"] = "fake-port"
+        self.assertIn("CONDUIT_BENCH_PORT must be", self.refused())
+
+    def test_a_spec_that_is_not_the_apps_or_is_a_twin(self) -> None:
+        for spec, why in (
+            ("gamma", "gamma: not a spec of conduit"),
+            ("twin", "twin: a model checks this spec"),
+        ):
+            with self.subTest(spec):
+                shown = self.refused("--diagnostic", "--spec", spec)
+                self.assertIn(why, shown)
+
+    def test_a_spec_that_admission_refuses(self) -> None:
+        self.bench.uncompiled.add("beta")
+        self.assertIn("beta.json: invalid compiled input", self.refused())
+        self.bench.uncompiled.remove("beta")
+        # A side-effect step with no reset hook.
+        del self.bench.specs["alpha"]["preconditions"]["reset"]
+        self.assertIn("alpha.json: invalid pilot input", self.refused())
+
+    def test_a_roster_or_a_manifest_that_does_not_load(self) -> None:
+        real = self.tools()._replace(roster=roster.load)
+        with patch.object(self, "tools", lambda: real):
+            self.assertEqual(self.refused(), "error: RosterError")
+        self.bench.cases["conduit-bug-001"]["flag"] = "fake-flag"
+        self.assertEqual(self.refused(), "error: ManifestError")
+
+    def test_specs_that_are_not_exactly_the_rosters(self) -> None:
+        self.roster = planned(specs=("alpha", "gamma"))
+        self.assertEqual(
+            self.refused(),
+            "error: conduit: a full run needs exactly the roster's specs, and these "
+            "differ: beta, gamma",
+        )
+        self.roster = planned(specs=("alpha",))
+        self.assertTrue(self.refused().endswith("these differ: beta"))
+
+    def test_a_chromium_that_does_not_start_sandboxed(self) -> None:
+        real = self.tools()._replace(machine=read_machine)
+        unsafe = AsyncMock(side_effect=SandboxUnavailableError(PRIVATE))
+        with (
+            patch("machine.async_playwright", MagicMock()),
+            patch("machine.launch", unsafe),
+            patch.object(self, "tools", lambda: real),
+        ):
+            shown = self.refused()
+        self.assertIn("Chromium didn't start (SandboxUnavailableError)", shown)
+
+    def test_an_unusable_secret_exits_12_once_nothing_else_is_wrong(self) -> None:
+        self.bench.config["secrets"] = BINDING
+        self.bench.specs["alpha"]["preconditions"]["account"] = ACCOUNT
+        self.assertIn("alpha.json: unusable test secret", self.refused(want=12))
+        self.bench.uncompiled.add("beta")
+        self.assertIn("beta.json", self.refused())
+
+    def test_an_error_that_is_not_ours_is_shown_by_its_type(self) -> None:
+        self.sources = [
+            raising(UnicodeDecodeError("utf-8", b"\xff", 0, 1, "fake-text"))
+        ]
+        self.assertEqual(self.refused(), "error: UnicodeDecodeError")
+
+    def test_a_plan_that_cannot_be_written_leaves_nothing(self) -> None:
+        with patch("flake.write_once", raising(OSError(PRIVATE))):
+            self.assertEqual(self.refused(), "error: OSError")
+
+
+class SourceTests(FlakeTestCase):
+    """The real tree check, in a throwaway repository."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = Repo(self)
+        self.bench.root = self.repo.root
+        self.bench.save()
+        self.repo.commit()
+        self.fresh(".scratch/out")
+
+    def tools(self) -> Tools:
+        return super().tools()._replace(source=starts.read_source)
+
+    def small(self) -> tuple[int, str]:
+        return self.command("--diagnostic", "--repeat", "1", "--spec", "beta")
+
+    def test_a_start_record_of_this_commit_is_no_change(self) -> None:
+        head = self.repo.git("rev-parse", "HEAD").strip()
+        folder = self.bench.root / STARTS
+        folder.mkdir(parents=True)
+        for app in ("conduit", "medusa"):
+            found = record(head, app)
+            (folder / found.name).write_bytes(found.content)
+        code, shown = self.small()
+        self.assertEqual(code, 0, shown)
+        self.assertEqual(self.document("report.json")["commit"], head)
+        self.fresh(".scratch/other")
+        (folder / "notes.txt").write_text("x")
+        code, shown = self.small()
+        self.assertEqual((code, self.docker.calls), (2, []))
+        self.assertIn("uncommitted changes", shown)
+
+    def test_an_out_among_the_start_records_is_refused(self) -> None:
+        self.fresh(f"{STARTS}/out")
+        code, shown = self.small()
+        self.assertEqual((code, self.docker.calls), (2, []))
+        self.assertIn("--out: it can't hold", shown)
+
+
+class PrivacyTests(FlakeTestCase):
+    def written(self, shown: str) -> str:
+        files = [path for path in self.out.rglob("*") if path.is_file()]
+        return shown + "".join(path.read_text() for path in files)
+
+    def test_nothing_a_replay_showed_leaves_its_record(self) -> None:
+        ends = {"completed": End(), "stopped": End(error=RuntimeError(PRIVATE))}
+        for name, end in ends.items():
+            with self.subTest(name):
+                self.fresh(name)
+                self.replays.ends = {3: LOST, 50: end}
+                _, shown = self.command()
+                self.assertEqual(len(self.receipts()), 49 + (name == "completed"))
+                for private in ("fake-sensitive", "http", KEY):
+                    self.assertNotIn(private, self.written(shown))
+
+    def test_nothing_sees_the_provider_key_which_is_as_it_was_afterwards(self) -> None:
+        for value in (KEY, "", None):
+            with self.subTest(value=value):
+                self.fresh(f"key-{value}")
+                os.environ.pop(KEY_VARIABLE, None)
+                if value is not None:
+                    os.environ[KEY_VARIABLE] = value
+                self.assertEqual(self.command()[0], 0)
+                self.assertEqual(os.environ.get(KEY_VARIABLE), value)
+        seen = self.docker.keyed + self.replays.keyed + self.source_keyed
+        self.assertEqual((set(seen), len(self.source_keyed)), ({False}, 81))
+
+    def test_the_key_is_back_after_a_defect(self) -> None:
+        self.sources = [raising(LookupError("fake-defect"))]
+        with self.assertRaises(LookupError):
+            self.command()
+        self.assertEqual(os.environ[KEY_VARIABLE], KEY)
+
+    def test_a_background_error_is_shown_by_its_type_alone(self) -> None:
+        fake = self.replays
+
+        async def leaves_an_error(*args: Any) -> Replayed:
+            async def fails() -> None:
+                raise ValueError(PRIVATE)
+
+            task = asyncio.create_task(fails())
+            await asyncio.wait({task})
+            del task
+            gc.collect()
+            return await fake(*args)
+
+        with (
+            patch.object(self, "replays", MagicMock(side_effect=leaves_an_error)),
+            self.assertNoLogs("asyncio"),
+        ):
+            extra = ("--diagnostic", "--repeat", "1", "--spec", "beta")
+            code, shown = self.command(*extra)
+        self.assertEqual(code, 0)
+        self.assertIn("ValueError", shown)
+        self.assertNotIn("fake-sensitive", shown)
+
+
+class DriverTests(FlakeTestCase):
+    def test_a_replay_has_a_driver_of_its_own_and_no_healer_or_verifier(self) -> None:
+        for died in (None, PlaywrightError(PRIVATE), OSError(PRIVATE)):
+            with self.subTest(died=type(died).__name__):
+                driver = MagicMock(stop=AsyncMock(side_effect=died))
+                started = MagicMock(start=AsyncMock(return_value=driver))
+                registered, replayed = AsyncMock(), AsyncMock(return_value="ended")
+                strict = MagicMock()
+                with (
+                    patch("flake.async_playwright", lambda started=started: started),
+                    patch("flake.register_identity_engine", registered),
+                    patch("flake.strict_replay", replayed),
+                ):
+                    ended = asyncio.run(flake.replay_once(strict, NO_SECRETS))
+                self.assertEqual(ended, "ended")
+                registered.assert_awaited_once_with(driver)
+                replayed.assert_awaited_once_with(strict, driver, NO_SECRETS)
+                driver.stop.assert_awaited_once()
+
+    def test_a_slow_driver_is_in_the_wider_time_alone(self) -> None:
+        async def slowly() -> MagicMock:
+            await asyncio.sleep(0.05)
+            return MagicMock(stop=slowly)
+
+        replayed = AsyncMock(return_value=Replayed("passed", {}, None, 0.01))
+        with (
+            patch("flake.async_playwright", lambda: MagicMock(start=slowly)),
+            patch("flake.register_identity_engine", AsyncMock()),
+            patch("flake.strict_replay", replayed),
+            patch.object(self, "replays", flake.replay_once),
+        ):
+            began = time.monotonic()
+            extra = ("--diagnostic", "--repeat", "1", "--spec", "beta")
+            _, report = self.ended(*extra)
+            took = time.monotonic() - began
+        (receipt,) = report["runs"]
+        self.assertEqual(receipt["seconds"], 0.01)
+        self.assertTrue(0.09 < receipt["wall_seconds"] < took, receipt)
+
+
+class RealReplayTests(FlakeTestCase):
+    def test_two_real_replays_of_a_loopback_page(self) -> None:
+        """The command with its own replay, in Chromium."""
+        server = FlagServer()
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        os.environ["CONDUIT_BENCH_PORT"] = str(server.server_address[1])
+        self.roster = planned(ten_steps=("beta",))
+        self.docker = cast(KeyedDocker, FlagDocker(server))
+        with patch.object(self, "replays", flake.replay_once):
+            extra = ("--diagnostic", "--repeat", "2", "--spec", "alpha")
+            code, report = self.ended(*extra)
+        self.assertEqual((code, report["stops"]), (0, []), report)
+        self.assertEqual(
+            [(each["kind"], each["outcome"]) for each in report["runs"]],
+            [("flake", "passed")] * 2,
+        )
+        self.assertEqual((report["clients_built"], report["figures"]), (0, None))
+        for each in report["runs"]:
+            kept = self.bench.qa() / ".aqa" / "runs" / each["run_id"] / "run.json"
+            document = json.loads(kept.read_text())
+            self.assertEqual(document["duration_seconds"], each["seconds"])
+            self.assertEqual((document["models"], each["clients_built"]), ({}, 0))
+            self.assertLess(each["seconds"], each["wall_seconds"])
+        self.assertEqual(server.log, ["POST /reset", "GET /", "POST /submit"] * 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

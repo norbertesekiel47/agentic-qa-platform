@@ -171,11 +171,60 @@ Four more choices come from #374's spec:
   - Turned down: today's date.
 - **A test-split file must hold every app that has test cases.** A total without one of them could be quoted as the whole.
   - A dev file can lack an app. It names it at the top, and in `apps.missing`.
-- **A figure that nobody measured says "not measured" and why.** It is never null, zero or left out. That holds for flake, replay time and the strict replay cost until #375, for the verified table until #393, and for a rate, a count or a median with nothing under it.
+- **A figure that nobody measured says "not measured" and why.** It is never null, zero or left out. That holds for flake, replay time and the strict replay cost until #454, for the verified table until #393, and for a rate, a count or a median with nothing under it.
 - **No option replaces a results JSON.** A mistake in the Markdown is mended by making it again from the JSON.
 
 The command refuses a report that was edited: a receipt that its digest doesn't match, or scores that aren't what its receipts give. That finds a mistake or a careless edit. Someone who computes the digests again gets past it.
 
 **Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before the first results file, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The other choices come from #374's spec. The maintainer is told of the readings and has reviewed none of this.
 
-**Consequences.** #375 fills the places for flake, replay time and the strict replay cost, and #393 the one for the verified table. Neither changes `schema_version`. *Cost impact:* none.
+**Consequences.** #454 fills the places for flake, replay time and the strict replay cost, from the reports that #375's command writes, and #393 the one for the verified table. Neither changes `schema_version`. *Cost impact:* none.
+
+## Amendment (2026-12-24): how flake, replay time and the $0 strict cost are measured (#375)
+
+`bench/harness/flake.py` replays an app's specs on the clean app, strictly and repeatedly, and `bench/harness/flake_report.py` computes that app's flake, replay times and strict replay cost from the plan and the receipts alone. bench/README.md's *Flake and replay time* has its refusals, order, files and exit codes. D3 settles what a flake and a broken spec are, and that the time is measured on the designated specs. Nine points stay open, and each can change a published number. Rules 6 and 7 say what a word means, and no other meaning was weighed for them.
+
+**The rules**
+
+1. **A replay that ends with no answer is a replay that didn't pass,** and is never made again: `no_sandbox`, `reset_unsafe`, `unreachable`, `record_error` and `egress_blocked` count as `inconclusive` does.
+   - Turned down: repeating it once, as the #259 amendment does for a scored run. A retry hides what is being measured.
+   - Turned down: leaving it out of the totals, which shrinks them in our favour.
+2. **A run that was interrupted or stopped gives no figure.** The replay that was under way counts neither way, nothing resumes, and a new run starts from zero.
+   - Turned down: counting that replay as not passed. A Ctrl-C isn't the tool's failure.
+   - Turned down: computing on the replays that finished. A run could be stopped at a good moment.
+3. **The flake pass runs in rounds:** every spec once, 20 times over, after one switch to the clean app.
+   - Turned down: each spec 20 times in a row, which is simpler. A two-minute fault could then fail one spec's whole series, and that spec would be called broken and leave both totals.
+4. **A full run is exactly 20 replays of every spec of the app that isn't a twin.** Any other `--repeat`, or a `--spec`, needs `--diagnostic`, and a diagnostic report has no figure.
+   - Turned down: "at least 20", #375's words. More replays tighten the pooled bound, so the operator would choose the bound.
+5. **The published time is the replay as the tool reports it:** `strict_replay`'s own, which `run.json` keeps as `duration_seconds` and `aqa replay` prints, so a reader can check it against their own line. It leaves out starting Python, admitting the spec, starting and stopping Playwright's driver, and writing the run's two documents. The reset hook is in it.
+   - This is the more lenient reading. So each receipt and the report also keep the wider time that the harness sees, from before the driver starts until it has stopped, and the docs and every report say what the published one leaves out.
+   - Turned down: the whole `aqa` process, timed from outside. It is what a person waits for, but it needs a second mechanism, and the watch of rule 9 can't see into a child process.
+   - Turned down: publishing the wider time. It still isn't the whole process.
+6. **Cold is the spec's first replay after the stack was recreated clean,** in a new driver and a new browser. It isn't a cold machine: the disk cache and Docker may be warm, and no command can empty them without root. Compose's health checks, the switch's own check and the reset hook have also called the app by then.
+7. **Back to back is the same spec replayed again at once,** with the stack left running and only the reset hook in between.
+8. **Five cold and five back-to-back samples of each designated spec,** with the median and the slowest of each kind. Only a replay that passed gives a time. A failed sample is counted and shown, and never replaced. A designated spec whose script has fewer than 10 steps is marked. There is no single number across specs, and no interval.
+   - Turned down: one sample, 20 samples, a mean, or the slowest spec as one headline. The number 5 is a free choice.
+9. **`$0` rests on a watch,** over every replay of a completed run. In the command's process, building any of five classes (`ModelRouter`, `AnthropicClient`, `ChatAnthropic`, `anthropic.Anthropic` and `anthropic.AsyncAnthropic`) is refused and counted. A count above 0 stops the run, whatever became of the error, and the report then states no cost.
+   - Turned down: adding up the runs' cost lines, which would also give 0 for a call that nobody recorded.
+   - Turned down: looking for the `anthropic` module among those that were imported. The runner imports it for an error type.
+
+**No split and no start record.** A split is a set of cases, and this command switches none on, so there is nothing for D2's run-once guard to count. Some specs are targeted by test cases alone, and replaying them clean shows none of a planted change: a full dev run already replays every spec on the clean app. The command does use the guard's tree check (`starts.read_source`), so that it can run at the frozen commit while the test runs' untracked start records are in the tree.
+
+**What isn't checked.**
+- **Nothing counts flake runs.** One can be made again, and only the report that is handed on shows. Every report says so. A start record for them would need a change to `starts.py`.
+- **`starts.admit` isn't called.** It refuses code from another checkout and an absolute path in the published command. #449, not merged when this was written, has it ask as well that the script that was started is `run.py`, which would be false here. The command has no `--root`, so what is left is `aqa_runner` and `aqa_core` from another environment, a copied harness module, and an absolute path. `run.py --split dev` has the same gaps. #454 is to give `starts.admit` the script's name and call it here.
+
+**Further choices**
+
+- **The timing pass goes in rounds over the specs too.** Rule 8 gives the samples and not their order. A short fault then can't take all five samples of one spec, which is rule 3's reason.
+- **A full run needs exactly the roster's specs.** An app with half its specs written would otherwise give a figure that reads as its share of the 30.
+- **The watch refuses a client and doesn't only count it.** A client that was only counted could still make a paid call before the run stops.
+- **An error in place of an outcome stops the run,** as in `run.py`. Rule 1 covers a replay that ends with an outcome. An error means that the harness doesn't know what happened.
+- **A failed cold sample keeps its back-to-back partner.** The second replay then finds a colder app, which should make it slower and not faster.
+- **An interrupt after the last replay gives no figure either.** Rule 2 says so, and a report then either has figures or doesn't.
+- **A diagnostic run still takes five timing samples** of each designated spec it selects. `--spec` can leave those specs out.
+- **The app is left clean but used.** It never had a flag on, so there is no switch back.
+
+**Acceptance.** The factory's orchestrator accepted the nine rules on 2026-12-23, before any flake run, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The further choices come from #375's spec, which it accepted the same day. The rules and the choices are listed to the maintainer, who hasn't reviewed them.
+
+**Consequences.** #454 reads each app's report into the results file, over both apps' specs together, and until then the file says "not measured" for all three. #392 and #397 make the measured runs once #390 and #391 have committed the scripts. No number here is a measurement. *Cost impact:* none: the command makes no model call and needs no provider key.
