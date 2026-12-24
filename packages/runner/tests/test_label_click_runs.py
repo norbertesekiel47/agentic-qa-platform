@@ -709,6 +709,15 @@ MARK_OUTSIDE: Final = MARKED.replace(
     "STYLE", "width: 1px; height: 1px; margin: -1px"
 ).replace("MARGIN", "-340px")
 MARK_OVER: Final = MARKED.replace("STYLE", "inset: 0").replace("MARGIN", "8px")
+# That checkbox alone in a box whose middle is the mark outside it, under a label
+# beside that mark, and a checkbox beside a box that holds its label alone.
+BOXED: Final = (
+    '<div id="box" style="position: relative; width: 660px; height: 46px">'
+    + MARK_OUTSIDE.replace(
+        WORDS, "</div>" + attributed(WORDS, 'style="margin-top: -46px"')
+    )
+)
+BOXED_LABEL: Final = f'{HIDDEN}<div id="box">{WORDS}</div>'
 # The newsletter's choice in a shadow root, whose label shows the card's text.
 STYLES: Final = PAGE[PAGE.index("<style>") : PAGE.index("</style>")] + "</style>"
 SHADOWED: Final = (
@@ -855,6 +864,18 @@ PRESSED_AGAIN: Final = [
         MARK_OVER,
         0,
         id="in-the-control-over-its-label",
+    ),
+    pytest.param(
+        two_clicks(STRAY_BUTTON, [{"css": "#box"}]),
+        BOXED,
+        0,
+        id="a-box-around-the-control-alone",
+    ),
+    pytest.param(
+        two_clicks(STRAY, [{"css": "#box"}]),
+        BOXED_LABEL,
+        0,
+        id="a-box-around-its-label-alone",
     ),
     pytest.param(
         two_clicks(STRAY, other_first=True), HIDDEN + WORDS, 1, id="already-pressed"
