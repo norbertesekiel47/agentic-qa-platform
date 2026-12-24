@@ -239,14 +239,23 @@ A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`,
 
 ### The test split
 
-`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374 amendment has the reasons). The test split is meant to run once for each app and manifest version.
+`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374 and #449 amendments have the reasons). The test split is meant to run once for each app and manifest version.
 
-**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. It says `--split test:` and names a path, a ref, an app or an option. In this order:
-1. Code from another checkout. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one.
+**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. In this order:
+1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
 3. `--case` or `--spec`: the test split runs whole.
 4. A dirty tree. As on dev, untracked files count and `--out` doesn't. One thing more is left out: an untracked start record of a run at the commit that is checked out, byte for byte as the command writes it. So one app's record doesn't stop the other's run, and it can appear while the other runs. Any other file or change in `results/starts/` makes the tree dirty. An `--out` that holds that folder or is inside it is refused too, however it is spelled.
-5. A start record that Git has and this checkout doesn't. Either it is in `HEAD` and gone from the disk, or a branch, a remote-tracking branch or a tag has it and `HEAD` doesn't. Merge that ref first.
+5. A start record that Git or another worktree has, or may have, and this checkout doesn't, whichever app you ask for:
+   - one in `HEAD` that is gone from the disk;
+   - one that a branch, a remote-tracking branch or a tag has and `HEAD` doesn't. Merge that ref first;
+   - one in a stash entry that isn't on disk here, byte for byte, whether it was tracked, staged, untracked or ignored. Bring it back with the command in the message, `git stash apply stash@{N}`. A record that was staged comes back staged, which makes the tree dirty until you unstage it (`git restore --staged <path>`). The entry can stay;
+   - one in another worktree of this repository that isn't on disk here, byte for byte. Copy it here when both checkouts are at one commit, or else commit it there and merge it. A `bench/results/starts/` there that can't be read as a plain folder, or a file in it that can't be read, is refused too;
+   - a stash list that Git can't read whole, whatever its entries hold, since a record in the lost part would go unseen. The message is `refs/stash: Git can't read all of its entries`. Stash nothing more until it is repaired, because a new entry can hide the damage:
+     - `git fsck` names an entry whose commit is missing (`refs/stash: invalid reflog entry`). Get that object back from a copy of the repository.
+     - Otherwise `refs/stash` and its log, `.git/logs/refs/stash` in the main checkout, don't agree. Note the newest entry's commit: `git rev-parse refs/stash` prints it or, when that fails, it is the second column of the log's last line. Then delete the file `.git/refs/stash` and the line in `.git/packed-refs` that ends with `refs/stash`, whichever there is, and run `git stash store <commit>`. While the ref still names that commit, `git stash store` changes nothing. From then on, give `git stash apply` an older entry's commit (`git rev-list -g refs/stash` lists them), because `stash@{N}` can lead to another entry.
+
+   Apart from what can't be read, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
 6. What a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, or a hash file that isn't committed.
 7. A split hash that is missing, or that isn't the manifest's.
 8. A content hash that is missing, or that isn't what `freeze.py` computes now.
@@ -258,15 +267,22 @@ What every run refuses comes next, except a missing key, which is found first of
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
 
 **Steps.**
-1. Run `git fetch`, so that the guard sees the records on GitHub. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of a checkout of the frozen commit, in turn or at once from two shells in the same checkout. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
-2. Commit nothing, and write nothing else in the tree, until both have ended. A new commit makes an uncommitted record one of another commit, which makes the tree dirty.
+1. Run `git fetch`, so that the guard sees the records on GitHub. In the checkout of the frozen commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
+2. Commit nothing, stash nothing, and write nothing else in the tree, until both have ended. A new commit makes an uncommitted record one of another commit, which makes the tree dirty. `git stash -u` takes the first app's record off the disk, which stops the second app.
 3. Run `results.py write` with both folders.
-4. Commit the start records, the JSON and the Markdown together.
+4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the frozen commit can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
 
 **What the guard can't see:**
-- a run in another clone, until its record is pushed and fetched here, or in another worktree, until its record is committed. Two first runs of one app have records of the same name, so Git reports a conflict when they meet;
+- a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet;
+- a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
+- a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
+- a start record that was committed on a detached `HEAD` and that no branch, remote-tracking branch or tag has, once another commit is checked out;
 - a record edited or deleted by hand before it is committed, or deleted by a commit that every branch has;
+- installed packages, which it doesn't judge. That is what `uv sync --locked` is for, and even that doesn't notice an installed file that was edited in place. The report names the Chromium version and no package version, and the published command doesn't show which Python ran it;
+- a harness module that is loaded after the check, or one whose name no file in `bench/harness` has. `aqa_runner` and `aqa_core` are judged by their folder, so a single module inside them that came from elsewhere isn't seen;
 - a file that Git ignores inside an app's folder, such as a `.env` in its build context, which the image can take in.
+
+`results.py write` reads the start records of its own checkout only.
 
 ## Results files
 

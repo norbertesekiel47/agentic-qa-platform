@@ -12,9 +12,11 @@ import json
 import os
 import shutil
 import signal
+import subprocess
+import tempfile
 import unittest
-from collections.abc import Callable
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from collections.abc import Callable, Iterator
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
@@ -41,6 +43,7 @@ from test_run_inputs import Bench
 from test_starts import Repo
 
 REASON = "Power cut at 14:00"
+RECORD = STARTS / "v1.conduit.1.json"
 
 
 class GuardedBench(Bench):
@@ -89,6 +92,8 @@ class GuardTestCase(unittest.TestCase):
         self.machine: ReadMachine = lambda: MACHINE
         self.code = {place: self.root / place for place in starts.running()}
         self.enterContext(patch("starts.running", lambda: self.code))
+        self.modules = {place: self.root / place for place in starts.modules()}
+        self.enterContext(patch("starts.modules", lambda: self.modules))
         self.enterContext(patch("sys.argv", ["bench/harness/run.py"]))
         self.enterContext(chdir(self.root))
         self.fresh("first")
@@ -274,6 +279,33 @@ class RefusalTests(GuardTestCase):
             self.assertEqual(self.command(split="dev")[0], 0)
         self.fresh("second")
         self.ran()
+
+    def test_a_script_or_a_harness_module_that_is_a_copy(self) -> None:
+        """It comes before a dirty tree too, so nothing of `--root` is read first."""
+        notes = self.root / "notes.txt"
+        notes.write_text("fake-notes")
+        link = self.root / ".scratch" / "run.py"
+        link.parent.mkdir()
+        link.symlink_to("/nowhere/bench/harness/run.py")
+        for script in ("../run.py", "bench/run.py", ".scratch/run.py", "-c"):
+            with self.subTest(script), patch("sys.argv", [script]):
+                said = self.refused()
+                self.assertRegex(
+                    said, "^--split test: bench/harness/run.py: .*--root, so the commit"
+                )
+        place = Path("bench/harness/metrics.py")
+        copies = (Path("/nowhere") / place, self.root / "metrics.py")
+        for file in (*copies, self.root / place.with_name("other.py"), None):
+            with (
+                self.subTest(place, file=file),
+                patch.dict(self.modules, {place: file}),
+            ):
+                said = self.refused()
+                self.assertRegex(said, f"^--split test: {place}: .*--root, so")
+        notes.unlink()
+        # The same file, however its path is spelled.
+        with patch("sys.argv", ["bench/../bench/harness/run.py"]):
+            self.ran()
 
     def test_an_absolute_path_in_the_command(self) -> None:
         """The command is published as it was typed."""
@@ -590,6 +622,519 @@ class RefusalTests(GuardTestCase):
         self.assertIn(".scratch/first: exists", shown)
         self.fresh("cheap")
         self.assertIn("--max-usd", self.refused("--max-usd", "0.1"))
+
+
+class ElsewhereTestCase(GuardTestCase):
+    """Start records that this checkout's disk doesn't have."""
+
+    def stash(self, *how: str) -> None:
+        self.repo.git("stash", "push", "-q", *how)
+
+    @contextmanager
+    def failing(self, *command: str) -> Iterator[None]:
+        """Git with one command that fails."""
+        real = subprocess.run
+
+        def run(asked: list[str], **kwargs: Any) -> Any:
+            fails = tuple(asked[1 : 1 + len(command)]) == command
+            return real(["git", "no-such-command"] if fails else asked, **kwargs)
+
+        with patch("subprocess.run", run):
+            yield
+
+    @contextmanager
+    def missing(self, name: str) -> Iterator[None]:
+        """Git without the object that it calls `name`."""
+        found = self.repo.git("rev-parse", name).strip()
+        path = self.repo.root / ".git" / "objects" / found[:2] / found[2:]
+        kept = path.rename(path.with_suffix(".kept"))
+        try:
+            yield
+        finally:
+            kept.rename(path)
+
+    def beside(self) -> Path:
+        """An empty folder outside the repository."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name).resolve()
+
+    def worktree(self) -> Path:
+        """A linked worktree at HEAD."""
+        path = self.beside() / "linked"
+        self.repo.git("worktree", "add", "-q", "--detach", str(path))
+        return path
+
+    def sent(self, to: Path) -> Path:
+        """The first run's record, taken from this checkout to the one at `to`."""
+        (to / STARTS).mkdir(parents=True, exist_ok=True)
+        return (self.root / RECORD).rename(to / RECORD)
+
+    def at(self, checkout: Path) -> None:
+        """Type the commands from now on at the root of another checkout."""
+        self.root = checkout
+        self.code = {place: checkout / place for place in self.code}
+        self.modules = {place: checkout / place for place in self.modules}
+        self.enterContext(chdir(checkout))
+        self.fresh("there")
+
+
+class StashTests(ElsewhereTestCase):
+    def test_a_record_that_only_a_stash_holds_refuses_every_app(self) -> None:
+        self.ran()
+        self.stash("-u")
+        self.fresh("second")
+        for app, extra in (
+            ("conduit", ()),
+            ("shop", ()),
+            ("conduit", ("--rerun-reason", REASON)),
+        ):
+            with self.subTest(app, extra=extra):
+                said = self.refused(*extra, app=app)
+                self.assertRegex(
+                    said, r"^--split test: stash@\{0\}: .*so bring it back"
+                )
+                self.assertIn(str(RECORD), said)
+                self.assertNotIn("drop", said)
+        self.repo.git("stash", "pop", "-q")
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_every_tree_of_every_entry_is_read(self) -> None:
+        record, exclude = self.root / RECORD, self.root / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+
+        def under_a_newer_one() -> None:
+            self.stash("-u")
+            (self.root / "notes.txt").write_text("unrelated")
+            self.stash("-u")
+
+        def staged() -> None:
+            self.repo.git("add", "--", str(record))
+            self.stash()
+
+        def staged_then_deleted() -> None:
+            self.repo.git("add", "--", str(record))
+            record.unlink()
+            self.stash()
+
+        def ignored() -> None:
+            exclude.write_text(f"/{RECORD}\n")
+            self.stash("-a")
+            exclude.write_text("")
+
+        def with_an_emptied_log() -> None:
+            self.stash("-u")
+            self.repo.git("reflog", "expire", "--expire=now", "--all")
+            self.assertEqual(self.repo.git("stash", "list"), "")
+
+        cases: dict[Callable[[], None], int] = {
+            under_a_newer_one: 1,
+            staged: 0,
+            staged_then_deleted: 0,
+            ignored: 0,
+            with_an_emptied_log: 0,
+        }
+        for hide, number in cases.items():
+            with self.subTest(hide.__name__):
+                self.fresh(hide.__name__)
+                self.ran()
+                hide()
+                self.fresh("second")
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                said = self.refused()
+                self.assertIn(f"--split test: stash@{{{number}}}: ", said)
+                self.assertIn(str(RECORD), said)
+                self.repo.git("stash", "clear")
+
+    def test_a_committed_record_that_was_changed_and_then_stashed(self) -> None:
+        """The change is in the entry's own tree alone, or in its index alone."""
+        self.ran()
+        self.repo.commit()
+        record = self.root / RECORD
+        kept = record.read_bytes()
+        for tree, other in (("stash@{0}", "stash@{0}^2"), ("stash@{0}^2", "stash@{0}")):
+            with self.subTest(tree):
+                record.write_text("fake-record")
+                if tree == "stash@{0}^2":
+                    self.repo.git("add", "--", str(record))
+                    record.write_bytes(kept)
+                self.stash()
+                show = self.repo.git("show", f"{tree}:{RECORD}")
+                self.assertEqual(show, "fake-record")
+                show = self.repo.git("show", f"{other}:{RECORD}")
+                self.assertEqual(show.encode(), kept)
+                self.fresh("second")
+                for app in ("conduit", "shop"):
+                    said = self.refused(app=app)
+                    self.assertRegex(said, r"^--split test: stash@\{0\}: .*byte for")
+                self.repo.git("stash", "clear")
+
+    def test_a_stash_is_seen_from_every_worktree(self) -> None:
+        self.ran()
+        self.stash("-u")
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        self.at(self.worktree())
+        self.assertIn("--split test: stash@{1}: ", self.refused())
+        with self.missing("stash@{1}"):
+            self.assertRegex(self.refused(), "^--split test: refs/stash: ")
+
+    def test_a_stash_that_refuses_nothing(self) -> None:
+        config, partial = self.bench.qa() / "config.yaml", f"{RECORD}.0.partial"
+        other = self.root / "notes.txt"
+
+        def edited() -> None:
+            config.write_text(config.read_text() + "\n# An edit\n")
+
+        def tracked() -> None:
+            edited()
+            self.stash()
+
+        def untracked() -> None:
+            edited()
+            other.write_text("unrelated")
+            self.stash("-u")
+
+        def half_a_record() -> None:
+            (self.root / STARTS).mkdir(parents=True, exist_ok=True)
+            (self.root / partial).write_text("half")
+            self.stash("-a")
+            listed = ("ls-tree", "-r", "--name-only", "stash@{0}^3", str(STARTS))
+            self.assertEqual(self.repo.git(*listed), f"{partial}\n")
+
+        def in_another_worktree() -> None:
+            linked = self.worktree()
+            (linked / "notes.txt").write_text("unrelated")
+            self.repo.git("-C", str(linked), "stash", "push", "-q", "-u")
+
+        for made in (tracked, untracked, half_a_record, in_another_worktree):
+            with self.subTest(made.__name__):
+                made()
+                self.fresh(made.__name__)
+                self.ran()
+                shutil.rmtree(self.root / STARTS)
+
+    def test_a_stash_whose_record_is_still_here_refuses_nothing(self) -> None:
+        self.ran()
+        self.stash("-u")
+        self.repo.git("stash", "apply", "-q")
+        self.fresh("second")
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_a_stash_that_git_cannot_read_ends_the_command(self) -> None:
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        (self.root / "notes.txt").write_text("unrelated too")
+        self.stash("-u")
+        for name in ("stash@{0}", "stash@{0}^3", "stash@{1}^2", "stash@{1}^3"):
+            with self.subTest(name), self.missing(name):
+                self.assertEqual(self.refused(), "CalledProcessError")
+        for command in ("for-each-ref", "rev-list"):
+            with self.subTest(command), self.failing(command):
+                self.assertEqual(self.refused(), "CalledProcessError")
+        # Git's own list leaves this one out and says nothing.
+        with self.subTest("an older entry"), self.missing("stash@{1}"):
+            self.assertRegex(self.refused(), "^--split test: refs/stash: ")
+        log = self.root / ".git/logs/refs/stash"
+        log.chmod(0)
+        self.assertEqual(self.refused(), "PermissionError")
+        log.chmod(0o600)
+        self.ran()
+
+    def test_a_ref_and_a_log_that_do_not_agree(self) -> None:
+        """Git then lists fewer entries than there are, or none, and still exits 0."""
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        self.ran()
+        self.stash("-u")
+        ref, log = self.root / ".git/refs/stash", self.root / ".git/logs/refs/stash"
+        named, lines = ref.read_bytes(), log.read_bytes()
+        cases: dict[str, Callable[[], object]] = {
+            "a missing ref": ref.unlink,
+            "an empty ref": lambda: ref.write_bytes(b""),
+            "a ref that holds no commit": lambda: ref.write_bytes(b"fake\n"),
+            "a log without its newest line": lambda: log.write_bytes(
+                lines[: lines.index(b"\n") + 1]
+            ),
+            "a log without its last newline": lambda: log.write_bytes(lines[:-1]),
+        }
+        for number, (name, damage) in enumerate(cases.items()):
+            with self.subTest(name):
+                damage()
+                self.fresh(str(number))
+                self.assertEqual(
+                    self.refused(),
+                    "--split test: refs/stash: Git can't read all of its entries",
+                )
+            ref.write_bytes(named)
+            log.write_bytes(lines)
+        self.fresh("last")
+        self.assertIn("--split test: stash@{0}: ", self.refused())
+
+    def test_a_stash_that_was_dropped_cleared_or_packed_refuses_nothing(self) -> None:
+        def dropped(*names: str) -> Callable[[], None]:
+            def drop() -> None:
+                for name in names:
+                    self.repo.git("stash", "drop", "-q", name)
+
+            return drop
+
+        def popped() -> None:
+            self.repo.git("stash", "pop", "-q")
+            (self.root / "notes.txt").unlink()
+
+        def expired() -> None:
+            self.repo.git("reflog", "expire", "--expire=now", "--all")
+
+        def expired_then_cleared() -> None:
+            expired()
+            self.repo.git("stash", "clear")
+
+        cases: dict[str, Callable[[], object]] = {
+            "the newest dropped": dropped("stash@{0}"),
+            "the oldest dropped": dropped("stash@{1}"),
+            "both dropped": dropped("stash@{0}", "stash@{0}"),
+            "cleared": lambda: self.repo.git("stash", "clear"),
+            "popped": popped,
+            "packed": lambda: self.repo.git("pack-refs", "--all"),
+            "an expired log": expired,
+            "an expired log, then cleared": expired_then_cleared,
+        }
+        for number, (name, change) in enumerate(cases.items()):
+            with self.subTest(name):
+                for text in ("older", "newer"):
+                    (self.root / "notes.txt").write_text(text)
+                    self.stash("-u")
+                change()
+                self.fresh(str(number))
+                self.ran()
+                shutil.rmtree(self.root / STARTS)
+                self.repo.git("stash", "clear")
+
+    def test_the_refusal_gives_the_command_that_brings_the_record_back(self) -> None:
+        self.ran()
+        self.stash("-u")
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        self.fresh("second")
+        said = self.refused()
+        self.assertRegex(said, r"\(git stash apply stash@\{1\}\)$")
+        command = said.rpartition("(git ")[2].removesuffix(")")
+        self.repo.git(*command.split())
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+
+class WorktreeTests(ElsewhereTestCase):
+    def test_a_record_that_only_another_worktree_holds_refuses_every_app(self) -> None:
+        self.ran()
+        linked = self.worktree()
+        record = self.sent(linked)
+        self.fresh("second")
+        for app, extra in (
+            ("conduit", ()),
+            ("shop", ()),
+            ("conduit", ("--rerun-reason", REASON)),
+        ):
+            with self.subTest(app, extra=extra):
+                said = self.refused(*extra, app=app)
+                self.assertRegex(said, f"^--split test: worktree {linked}: .*{RECORD}")
+        # Another record of the same name is no better.
+        (self.root / RECORD).write_bytes(record.read_bytes().replace(b"T", b"t"))
+        self.repo.commit()
+        self.assertRegex(self.refused(), f"worktree {linked}: .*byte for byte")
+        shutil.copy(record, self.root / RECORD)
+        self.repo.commit()
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_a_record_that_only_the_main_checkout_holds(self) -> None:
+        self.ran()
+        main, linked = self.root, self.worktree()
+        self.at(linked)
+        for bare in ("false", "true"):
+            # Git then calls the main checkout bare, and its files are still there.
+            self.repo.git("config", "core.bare", bare)
+            for app in ("conduit", "shop"):
+                with self.subTest(app, bare=bare):
+                    said = self.refused(app=app)
+                    self.assertRegex(
+                        said, f"^--split test: worktree {main}: .*{RECORD}"
+                    )
+        self.repo.git("config", "core.bare", "false")
+        (linked / STARTS).mkdir(parents=True)
+        shutil.copy(main / RECORD, linked / RECORD)
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_a_worktree_that_was_moved_with_a_link_in_its_place(self) -> None:
+        self.ran()
+        linked = self.worktree()
+        self.sent(linked)
+        linked.symlink_to(linked.rename(linked.with_name("moved")))
+        self.fresh("second")
+        self.assertRegex(self.refused(), f"worktree {linked}: .*{RECORD}")
+
+    def test_a_folder_there_that_cannot_be_read(self) -> None:
+        linked = self.worktree()
+        folder = linked / STARTS
+        kept, real = folder.with_name("kept"), folder.with_name("real")
+        real.mkdir(parents=True)
+        folder.mkdir()
+        (folder / RECORD.name).write_text("fake-record")
+
+        def a_link() -> None:
+            folder.rename(kept)
+            folder.symlink_to(real)
+
+        def a_file() -> None:
+            folder.rename(kept)
+            folder.write_text("fake-file")
+
+        def back() -> None:
+            folder.unlink()
+            kept.rename(folder)
+
+        def closed(path: Path) -> tuple[Callable[[], object], Callable[[], object]]:
+            mode = path.stat().st_mode
+            return lambda: path.chmod(0), lambda: path.chmod(mode)
+
+        cases: dict[str, tuple[Callable[[], object], Callable[[], object], Path]] = {
+            "a link": (a_link, back, STARTS),
+            "a file": (a_file, back, STARTS),
+            "a closed folder": (*closed(folder), STARTS),
+            "a closed worktree": (*closed(linked), STARTS),
+            "a worktree in a closed folder": (*closed(linked.parent), STARTS),
+            "a closed record": (*closed(folder / RECORD.name), RECORD),
+        }
+        for name, (change, undo, place) in cases.items():
+            with self.subTest(name):
+                change()
+                listed = self.repo.git("worktree", "list", "--porcelain")
+                self.assertEqual("prunable" in listed, "worktree" in name)
+                said = self.refused()
+                undo()
+                self.assertRegex(
+                    said, f"^--split test: worktree {linked}: its {place} "
+                )
+                self.assertIn("can't be read", said)
+        (folder / RECORD.name).unlink()
+        (folder / "more").mkdir()
+        self.assertRegex(self.refused(), f"worktree {linked}: its {STARTS}/more can't")
+        (folder / "more").rmdir()
+        self.ran()
+
+    def test_a_worktree_that_refuses_nothing(self) -> None:
+        def plain() -> None:
+            self.assertFalse((self.worktree() / STARTS).exists())
+
+        def gone() -> None:
+            shutil.rmtree(self.worktree())
+            self.assertIn("\nprunable ", self.repo.git(*listed))
+
+        def gone_and_locked() -> None:
+            linked = self.worktree()
+            self.repo.git("worktree", "lock", str(linked))
+            shutil.rmtree(linked.parent)
+
+        def with_half_a_record() -> None:
+            linked = self.worktree()
+            (linked / STARTS).mkdir(parents=True)
+            (linked / f"{RECORD}.0.partial").write_text("half")
+
+        listed = ("worktree", "list", "--porcelain")
+        for made in (plain, gone, gone_and_locked, with_half_a_record):
+            with self.subTest(made.__name__):
+                made()
+                self.fresh(made.__name__)
+                self.ran()
+                shutil.rmtree(self.root / STARTS)
+
+    def test_a_worktree_with_the_same_records_refuses_nothing(self) -> None:
+        self.ran()
+        linked = self.worktree()
+        shutil.copytree(self.root / STARTS, linked / STARTS)
+        self.fresh("second")
+        self.ran(app="shop")
+
+    def test_a_worktree_of_a_bare_repository(self) -> None:
+        bare, linked = self.beside() / "bare.git", self.beside() / "linked"
+        self.repo.git("clone", "-q", "--bare", str(self.root), str(bare))
+        self.repo.git("--git-dir", str(bare), "worktree", "add", "-q", str(linked))
+        listed = self.repo.git("-C", str(linked), "worktree", "list", "--porcelain")
+        self.assertIn(f"worktree {bare}\nbare\n", listed)
+        self.at(linked)
+        self.ran()
+
+    def test_this_checkouts_own_entry_refuses_nothing(self) -> None:
+        self.at(self.worktree())
+        self.ran()
+        for number, root in enumerate(("bench/..", "../linked", ".")):
+            with self.subTest(root):
+                self.fresh(str(number))
+                self.ran("--root", root, "--rerun-reason", f"Again {number}")
+        # What is wrong here is this checkout's, not another worktree's.
+        (self.root / STARTS / "more").mkdir()
+        self.fresh("last")
+        self.assertRegex(self.refused(), f"^--split test: {STARTS}/more: not a start")
+
+    def test_a_worktree_list_that_fails_ends_the_command(self) -> None:
+        with self.failing("worktree", "list"):
+            self.assertEqual(self.refused(), "CalledProcessError")
+        self.ran()
+
+
+class EverywhereTests(ElsewhereTestCase):
+    """A record in a stash and another in a worktree, at once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.linked = self.worktree()
+        self.ran()
+        self.fresh("second")
+        self.ran(app="shop")
+        self.sent(self.linked)
+        self.stash("-u")
+        self.fresh("third")
+
+    def test_a_refusal_changes_no_stash_no_ref_and_no_worktree(self) -> None:
+        def state() -> list[object]:
+            commands = (
+                ("stash", "list"),
+                ("for-each-ref",),
+                ("worktree", "list", "--porcelain"),
+                ("-C", str(self.linked), "status", "--porcelain", "-uall"),
+            )
+            files = sorted(self.linked.rglob("*"))
+            return [
+                *(self.repo.git(*command) for command in commands),
+                *((path, path.lstat().st_mtime_ns) for path in files),
+                (self.linked / RECORD).read_bytes(),
+            ]
+
+        before = state()
+        self.assertIn("stash@{0}: ", self.refused())
+        self.assertEqual(state(), before)
+        self.repo.git("stash", "apply", "-q")
+        before = state()
+        self.assertIn(f"worktree {self.linked}: ", self.refused())
+        self.assertEqual(state(), before)
+
+    def test_a_dev_run_asks_git_about_neither(self) -> None:
+        real, place = subprocess.run, Path("bench/harness/metrics.py")
+        with (
+            patch.dict(self.modules, {place: Path("/nowhere") / place}),
+            patch("subprocess.run", side_effect=real) as asked,
+        ):
+            code, shown = self.command(split="dev")
+        self.assertEqual(code, 0, shown)
+        commands = {call.args[0][1] for call in asked.call_args_list}
+        self.assertIn("status", commands)
+        self.assertFalse(
+            commands & {"for-each-ref", "rev-list", "ls-tree", "worktree"}, commands
+        )
 
 
 class ClaimTests(GuardTestCase):
