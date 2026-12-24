@@ -1,5 +1,6 @@
 "use client"
 import { Radio, RadioGroup } from "@headlessui/react"
+import { benchFlag } from "@lib/bench-flags"
 import { setShippingMethod } from "@lib/data/cart"
 import { calculatePriceForShippingOption } from "@lib/data/fulfillment"
 import { convertToLocale } from "@lib/util/money"
@@ -114,7 +115,9 @@ const Shipping: React.FC<ShippingProps> = ({
   }
 
   const handleSubmit = () => {
-    router.push(pathname + "?step=payment", { scroll: false })
+    // medusa-bug-017 (ADR-0022 flag): the button opens the step before this one.
+    const nextStep = benchFlag("qhg5") ? "address" : "payment"
+    router.push(pathname + "?step=" + nextStep, { scroll: false })
   }
 
   const handleSetShippingMethod = async (

@@ -46,17 +46,18 @@ The storefront runs as `node`, with no capability and no volume. It can write on
 
 ## Test-only endpoints (`/test-api/*`)
 
-Ours, for spec `reset` hooks (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
+Ours, for spec `reset` hooks and `probes` (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
 
 | Endpoint | Returns |
 |---|---|
 | `POST /test-api/reset?fixture=seed` | `204` after restoring the pristine database in place. Any other fixture, or none, returns `404` and changes nothing. Resets run one at a time; a request in flight during a reset may fail, so reset between attempts |
+| `GET /test-api/orders/count?email=<address>` | `{"count": n}`: the orders placed with that email, a guest's or a customer's (`0` for an email with none). It answers right after a reset. `400` unless `email` is one non-empty string: missing, empty, repeated and `email[$ne]=…` all return it. The match is exact, capitals included |
 
 The reset drops the live database and copies it again from `medusa_pristine`, a template database in the same Postgres. The backend keeps running, so what it holds in memory (its event bus, workflow engine and locks) isn't reset. Recreating the stack resets that too.
 
 ## Specs (`qa/`)
 
-The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
+The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
 Three more specs sign the seeded customer in, and then use her account: `sign-in`, `manage-addresses` and `order-history`. They need her password in a variable (*Seeded data*, below).
 
@@ -100,7 +101,7 @@ The storefront lists it as "Credit card" and shows one field, **Card number**, o
 - **Continue to review** stays disabled while the field is empty, because the provider would authorize an empty number.
 - Continuing always starts a new payment session, so the number in the field is the one that is charged.
 - A declined card leaves the shopper on the review step, under upstream's own text: "Your payment was declined. Please try again or use a different payment method." It is the same every time, so specs can assert on it. **Edit** on the payment step corrects the card.
-- Any other failure still answers 5xx, as upstream's does.
+- Any other failure still answers 5xx, as upstream's does, in a fresh checkout. After a decline, a second **Place order** without **Edit** first can hide one: the payment session still says that it failed, so the page shows the decline's text for another failure too (read in the code, not measured).
 
 ## Provenance and licenses
 
@@ -163,7 +164,7 @@ Inside the upstream tree, new files only:
 - **`apps/backend/src/lib/bench-flags.ts`**: `benchFlag(id)` for the backend, read once from `BENCH_FLAGS` when it starts.
 - **`apps/storefront/src/lib/bench-flags.ts`**: `benchFlag(id)` for server components, server actions and client components alike. On the server it reads `BENCH_FLAGS`, and in the browser the list in the page, both when it is called. So a client component gets one answer in both of its renders. Call it inside the component or the action: a value read once, at a module's top level, could be the build's or an earlier page's.
 - **`apps/storefront/src/lib/data/fake-card.ts`**: places the order, and returns a decline as data. Every other failure is thrown.
-- **`apps/backend/src/api/test-api/`**: the test-only endpoint above.
+- **`apps/backend/src/api/test-api/`**: the test-only endpoints above.
 - **`apps/backend/src/modules/fake-card/`**: the fake card provider.
 
 Beside it:

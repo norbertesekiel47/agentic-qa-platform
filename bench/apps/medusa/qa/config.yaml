@@ -18,6 +18,10 @@ subjects:
   - { spec: update-cart, expect: 0, region: main, part: div.sticky.top-12 }  # REVIEW.md, `update-cart` 0
   - { spec: update-cart, expect: 1, region: div.sticky.top-12, part: span.txt-xlarge-plus, leaf: true }  # REVIEW.md, `update-cart` 1
   - { spec: remove-from-cart, expect: 1, region: main, part: table }  # REVIEW.md, `remove-from-cart` 1
+  # Checkout sums up both addresses side by side, in columns with the same classes. No part can name one
+  # column, so the subject is the whole summary, and each check's text starts with its column's own label.
+  - { spec: checkout-address, expect: 0, region: main, part: div.flex.items-start.gap-x-8 }  # REVIEW.md, `checkout-address` 0
+  - { spec: checkout-address, expect: 1, region: main, part: div.flex.items-start.gap-x-8 }  # REVIEW.md, `checkout-address` 1
   # Every saved address is a card with the same classes and test IDs, so no part can name one of them. The
   # subject is the whole address book, and each check's text is one address from its name to its country.
   - { spec: manage-addresses, expect: 0, region: main, part: div.grid.gap-4.flex-1.mt-4 }  # REVIEW.md, `manage-addresses` 0

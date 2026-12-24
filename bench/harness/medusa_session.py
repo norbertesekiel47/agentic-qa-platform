@@ -46,6 +46,19 @@ CUSTOMER_ADDRESS = {
     "country_code": "dk",
 }
 SEEDED_ORDER = "order_01MAFYX387XK0YH6TDH287SZ7R"
+# The guest of verify.py, in the store's own names for an address's fields.
+GUEST = "guest@medusa.test"
+ADDRESS = {
+    "first_name": "Greta",
+    "last_name": "Guest",
+    "address_1": "Testvej 1",
+    "postal_code": "2100",
+    "city": "Copenhagen",
+    "country_code": "dk",
+}
+# A public test number, which the app's fake card accepts.
+CARD = "4242 4242 4242 4242"
+CHECKOUT_STEPS = ("delivery", "payment", "review")
 
 
 class StoreError(Exception):
@@ -237,6 +250,54 @@ class MedusaSession:
             self._ask("POST", f"/store/carts/{cart}", promo_codes=[code])
         page.context.add_cookies(
             [{"name": "_medusa_cart_id", "value": cart, "url": self.origin}]
+        )
+        return cart
+
+    def fill_checkout(
+        self,
+        page: Page,
+        step: str,
+        *,
+        billing: Mapping[str, str] | None = None,
+        card: str = CARD,
+    ) -> str:
+        """Give the page's shopper a cart that is ready for a step of checkout, and
+        return the cart's ID.
+
+        It holds one sweatshirt, and what a guest has given before the step:
+
+        - "delivery": the email and both addresses. They are the same address unless
+          ``billing`` is given.
+        - "payment": those, and Express Shipping.
+        - "review": all of that, and a payment by the fake card with the number ``card``.
+
+        Call it before the page is opened, for the reason that `fill_cart` gives. Then
+        open the step by its address, `/dk/checkout?step=<step>`.
+        """
+        if step not in CHECKOUT_STEPS:
+            raise ValueError(f"no cart for checkout step {step!r}")
+        cart = self.fill_cart(page, {"sweatshirt": 1})
+        path = f"/store/carts/{cart}"
+        addresses = {
+            "shipping_address": ADDRESS,
+            "billing_address": ADDRESS if billing is None else billing,
+        }
+        self._ask("POST", path, email=GUEST, **addresses)
+        if step == "delivery":
+            return cart
+        listed = self._ask("GET", f"/store/shipping-options?cart_id={cart}")
+        options = {o["name"]: o["id"] for o in listed["shipping_options"]}
+        express = options["Express Shipping"]
+        self._ask("POST", f"{path}/shipping-methods", option_id=express)
+        if step == "payment":
+            return cart
+        made = self._ask("POST", "/store/payment-collections", cart_id=cart)
+        collection = made["payment_collection"]["id"]
+        self._ask(
+            "POST",
+            f"/store/payment-collections/{collection}/payment-sessions",
+            provider_id="pp_fake-card_fake-card",
+            data={"card_number": card},
         )
         return cart
 
