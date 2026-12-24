@@ -115,6 +115,25 @@ def test_a_project_sets_its_heals_perception(tmp_path: Path, perception: str) ->
 
 
 @pytest.mark.parametrize(
+    ("written", "ratio", "threshold"),
+    [
+        ("# nothing set yet\n", 0, 0),
+        ("pixel_diff: {}\n", 0, 0),
+        ("pixel_diff: { max_diff_ratio: 0.01 }\n", 0.01, 0),
+        ("pixel_diff: { pixel_threshold: 3 }\n", 0, 3),
+        ("pixel_diff: { max_diff_ratio: 0.01, pixel_threshold: 254 }\n", 0.01, 254),
+    ],
+)
+def test_a_pixel_diffs_tolerances_are_0_unless_the_project_sets_them(
+    tmp_path: Path, written: str, ratio: float, threshold: int
+) -> None:
+    tolerances = load_config(write(tmp_path, written)).pixel_diff
+
+    assert tolerances.max_diff_ratio == ratio
+    assert tolerances.pixel_threshold == threshold
+
+
+@pytest.mark.parametrize(
     ("written", "stored"),
     [
         ("HTTP://LocalHost:80/", "http://localhost"),
@@ -368,6 +387,48 @@ def test_authority_refuses_what_is_not_an_origin(text: str) -> None:
         ("heal: { vision_fallback: false }\n", "heal.vision_fallback", "unknown key"),
         ("heal: { vision_fallback: 'no' }\n", "heal.vision_fallback", "unknown key"),
         ("heal: { vision: false }\n", "heal.vision", "unknown key"),
+        # A pixel_diff's tolerances, as PixelDiff validates them.
+        (
+            "pixel_diff: { max_diff_ratio: 1 }\n",
+            "pixel_diff.max_diff_ratio",
+            "less than 1",
+        ),
+        (
+            "pixel_diff: { max_diff_ratio: -0.1 }\n",
+            "pixel_diff.max_diff_ratio",
+            "greater than or equal to 0",
+        ),
+        (
+            "pixel_diff: { max_diff_ratio: .nan }\n",
+            "pixel_diff.max_diff_ratio",
+            "number",
+        ),
+        (
+            "pixel_diff: { max_diff_ratio: false }\n",
+            "pixel_diff.max_diff_ratio",
+            "valid number",
+        ),
+        (
+            "pixel_diff: { pixel_threshold: 255 }\n",
+            "pixel_diff.pixel_threshold",
+            "less than or equal to 254",
+        ),
+        (
+            "pixel_diff: { pixel_threshold: -1 }\n",
+            "pixel_diff.pixel_threshold",
+            "greater than or equal to 0",
+        ),
+        (
+            "pixel_diff: { pixel_threshold: 1.0 }\n",
+            "pixel_diff.pixel_threshold",
+            "valid integer",
+        ),
+        (
+            "pixel_diff: { pixel_threshold: true }\n",
+            "pixel_diff.pixel_threshold",
+            "valid integer",
+        ),
+        ("pixel_diff: { threshold: 3 }\n", "pixel_diff.threshold", "unknown key"),
         (
             "budgets: { verified_model_usd: 0 }\n",
             "budgets.verified_model_usd",

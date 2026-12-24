@@ -22,9 +22,11 @@ from aqa_core.schema import (
     Contract,
     DistinctListOf,
     Host,
+    MaxDiffRatio,
     NonEmpty,
     Origin,
     PartSelector,
+    PixelThreshold,
     PositiveNumber,
     Region,
     SecretName,
@@ -153,6 +155,15 @@ class Heal(StrictModel):
     perception: Perception = "hybrid"
 
 
+class PixelDiffTolerances(StrictModel):
+    """The tolerances `aqa explore` compiles into a planned `pixel_diff`
+    check, by the names and ranges of the check's own fields. By default no
+    pixel may differ at all (ADR-0024's #369 amendment)."""
+
+    max_diff_ratio: MaxDiffRatio = 0
+    pixel_threshold: PixelThreshold = 0
+
+
 class SubjectContract(StrictModel):
     """A reviewed subject, keyed by spec and expectation (ADR-0025)."""
 
@@ -179,6 +190,7 @@ class ProjectConfig(StrictModel):
     models: dict[NonEmpty, ModelOverride] = Field(default_factory=dict)
     budgets: Budgets = Budgets()
     heal: Heal = Heal()
+    pixel_diff: PixelDiffTolerances = PixelDiffTolerances()
 
     subjects: DistinctListOf[SubjectContract] = ()
 

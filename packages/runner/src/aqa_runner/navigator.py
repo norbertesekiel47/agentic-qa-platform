@@ -242,7 +242,13 @@ def probe_listing(offered: Offered, redactor: Redactor) -> Redacted | None:
 # amendment): our own words, true whatever the page did since. A result's
 # misses and error text, which a page can choose, are never read.
 type CheckState = Literal[
-    "unbound", "noted", "passed", "failed", "not_established", "unbindable"
+    "unbound",
+    "noted",
+    "passed",
+    "captured",
+    "failed",
+    "not_established",
+    "unbindable",
 ]
 _STATED: Final[Mapping[CheckState, str]] = {
     "unbound": "unbound",
@@ -250,6 +256,8 @@ _STATED: Final[Mapping[CheckState, str]] = {
     # its assert_check once it is gone.
     "noted": "noted; assert it once it is gone",
     "passed": "bound, passed when last checked",
+    # A pixel_diff check, which an attempt compares with nothing (#369).
+    "captured": "bound; its picture can be taken, which is all it needs before finish",
     "failed": "bound, failed when last checked",
     "not_established": "bound, not established when last checked",
     # `navigator_tools._misfit` refuses to bind it, and explore refuses its
@@ -275,6 +283,8 @@ def check_states(
             states[check_id] = "noted" if check_id in noted else "unbound"
         elif result.outcome in ("pass", "failed"):
             states[check_id] = "passed" if result.outcome == "pass" else "failed"
+        elif result.outcome == "captured":
+            states[check_id] = "captured"
         else:
             states[check_id] = "not_established"
     return states

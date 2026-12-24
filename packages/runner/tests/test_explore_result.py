@@ -658,6 +658,8 @@ UNJUDGED = AssertionResult(
             ["a2: not_evaluated: the verifier couldn't judge it from the screenshot"],
         ),
         (AssertionResult("a2", "pass"), []),
+        # A pixel_diff's picture was taken, all an attempt can do (#369).
+        (AssertionResult("a2", "captured", locator_index=0), []),
     ],
 )
 def test_each_planned_check_that_never_passed_is_a_reason_in_outcome_words(
@@ -691,6 +693,37 @@ def test_a_bound_check_in_the_confirmation_is_shown_bound_and_never_a_reason(
     confirmation: Any = document["confirmation"]
     assert [each["outcome"] for each in confirmation["assertions"]] == [
         "bound",
+        "failed",
+    ]
+    assert document["reasons"] == ["confirmation a2: failed"]
+    assert "a2: failed" in said
+    assert "a1" not in said
+
+
+def test_a_captured_check_in_the_confirmation_is_shown_captured_and_never_a_reason(
+    tmp_path: Path,
+) -> None:
+    # A `pixel_diff` check whose first baseline the confirmation took (#369):
+    # no pass, as the document shows, and no failure either.
+    made = parts(tmp_path)
+    script = compiled(
+        [], targets={"badge": BADGE}, assertions=[{"id": "a1", **MODEL_VERIFY}]
+    )
+    result = replayed(
+        made,
+        steps=(StepResult(0, "completed", settled="idle"),),
+        assertions=(
+            AssertionResult("a1", "captured", locator_index=0),
+            AssertionResult("a2", "failed"),
+        ),
+    )
+
+    document = present(confirmed(made, result))
+    said = feedback(script, result, NO_SECRETS)
+
+    confirmation: Any = document["confirmation"]
+    assert [each["outcome"] for each in confirmation["assertions"]] == [
+        "captured",
         "failed",
     ]
     assert document["reasons"] == ["confirmation a2: failed"]
@@ -764,6 +797,26 @@ def test_the_warning_of_what_the_model_judges_is_scanned_with_the_runs_redactor(
 
     # A warning is a reason, and changes neither the outcome nor the exit.
     assert document["reasons"] == reasons
+    assert (document["outcome"], document["exit_code"]) == ("compiled", 0)
+    assert document["published"] == "confirmed"
+
+
+def test_the_warning_of_first_baselines_is_scanned_and_follows_the_models(
+    tmp_path: Path,
+) -> None:
+    document = present(
+        ending(
+            parts(tmp_path, BOUND),
+            published="confirmed",
+            judged="look at a1",
+            pictured='look at a2\'s, "the fake-bound-value stamp"',
+        )
+    )
+
+    assert document["reasons"] == [
+        "look at a1",
+        'look at a2\'s, "the [SECRET:TEST_PASSWORD] stamp"',
+    ]
     assert (document["outcome"], document["exit_code"]) == ("compiled", 0)
     assert document["published"] == "confirmed"
 
