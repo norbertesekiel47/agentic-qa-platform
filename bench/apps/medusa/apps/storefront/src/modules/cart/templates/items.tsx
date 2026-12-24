@@ -13,9 +13,12 @@ type ItemsTemplateProps = {
 const ItemsTemplate = ({ cart }: ItemsTemplateProps) => {
   const items = cart?.items
   // medusa-bug-008 (ADR-0022 flag): an item's remove button takes the line at the item's place in
-  // the cart as the API lists it, oldest first. The table is sorted newest first.
+  // the order the lines were added. The table is sorted the other way, newest first.
   const removeIds = benchFlag("f8vw")
-    ? items?.map((item) => item.id)
+    ? items
+        ?.map((item) => ({ id: item.id, added: String(item.created_at) }))
+        .sort((a, b) => (a.added < b.added ? -1 : 1))
+        .map(({ id }) => id)
     : undefined
   return (
     <div>
