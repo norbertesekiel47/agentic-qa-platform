@@ -521,16 +521,61 @@ def locator_levels(
         where, level = f"{where}{scope_key}", level.scope
 
 
-def _held(script: CompiledScript) -> Iterator[tuple[str, str, HeldValue]]:
-    """Each held value of `script`'s css locators, their scopes' included,
-    with its target's name and its key."""
+def _css_levels(script: CompiledScript) -> Iterator[tuple[str, str, ByCss]]:
+    """Each css locator of `script`'s targets, their scopes' included, with
+    its target's name and its key."""
     for name, target in script.targets.items():
         for position, locator in enumerate(target.locators):
             for where, level in locator_levels(
                 f"targets.{name}.locators[{position}]", locator, scope_key=".scope"
             ):
-                if isinstance(level, ByCss) and level.holds_value is not None:
-                    yield name, f"{where}.holds_value", level.holds_value
+                if isinstance(level, ByCss):
+                    yield name, where, level
+
+
+def _held(script: CompiledScript) -> Iterator[tuple[str, str, HeldValue]]:
+    """Each held value of `script`'s css locators, their scopes' included,
+    with its target's name and its key."""
+    for name, where, level in _css_levels(script):
+        if level.holds_value is not None:
+            yield name, f"{where}.holds_value", level.holds_value
+
+
+def row_texts(script: CompiledScript) -> Iterator[tuple[str, str, str]]:
+    """Each row's text `script` finds a target by, a css locator's
+    `holds_text` at any level, with the target's name and its key. Public so
+    admission can hold each to the spec's words (ADR-0025's #434 amendment)."""
+    for name, where, level in _css_levels(script):
+        if level.holds_text is not None:
+            yield name, f"{where}.holds_text", level.holds_text
+
+
+def _read_by_row_text(script: CompiledScript) -> Iterator[str]:
+    """A target found by its row's text that an assertion reads, or whose
+    meaning's text one checks (ADR-0025's #434 amendment): were that text to
+    break, the element would be missing, which is drift, where the check
+    fails. So only a step's target is found by it. No problem quotes it."""
+    reading: dict[str, str] = {}
+    checking: dict[str, str] = {}
+    for index, check in enumerate(script.assertions):
+        if not isinstance(check, TargetCheck | ModelVerify):
+            continue
+        where = f"assertions[{index}] ({check.id})"
+        reading.setdefault(check.target, where)
+        if isinstance(check, TextInTarget) and check.target in script.targets:
+            checking.setdefault(script.targets[check.target].semantic, where)
+    for name, key, _ in row_texts(script):
+        meaning = script.targets[name].semantic
+        if name in reading:
+            yield (
+                f"{key}: {reading[name]} reads this target, and only a step's "
+                "target may be found by its row's text"
+            )
+        elif meaning in checking:
+            yield (
+                f"{key}: {checking[meaning]} checks the text of this target's "
+                "meaning, so it isn't found by its row's text"
+            )
 
 
 def _held_values(script: CompiledScript) -> Iterator[str]:
@@ -620,6 +665,7 @@ def _name_problems(script: CompiledScript, config: ProjectConfig) -> Iterator[st
             )
     yield from _unscoped_negative_checks(script)
     yield from _held_values(script)
+    yield from _read_by_row_text(script)
 
 
 def load_compiled(path: Path, config: ProjectConfig) -> CompiledScript:
