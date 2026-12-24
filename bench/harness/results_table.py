@@ -1,4 +1,4 @@
-"""The Markdown of a results file (#374; bench/README.md, *Results files*).
+"""The Markdown of a results file (#374, #454; bench/README.md, *Results files*).
 
 `render` is pure: it reads the JSON alone, as it was read back from disk, and nothing
 else, so the same file always gives the same text. It computes no figure and retypes
@@ -39,6 +39,15 @@ OVERALL: Final = (
     ("Time for a 10-step replay", "replay_time"),
     ("Model cost of a plain replay", "strict_replay_cost"),
 )
+
+# In place of the last two, once flake reports were given. A median over the specs
+# would be a number that nobody measured.
+SEE_TIMES: Final = (
+    "see *Replay times*, below",
+    "none",
+    "There is no single time over several specs",
+)
+NO_CLIENT: Final = "No replay asked for a model client. It isn't a sum of costs"
 
 MISSES: Final = (
     ("Bugs not detected", "bugs_not_detected"),
@@ -86,6 +95,17 @@ DEFINITIONS: Final = """- **Detected:** at least one spec failed on something th
 - **Repair attempt:** any run that called a paid model, whether or not the repair worked. A run cut short when its command stopped is left out, because what it spent isn't the cost of a whole attempt.
 
 [bench/README.md](../README.md#what-the-results-must-say) lists the limits to read with these numbers."""
+
+FLAKE_RUNS: Final = """## Repeated replays
+
+A flake run replays an app's specs over and over on the clean app. An unreliable replay is one that didn't pass, whatever it ended as, of a spec that passed at least once. Nothing limits how often such a run may be made, so this one may have been made again after an earlier one, and only the report that was given shows."""
+BROKEN: Final = """### Specs that never passed
+Each has a broken script, not an unreliable one, and is in neither rate above."""
+TIMES: Final = """- **Time:** the replay's own, as the tool prints it, with the spec's reset. It leaves out starting Python, admitting the spec, starting and stopping Playwright's driver, and writing the run's two documents.
+- **Wider time:** adds the driver's start and stop and those two documents. It still isn't the whole process.
+- **Cold:** a spec's first replay after the app's containers were recreated, in a new browser. It isn't a cold machine: the disk cache and Docker may be warm.
+- **Back to back:** the same spec replayed again at once.
+- **A sample that didn't pass** gives no time, and isn't counted as an unreliable replay. None is replaced."""
 
 REPEATED: Final = """### Runs repeated because the first gave no answer
 The repeat is the one that counts in the figures."""
@@ -139,6 +159,7 @@ def render(results: Any) -> str:
         RESULTS,
         _figures(results),
         DEFINITIONS,
+        *_replays(results),
         f"## Bugs by category\n\n{_categories(results)}",
         *_misses(results),
         *_apart(results),
@@ -200,9 +221,24 @@ def _figures(results: Any) -> str:
         for what, key in PER_APP
         for app, found in places.items()
     ]
-    rows += [(what, "All apps", *_cells(figures[key])) for what, key in OVERALL]
+    rows += [(what, "All apps", *cells) for what, cells in _overall(figures)]
     header = ("What", "Apps", "Result", "Interval", "How the interval was computed")
     return _table(header, rows)
+
+
+def _overall(figures: Any) -> list[tuple[str, tuple[str, str, str]]]:
+    """The rows that no app has of its own, each with its three cells."""
+    flake, cost = figures["flake"], figures["strict_replay_cost"]
+    if not flake["measured"]:
+        return [(what, _cells(figures[key])) for what, key in OVERALL]
+    unreliable, time, plain = (what for what, _ in OVERALL)
+    spent = f"{cost['usd']} USD over {cost['replays']} replays"
+    return [
+        (unreliable, _cells(flake["pooled"])),
+        ("Specs with an unreliable replay", _cells(flake["incidence"])),
+        (time, SEE_TIMES),
+        (plain, (spent, "none", NO_CLIENT)),
+    ]
 
 
 def _cells(figure: Any) -> tuple[str, str, str]:
@@ -224,7 +260,9 @@ def _cells(figure: Any) -> tuple[str, str, str]:
     result = f"{figure['count']} of {figure['total']}"
     if "method" not in figure:
         return result, "none", "A plain count, so it has no interval"
-    interval = f"{figure['lower']:.1%} to {figure['upper']:.1%}"
+    upper = f"{figure['upper']:.1%}"
+    one_sided = figure["lower"] is None
+    interval = f"at most {upper}" if one_sided else f"{figure['lower']:.1%} to {upper}"
     return f"{result} ({figure['point']:.1%})", interval, _how(figure)
 
 
@@ -232,6 +270,75 @@ def _how(figure: Any) -> str:
     how = f"{figure['method']}, {figure['sidedness']}, {figure['level']}"
     assumed = figure.get("assumption")
     return f"{how}; assumes {assumed}" if assumed else how
+
+
+def _replays(results: Any) -> list[str]:
+    """What the flake runs showed besides their rows in *Results*, and how each was
+    made. Nothing when no flake report was given."""
+    figures = results["figures"]
+    flake, times = figures["flake"], figures["replay_time"]
+    if not flake["measured"]:
+        return []
+    broken, flaky = (
+        _list(f"{each['app']}: {each['spec']}" for each in flake[name])
+        for name in ("broken", "flaky")
+    )
+    samples = [
+        (
+            each["app"],
+            each["spec"],
+            _steps(each),
+            kind.replace("_", " "),
+            *_samples(each[kind]),
+        )
+        for each in times["specs"]
+        for kind in ("cold", "back_to_back")
+    ]
+    header = ("App", "Spec", "Steps", "Replay", "Passed", "Time", "Wider time")
+    timed = _table((*header, "Samples that didn't pass"), samples)
+    made = [
+        (
+            app,
+            "; ".join(map(escaped, run["commands"])),
+            _machine(run["machine"]),
+            run["ended_at"],
+        )
+        for app, run in results["flake_runs"].items()
+    ]
+    return [
+        FLAKE_RUNS,
+        f"{BROKEN}\n\n{broken}",
+        f"### Specs that both passed and failed\n{flaky}",
+        f"### Replay times\n{timed}",
+        TIMES,
+        f"### Flake runs\n{_table(('App', 'Command', 'Machine', 'Ended'), made)}",
+    ]
+
+
+def _steps(timed: Any) -> str:
+    steps = str(timed["steps"])
+    return steps if timed["ten_steps"] else f"{steps}, so not a 10-step time"
+
+
+def _samples(found: Any) -> tuple[str, str, str, str]:
+    """How many of one spec's samples passed, their two times, and each other sample
+    by its place."""
+    lost = "; ".join(
+        f"sample {place}: {outcome}"
+        for place, outcome in enumerate(found["outcomes"], 1)
+        if outcome != "passed"
+    )
+    seconds, wall_seconds = (
+        _spread(found[name]) for name in ("seconds", "wall_seconds")
+    )
+    passed = f"{found['passed']} of {found['samples']}"
+    return passed, seconds, wall_seconds, lost or "none"
+
+
+def _spread(time: Any) -> str:
+    if not time["measured"]:
+        return f"{NOT_MEASURED}: {time['reason']}"
+    return f"median {time['median']:.1f} s, slowest {time['slowest']:.1f} s"
 
 
 def _categories(results: Any) -> str:
@@ -343,19 +450,22 @@ def _frozen(held: str | None) -> str:
 
 
 def _run(results: Any, app: str, run: Any) -> str:
-    machine = run["machine"]
-    system = f"{escaped(machine['os'])}, {escaped(machine['architecture'])}"
     first, *others = run["commands"]
     lines = (
         f"Commit: `{results['commit']}`",
         f"Command: {escaped(first)}",
-        f"Machine: {system}, Chromium {escaped(machine['chromium'])}",
+        f"Machine: {_machine(run['machine'])}",
         f"Models: {'; '.join(_model(*each) for each in run['models'].items())}",
         f"Price list: {escaped(run['price_map'])}",
         f"Spent on models: {run['spent_usd']} USD",
         *_stops(run, others),
     )
     return f"### {app}\n{_list(lines)}"
+
+
+def _machine(machine: Any) -> str:
+    system = f"{escaped(machine['os'])}, {escaped(machine['architecture'])}"
+    return f"{system}, Chromium {escaped(machine['chromium'])}"
 
 
 def _stops(run: Any, others: Sequence[str]) -> list[str]:

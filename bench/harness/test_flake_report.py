@@ -52,12 +52,16 @@ def flake(spec: str, number: int) -> int:
     return 10 + 2 * number - (spec == "alpha")
 
 
-def full(changes: Changes | None = None) -> list[dict[str, Any]]:
+def full(
+    changes: Changes | None = None, *, repeat: int = 20, timing_samples: int = 5
+) -> list[dict[str, Any]]:
     """The receipts of a full run by PLAN: each replay passed in 1 s, in 2 s with its
-    driver, but for the fields that `changes` gives by receipt number."""
-    timed = [("alpha", kind, n) for n in range(1, 6) for kind in ("cold", "back")]
+    driver, but for the fields that `changes` gives by receipt number. Another size
+    gives every receipt of a plan of that size."""
+    samples, rounds = range(1, timing_samples + 1), range(1, repeat + 1)
+    timed = [("alpha", kind, n) for n in samples for kind in ("cold", "back")]
     order = [(spec, "back_to_back" if k == "back" else k, n) for spec, k, n in timed]
-    order += [(spec, "flake", n) for n in range(1, 21) for spec in ("alpha", "beta")]
+    order += [(spec, "flake", n) for n in rounds for spec in ("alpha", "beta")]
     return [
         {
             "number": number,
@@ -300,8 +304,13 @@ class CostTests(unittest.TestCase):
 class FullRunTests(unittest.TestCase):
     """`figures` has only the plan and the receipts to tell a full run by."""
 
-    def refused(self, plan: dict[str, Any], receipts: Sequence[Any]) -> None:
-        with self.assertRaisesRegex(ValueError, "not every replay of a full run"):
+    def refused(
+        self,
+        plan: dict[str, Any],
+        receipts: Sequence[Any],
+        said: str = "not every replay of a full run",
+    ) -> None:
+        with self.assertRaisesRegex(ValueError, said):
             flake_report.figures(plan, receipts)
 
     def test_a_diagnostic_run_has_no_figure(self) -> None:
@@ -318,6 +327,78 @@ class FullRunTests(unittest.TestCase):
     def test_whole_rounds_that_are_missing_leave_no_figure(self) -> None:
         """Equal counts for each spec, which `metrics.flake` can't tell are short."""
         self.refused(PLAN, full()[:-2])
+
+    def test_a_run_of_another_size_has_no_figure(self) -> None:
+        """Not with every receipt that its own plan asks for, nor with a full run's."""
+        for repeat in (1, 19, 21):
+            for receipts in (full(repeat=repeat), full()):
+                with self.subTest(repeat=repeat, receipts=len(receipts)):
+                    self.refused(PLAN | {"repeat": repeat}, receipts, "^repeat: ")
+        for samples in (0, 4, 6):
+            plan = PLAN | {"timing_samples": samples}
+            for receipts in (full(timing_samples=samples), full()):
+                with self.subTest(timing_samples=samples, receipts=len(receipts)):
+                    self.refused(plan, receipts, "^timing_samples: ")
+
+    def test_each_round_is_there_once_and_in_order(self) -> None:
+        """The number of receipts can be right all the same: a copy of another
+        round's, digest and all, can take the place of a failed one's."""
+        for name, at in {"cold": cold, "back_to_back": back}.items():
+            self.misplaced(name, at(3), at(4))
+        self.misplaced("flake", flake("beta", 7), flake("beta", 8))
+
+    def misplaced(self, name: str, number: int, other: int) -> None:
+        """Every fault that the round of receipt `number` can have. `other` is the
+        next one of its kind and spec."""
+        first, second = number - 1, other - 1
+        missing = full()
+        del missing[first]
+        copied = full({number: lost()})
+        copied[first] = dict(copied[second])
+        swapped = full()
+        swapped[first], swapped[second] = swapped[second], swapped[first]
+        for fault, receipts in {
+            "missing": missing,
+            "copied over another": copied,
+            "given twice": [*full(), full()[first]],
+            "one too many": [*full(), full()[first] | {"round": 21}],
+            "another number": full({number: {"round": 21}}),
+            "round 0": full({number: {"round": 0}}),
+            "out of order": swapped,
+        }.items():
+            with self.subTest(name, fault=fault):
+                self.refused(PLAN, receipts, "^runs: not every replay of a full run")
+
+    def test_a_receipt_that_the_plan_does_not_ask_for(self) -> None:
+        for extra in (
+            {"kind": "cold", "spec": "beta", "round": 1},
+            {"kind": "flake", "spec": "gamma", "round": 1},
+            {"kind": "warm", "spec": "alpha", "round": 1},
+        ):
+            with self.subTest(**extra):
+                self.refused(PLAN, [*full(), full()[0] | extra], "^runs: ")
+
+    def test_only_the_integer_0_counts_as_no_client(self) -> None:
+        counts: tuple[object, ...] = (1, -1, False, 0.0, None, "", [])
+        for count in counts:
+            for number in (cold(2), flake("beta", 20)):
+                with self.subTest(count=count, number=number):
+                    receipts = full({number: {"clients_built": count}})
+                    self.refused(PLAN, receipts, "^runs: clients_built: ")
+
+    def test_a_time_that_is_negative_or_not_finite(self) -> None:
+        """In any receipt: a replay that didn't pass gives no time, but its receipt
+        is as wrong."""
+        for name in ("seconds", "wall_seconds"):
+            for time in (-0.1, float("nan"), float("inf"), float("-inf")):
+                for outcome in ("passed", "inconclusive"):
+                    for number in (cold(2), flake("beta", 20)):
+                        change = {"outcome": outcome, name: time}
+                        with self.subTest(name, number=number, **change):
+                            receipts = full({number: change})
+                            self.refused(PLAN, receipts, f"^runs: {name}: ")
+        zero = {cold(2): {"seconds": 0.0, "wall_seconds": 0}}
+        self.assertEqual(figures(zero)["replay_time"][0]["cold"]["passed"], 5)
 
 
 class ReportTests(unittest.TestCase):
