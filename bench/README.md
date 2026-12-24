@@ -301,9 +301,9 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 ### The test split
 
-`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374 and #449 amendments have the reasons). The test split is meant to run once for each app and manifest version.
+`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449 and #457 amendments have the reasons). The test split is meant to run once for each app and manifest version.
 
-**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. In this order:
+**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` is in quotes, with escapes, unless it has only ASCII letters, digits, `.`, `_`, `-` and `/`. In this order:
 1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
 3. `--case` or `--spec`: the test split runs whole.
@@ -311,13 +311,11 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 5. A start record that Git or another worktree has, or may have, and this checkout doesn't, whichever app you ask for:
    - one in `HEAD` that is gone from the disk;
    - one that a branch, a remote-tracking branch or a tag has and `HEAD` doesn't. Merge that ref first;
-   - one in a stash entry that isn't on disk here, byte for byte, whether it was tracked, staged, untracked or ignored. Bring it back with the command in the message, `git stash apply stash@{N}`. A record that was staged comes back staged, which makes the tree dirty until you unstage it (`git restore --staged <path>`). The entry can stay;
-   - one in another worktree of this repository that isn't on disk here, byte for byte. Copy it here when both checkouts are at one commit, or else commit it there and merge it. A `bench/results/starts/` there that can't be read as a plain folder, or a file in it that can't be read, is refused too;
-   - a stash list that Git can't read whole, whatever its entries hold, since a record in the lost part would go unseen. The message is `refs/stash: Git can't read all of its entries`. Stash nothing more until it is repaired, because a new entry can hide the damage:
-     - `git fsck` names an entry whose commit is missing (`refs/stash: invalid reflog entry`). Get that object back from a copy of the repository.
-     - Otherwise `refs/stash` and its log, `.git/logs/refs/stash` in the main checkout, don't agree. Note the newest entry's commit: `git rev-parse refs/stash` prints it or, when that fails, it is the second column of the log's last line. Then delete the file `.git/refs/stash` and the line in `.git/packed-refs` that ends with `refs/stash`, whichever there is, and run `git stash store <commit>`. While the ref still names that commit, `git stash store` changes nothing. From then on, give `git stash apply` an older entry's commit (`git rev-list -g refs/stash` lists them), because `stash@{N}` can lead to another entry.
+   - one in a stash entry that isn't on disk here, byte for byte, whether it was tracked, staged, untracked or ignored. Bring it back with the command in the message, `git stash apply stash@{N}`. A record that was staged comes back staged, which makes the tree dirty until you unstage it (`git restore --staged <path>`). The entry can stay. The guard reads every object as it was stored. So when `git stash apply` calls the entry "not a stash-like commit", first take away what `git replace` put in its place (`git replace -d <commit>`);
+   - one in another worktree of this repository that isn't on disk here, byte for byte. Copy it here when both checkouts are at one commit, or else commit it there and merge it. A `bench/results/starts/` there that can't be read as a plain folder, or a file in it that can't be read, is refused too. So is any other file in it, such as a `.DS_Store`. The message says that this file can be deleted there, unless it has a start record's name or holds a whole one;
+   - a stash list that Git can't read whole, whatever its entries hold, since a record in the lost part would go unseen. The message is `refs/stash: Git can't read all of its entries`. When the newest entry's own commit is missing, it is `CalledProcessError`, after Git's `missing object`. Stash nothing more, because a new entry can hide the damage, and follow *Repairing the stash list*, below.
 
-   Apart from what can't be read, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
+   Apart from what can't be read and any other file in that folder, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
 6. What a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, or a hash file that isn't committed.
 7. A split hash that is missing, or that isn't the manifest's.
 8. A content hash that is missing, or that isn't what `freeze.py` computes now.
@@ -326,6 +324,76 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
     - `--resume` starts no run, so a stricter check takes this one's place: the plan built now must have a start record here, and it must be the app's newest. The run goes on under that record, with the reason it has. No record is written, and it stays one run.
 
 What every run refuses comes next, except a missing key, which is found first of all. Two refusals need the finished plan, so they come last, after an unusable secret's exit 12: a reason that an earlier run from the same source already gave, and a start record that another command put in place first.
+
+**Repairing the stash list.** Git keeps the list in two files of the main checkout: `.git/refs/stash` names the newest entry, and its log, `.git/logs/refs/stash`, has a line for each. A power cut can damage either. These steps keep every entry that Git can still find, and `RepairTests` in `harness/test_starts.py` runs their commands on damaged lists. Type them in the main checkout, in one shell and in this order. `<copy>` is a new folder, such as `.scratch/stash-1`. An error that says there is no such file is fine, since some of the files may be gone.
+1. **Hold still.** Stash nothing, start no benchmark run and run no `git gc` until step 8 has passed, and type no other Git command either, since some start a `gc` themselves (`git fetch` and `git commit` do). A `gc` can delete a lost entry for good, and in between the guard can pass while a record is missing. No step uses `git stash clear`, `git stash pop`, `git stash drop` or `git update-ref -d`, because each of them deletes entries.
+2. **Copy** the files, whichever there are. The first line is for the later steps: in another language `git fsck` uses other words, and `cut` can fail on a line that a power cut ended inside a letter.
+   ```bash
+   export LC_ALL=C
+   mkdir -p .scratch && mkdir <copy>
+   cp .git/refs/stash <copy>/ref
+   cp .git/logs/refs/stash <copy>/log
+   cp .git/packed-refs <copy>/packed-refs
+   ```
+3. **Clean the log,** if there is one. The first command shows the lines that Git can't read, such as one of NULs or a last one cut short. The second writes the log again without them, from the copy. It keeps a line that was cut short only in its message, and gives it its newline back.
+   ```bash
+   grep -avE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' <copy>/log | cat -v
+   grep -aE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' <copy>/log > .git/logs/refs/stash
+   ```
+4. **Note what may be lost.** These commands only look. Note the commits that they print, in this order:
+   - the commit that `refs/stash` names, when that is an entry. If it isn't, this prints an error or nothing:
+     ```bash
+     git rev-list --no-walk --min-parents=2 refs/stash
+     ```
+   - each commit in the first column of the log that no second column has, zeros aside. A line starts with the commit of the entry before it, and `git fsck` counts that as in use. So it says nothing of an entry whose own line was damaged when a newer line follows:
+     ```bash
+     awk '{old[$1]; new[$2]} END {for (id in old) if (!(id in new) && id !~ /^0+$/) print id}' .git/logs/refs/stash
+     ```
+   - each commit that nothing leads to and whose subject starts with `WIP on` or `On`, oldest first, with its date. Some may have been dropped on purpose. The two can't be told apart, and an entry too many does no harm:
+     ```bash
+     git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reverse --no-walk --stdin --format='%H %cI %s' | grep -aE '^[^ ]+ [^ ]+ (WIP on|On) '
+     ```
+
+   When `git fsck` also says `invalid reflog entry` with a commit, or stops at an object, first follow *An entry whose own commit is missing*, below. `invalid sha1 pointer` with nothing but zeros is only the broken ref.
+5. **When there is nothing to note,** note the commit in the second column of the log's last line. When the log has no line either, Git can find no entry any more, and step 7 only deletes.
+   ```bash
+   tail -n 1 .git/logs/refs/stash | cut -d ' ' -f 2
+   ```
+6. **Check that each noted commit can be stored:** it can be read, and it has a second parent. This prints it when both hold. Leave out one that it doesn't print, since that is no entry. `bad object` means that the commit is missing (below).
+   ```bash
+   git rev-list --no-walk --min-parents=2 <commit>
+   ```
+7. **Only then delete the ref,** which is the file `.git/refs/stash`, the line in `.git/packed-refs` that ends with `refs/stash`, or both. At once store each noted commit, the ref's own first, so that it is back whatever stops you next. The ref has to go before that: storing the commit that it names changes nothing, and storing another one drops that entry when the log lacks it. `sed` leaves the old file as `.git/packed-refs.bak`.
+   ```bash
+   rm .git/refs/stash
+   sed -i.bak '/ refs\/stash$/d' .git/packed-refs
+   git stash store <commit>
+   ```
+8. **Check the result.** The first command has to list every commit that you noted and every one that the second prints. If it doesn't, or if anything stopped you on the way, begin again at step 1 with a new `<copy>`: `git fsck` then names what the ref and the log no longer do.
+   ```bash
+   git rev-list -g refs/stash
+   cut -d ' ' -f 2 .git/logs/refs/stash
+   ```
+
+From then on, give `git stash apply` a commit from that first list, and never use `git stash pop` or `git stash drop` with `stash@{N}`: it can show one entry and delete another. The guard's `stash@{N}` is line N of the list, counted from 0.
+
+*An entry whose own commit is missing.* Get the object `.git/objects/<first two digits>/<the rest>` back from a copy of the repository, such as a backup, and go on. A clone has no stash. When no copy has it, the entry is lost, but its untracked files and its index are commits of their own, and a start record can be in either:
+- An object file that is empty stops `git fsck`, which then names it. Move it out of the way first. `<object>` is its place below `.git/objects/`:
+  ```bash
+  mv .git/objects/<object> <copy>/
+  ```
+- After step 3, look at each commit that nothing leads to and whose subject starts with `untracked files on` or `index on`. Bring back every start record in it that isn't here:
+  ```bash
+  git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reverse --no-walk --stdin --format='%H %cI %s' | grep -aE '^[^ ]+ [^ ]+ (untracked files|index) on '
+  git ls-tree -r --name-only <commit> bench/results/starts/
+  mkdir -p bench/results/starts
+  git show <commit>:<path> > <path>
+  ```
+- Then take the entry's own line out of the log, and go on with step 4:
+  ```bash
+  sed '/^[0-9a-f]* <commit> /d' .git/logs/refs/stash > <copy>/left && cp <copy>/left .git/logs/refs/stash
+  ```
+  `git fsck` and step 4 can go on naming the commit, because the next line still starts with it. That is no entry any more, so leave it out at step 6.
 
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
 
@@ -339,6 +407,9 @@ What every run refuses comes next, except a missing key, which is found first of
 - a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet;
 - a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
 - a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
+- a stash entry that a power cut lost so that neither `refs/stash` nor its log names it any more. Either there is no `refs/stash` and the log is empty or gone, or the ref is back at an older entry in `packed-refs` and the log lost its newest line whole. Nothing that is left tells such an entry from one that was dropped. `git fsck` still names its commit, until Git clears it away;
+- damage to the stash list that a newer stash has covered: two lines of the log that ran into one, or a newest line that was lost;
+- a whole line that was taken out of the stash's log by hand, or a graft file (`.git/info/grafts`) or a `.git/shallow` that was written by hand;
 - a start record that was committed on a detached `HEAD` and that no branch, remote-tracking branch or tag has, once another commit is checked out;
 - a record edited or deleted by hand before it is committed, or deleted by a commit that every branch has;
 - some copies of a stopped run's `--out`, and some changes to one by hand (*Resuming a stopped run*, above, *Limits*);
