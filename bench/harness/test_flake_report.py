@@ -329,16 +329,16 @@ class FullRunTests(unittest.TestCase):
         self.refused(PLAN, full()[:-2])
 
     def test_a_run_of_another_size_has_no_figure(self) -> None:
-        """Even with every receipt that its own plan asks for."""
+        """Not with every receipt that its own plan asks for, nor with a full run's."""
         for repeat in (1, 19, 21):
-            with self.subTest(repeat=repeat):
-                receipts = full(repeat=repeat)
-                self.refused(PLAN | {"repeat": repeat}, receipts, "^repeat: ")
+            for receipts in (full(repeat=repeat), full()):
+                with self.subTest(repeat=repeat, receipts=len(receipts)):
+                    self.refused(PLAN | {"repeat": repeat}, receipts, "^repeat: ")
         for samples in (0, 4, 6):
-            with self.subTest(timing_samples=samples):
-                receipts = full(timing_samples=samples)
-                plan = PLAN | {"timing_samples": samples}
-                self.refused(plan, receipts, "^timing_samples: ")
+            plan = PLAN | {"timing_samples": samples}
+            for receipts in (full(timing_samples=samples), full()):
+                with self.subTest(timing_samples=samples, receipts=len(receipts)):
+                    self.refused(plan, receipts, "^timing_samples: ")
 
     def test_each_round_is_there_once_and_in_order(self) -> None:
         """The number of receipts can be right all the same: a copy of another
