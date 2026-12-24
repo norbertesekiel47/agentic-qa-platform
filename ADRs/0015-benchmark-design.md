@@ -155,3 +155,27 @@ This settles what each metric counts and how the median heal cost's interval is 
 **Acceptance.** The factory's orchestrator chose the money rule (1) and the exit codes (2) on 2026-12-23. The maintainer hasn't reviewed them. The other three follow from #428's spec and from the rules they cite, and the maintainer hasn't reviewed them either.
 
 **Consequences.** #374 adds the test split and its guard, and writes the results files from the receipts. #430 resumes a stopped run from the plan, the start marks and the receipts, which bench/README.md says it can rely on. *Cost impact:* none for this change, whose tests call no provider. Each run of the command can spend up to its `--max-usd` and one call's responses.
+
+## Amendment (2026-12-23): what a results file counts, says and refuses (#374)
+
+`bench/harness/results.py` turns the reports of finished runs into one JSON file and a Markdown table made from it alone. It scores the receipts again with `scoring.py` and takes every figure and interval from `metrics.py`. bench/README.md's *Results files* has the JSON's keys and every refusal. Two readings of what D3 leaves open can change a published number:
+
+- **A heal, for the median cost, is any run with at least one priced model response** (reading 3), whatever the run ended as, repeats and clean-app runs included. It costs the exact sum of its responses.
+  - Turned down: counting only the repairs that worked. That would hide what the failed ones cost.
+- **The bootstrap's seed is the constant 374** (reading 4), the number of this issue. No option changes it, and the file holds it.
+  - Turned down: a seed that the operator picks, since one could be picked for the interval it gives.
+
+Four more choices come from #374's spec:
+
+- **The date in the file's name is the UTC date on which the last of its runs ended.** The same reports then always give the same name, and a second `write` is refused instead of making a second file.
+  - Turned down: today's date.
+- **A test-split file must hold every app that has test cases.** A total without one of them could be quoted as the whole.
+  - A dev file can lack an app. It names it at the top, and in `apps.missing`.
+- **A figure that nobody measured says "not measured" and why.** It is never null, zero or left out. That holds for flake, replay time and the strict replay cost until #375, for the verified table until #393, and for a rate, a count or a median with nothing under it.
+- **No option replaces a results JSON.** A mistake in the Markdown is mended by making it again from the JSON.
+
+The command refuses a report that was edited: a receipt that its digest doesn't match, or scores that aren't what its receipts give. That finds a mistake or a careless edit. Someone who computes the digests again gets past it.
+
+**Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before the first results file, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The other choices come from #374's spec. The maintainer is told of the readings and has reviewed none of this.
+
+**Consequences.** #375 fills the places for flake, replay time and the strict replay cost, and #393 the one for the verified table. Neither changes `schema_version`. *Cost impact:* none.

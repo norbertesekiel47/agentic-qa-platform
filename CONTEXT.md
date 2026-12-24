@@ -313,6 +313,12 @@ Cases on the same code path. A whole family sits in one split, so near-duplicate
 **Burned**:
 The state of a test split whose results have influenced a design decision. The next release needs a freshly written test split.
 
+**Start record**:
+The file that says a run of one app's test split was started: which run it is, on which commit and plan, when, and why it ran again. Once it is in place the run counts, finished or not.
+
+**Results file**:
+The JSON file with every figure of a benchmark run of one split, its misses, and how it was run. Its Markdown table is made from it alone.
+
 **Pilot**:
 The first, development-only slice of the benchmark: a few cases on one app, used to validate the compiler and the heal contract before the full benchmark. Pilot cases belong to the dev split.
 
