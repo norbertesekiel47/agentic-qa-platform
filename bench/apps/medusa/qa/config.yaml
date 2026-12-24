@@ -8,3 +8,7 @@ subjects:
   - { spec: product-details, expect: 3, region: form, part: "span.text-xl-semi > span", leaf: true }  # REVIEW.md, `product-details` 3
   - { spec: product-details, expect: 5, region: main, part: "div#img_01MAFYWR5CDWRSDQW82HCW0YPY" }  # REVIEW.md, `product-details` 5
   - { spec: choose-variant, expect: 0, region: form, part: "span.text-xl-semi > span", leaf: true }  # REVIEW.md, `choose-variant` 0
+  # Checkout sums up both addresses side by side, in columns with the same classes. No part can name one
+  # column, so the subject is the whole summary, and each check's text starts with its column's own label.
+  - { spec: checkout-address, expect: 0, region: main, part: div.flex.items-start.gap-x-8 }  # REVIEW.md, `checkout-address` 0
+  - { spec: checkout-address, expect: 1, region: main, part: div.flex.items-start.gap-x-8 }  # REVIEW.md, `checkout-address` 1

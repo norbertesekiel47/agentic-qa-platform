@@ -55,3 +55,40 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 - **The photo** (`product-details` 5): its frame is 504×591 px at (388, 88), wholly inside the 1280×800 viewport with no scrolling, and its pixels were identical in both walks. That check has no baseline image yet.
 - **The filter** (`filter-products`): one click sends one `POST /store/search` with two queries. The first carries the category, and the list shows its answer.
 - **What repeats** on the sweatpants' page: at 1280 px the name shows once and the price four times, once in the form and once on each of three related products' cards. At 800 px the bottom bar shows both once more.
+
+## The checkout
+
+- **All four steps are on one page, and each heading shows whichever step is open:** Shipping Address, Delivery, Payment and Review. The open step is in the address, `?step=`.
+- **The email field does have an accessible name,** "Enter a valid email address.", from its `title`. The other address fields have none, as said above, and the shipping and the billing form use the same labels. The billing City isn't required and has no test ID.
+- **An option for the shipping or the payment is a radio with another radio inside it.** The inner one has no name.
+- **The summary of the addresses** shows once the address step is closed: the shipping address, the contact and the billing address, side by side. With one address for both, the billing column says so instead of repeating it.
+- **What repeats:** "Shipping Address" is the step's heading and a column's label, and €10.00 is the sweatshirt's price, its subtotal and the price of either shipping option.
+- **An order's number, date and ID change.** The number depends on the orders and the declined cards before it, and the ID in the confirmation's address is random. No spec states one.
+- **The button that places the order has another background under the pointer,** and the click that places the order leaves the pointer there.
+
+### `checkout-address`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The address summary shows the shipping address, Greta Guest, Testvej 1, 2100, Copenhagen, DK | `text_in_target` "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" on the address summary. The column's label comes first, because the subject is the whole summary | "Copenhagen" or the name alone: it doesn't say whose address it is in. Expectation 1 again: it is the other address |
+| 1 | The address summary shows the billing address, Bruno Buyer, Musterweg 5, 10115, Berlin, DE | `text_in_target` "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" on the address summary, with the label first for the same reason | The absence of "Billing and delivery address are the same.": the wrong address could show instead. Expectation 0 again: it is the other address |
+
+### `checkout-shipping`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The payment step is open, at the address /dk/checkout?step=payment | `url_matches` `/dk/checkout\?step=payment(&\|$)` (path and query) | `text_visible` "Payment": the heading shows on every step |
+| 1 | The delivery step shows Express Shipping as the chosen method | `text_in_target` "Express Shipping" on the closed delivery step's method | An amount: both options cost €10.00. `text_visible` "Express Shipping": the open step lists it as a choice |
+
+### `guest-checkout`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The order's confirmation page is shown, at an address of the form /dk/order/&lt;order ID&gt;/confirmed | `url_matches` `/dk/order/[^/?#]+/confirmed(\?\|$)` (path) | Expectation 1 again: the words don't say where the shopper is |
+| 1 | The page says "Your order was placed successfully." | `text_visible`, the whole sentence | Expectation 0 again: a page can fail at the right address |
+| 2 | Exactly one order exists for guest@medusa.test | `probe_equals` 1 on `orders_count` | The confirmation page: it shows one order, not how many were made |
+
+### `declined-card`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page says "Your payment was declined. Please try again or use a different payment method." | `text_visible`, the whole sentence | "declined" alone. Any error message: another failure shows one too |
+| 1 | The review step is still open, at the address /dk/checkout?step=review | `url_matches` `/dk/checkout\?step=review(&\|$)` (path and query) | `text_visible` "Review": the heading shows on every step |
+| 2 | No order exists for guest@medusa.test | `probe_equals` 0 on `orders_count` | No confirmation page: an order can exist without it |
+| 3 | *(visual: deterministic)* The button that places the order is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the button. Nothing scrolls or moves the pointer first | `visible_unoccluded` on the button, or `text_visible` on its label: both pass whatever its color |
