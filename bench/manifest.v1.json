@@ -397,6 +397,112 @@
       "expected": [
         { "spec": "failed-sign-in", "verdict": "drift_consistent" }
       ]
+    },
+    "medusa-bug-008": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "split": "dev",
+      "family": "medusa-cart-remove",
+      "flag": "f8vw",
+      "summary": "Removing one of two items from the cart removes the other one",
+      "expected": [
+        { "spec": "remove-from-cart", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "medusa-bug-009": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-cart-quantity",
+      "flag": "1zvt",
+      "summary": "Changing an item's quantity in the cart fails with HTTP 500",
+      "expected": [
+        { "spec": "update-cart", "verdict": "expectation_violated", "expect": [0, 1, 2], "invariants": ["console_errors", "http_5xx"] }
+      ]
+    },
+    "medusa-bug-010": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "medusa-cart-dropdown",
+      "flag": "vu8v",
+      "summary": "The cart dropdown throws a TypeError when an item with more than one option is added",
+      "expected": [
+        { "spec": "add-to-cart", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-011": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "dev",
+      "family": "medusa-cart-totals",
+      "flag": "q4t5",
+      "summary": "The cart shows the discount but leaves it out of the total",
+      "expected": [
+        { "spec": "update-cart", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-012": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-cart-summary",
+      "flag": "m7kl",
+      "summary": "The cart's Go to checkout button is pushed off the page's right edge",
+      "expected": [
+        { "spec": "update-cart", "verdict": "expectation_violated", "expect": [3] }
+      ]
+    },
+    "medusa-bug-013": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "medusa-cart-dropdown",
+      "flag": "4pzb",
+      "summary": "The header's Cart link leads to the store instead of the cart",
+      "expected": [
+        { "spec": "add-to-cart", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
+    "medusa-bug-014": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "medusa-promotion",
+      "flag": "7z4r",
+      "summary": "Applying a promotion code shows no error but adds no discount",
+      "expected": [
+        { "spec": "update-cart", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "medusa-benign-004": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-cart-quantity",
+      "flag": "34t4",
+      "summary": "The cart's quantity picker moves under the item's name, labeled Quantity, with a new test ID",
+      "expected": [
+        { "spec": "update-cart", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-005": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-promotion",
+      "flag": "kp7m",
+      "summary": "The cart's Add Promotion Code(s) control reads Have a discount code?",
+      "expected": [
+        { "spec": "update-cart", "verdict": "drift_consistent" }
+      ]
     }
   }
 }
