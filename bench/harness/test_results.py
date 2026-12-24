@@ -6,6 +6,7 @@ faked Docker, runs and model client.
 Run: uv run pytest bench/harness/test_results.py
 """
 
+import asyncio
 import json
 import shutil
 import unittest
@@ -17,17 +18,19 @@ from pathlib import Path
 from typing import Any, NoReturn
 from unittest.mock import patch
 
+import flags
 import manifest
 import metrics
 import results
 import starts
 from aqa_core.spec import canonical_hash
 from test_pilot import case
-from test_run import FOUND, HEALED, LOST, End, FakeRuns, step
+from test_run import FOUND, HEALED, LOST, End, FakeRuns, ctrl_c, step
 from test_run_test_split import GuardTestCase
 
 BENIGN, BUG, OTHER = "conduit-benign-001", "conduit-bug-001", "conduit-bug-002"
 BUSY = step(0, None) + step(0, "timeout")
+CUT = End(spends=("0.50",), error=asyncio.CancelledError())
 type Ends = dict[tuple[str, str], list[End]]
 # A run of Conduit with one of each kind of miss.
 MISSES: Ends = {
@@ -639,6 +642,176 @@ class RefusalTests(ResultsTestCase):
         self.assertFalse(self.written(folder)["runs"]["conduit"]["source_unchanged"])
         table = self.files()[1].read_text()
         self.assertIn("**The source changed while conduit was running,**", table)
+
+
+def resigned(receipt: Any, **changes: object) -> None:
+    """Change a receipt, and give it the digest of what it then holds."""
+    receipt.update(changes)
+    del receipt["digest"]
+    receipt["digest"] = canonical_hash(receipt)
+
+
+class StoppedTests(ResultsTestCase):
+    """A run that stopped twice and then completed (#430)."""
+
+    def until(self, code: int, *extra: str) -> str:
+        got, shown = self.command(*extra, split="dev")
+        self.assertEqual(got, code, shown)
+        return shown
+
+    def stopped_twice(self) -> Path:
+        """A Ctrl-C in the switch to the first bug, so in no run, then one in the
+        fifth run, once it has spent 0.50 USD."""
+        self.count += 1
+        self.fresh(f"stopped-{self.count}")
+        self.runs.ends = {("ben1", "alpha"): [HEALED]}
+        died = ctrl_c(flags.FlagError("fake-died"))
+        self.docker.on_up = lambda flag: died() if flag == "bug1" else None
+        self.until(130)
+        self.docker.on_up = lambda _flags: None
+        self.runs.ends["bug1", "alpha"] = [CUT]
+        self.until(130, "--resume")
+        self.runs.ends["bug1", "alpha"] = [End(FOUND.outcome, True, spends=("0.04",))]
+        self.runs.ends["bug2", "alpha"] = [End(spends=("0.03",))]
+        self.until(0, "--resume")
+        return self.out
+
+    def test_the_file_says_what_stopped_and_what_was_cut_short(self) -> None:
+        found = self.written(self.stopped_twice())
+        run = found["runs"]["conduit"]
+        self.assertEqual(
+            run["stops"],
+            [
+                {"after_run": 4, "why": "interrupted"},
+                {"after_run": 4, "why": "interrupted"},
+            ],
+        )
+        first, second, third = run["commands"]
+        self.assertTrue(first.endswith("/stopped-1"), first)
+        self.assertEqual([second, third], [f"{first} --resume"] * 2)
+        self.assertEqual(
+            run["stopped_runs"],
+            [{"run": 5, "case": BUG, "spec": "alpha", "spent_usd": "0.5"}],
+        )
+        self.assertEqual(
+            found["repeated"],
+            [
+                {
+                    "app": "conduit",
+                    "case": BUG,
+                    "spec": "alpha",
+                    "runs": [5, 6],
+                    "outcomes": ["stopped_while_running", "expectation_violated"],
+                }
+            ],
+        )
+        # 0.02, 0.5 cut short, 0.04 and 0.03.
+        self.assertEqual(run["spent_usd"], "0.59")
+        median = found["figures"]["total"]["median_heal_cost"]
+        self.assertEqual((median["median"], median["heals"]), ("0.03", 3))
+
+    def test_when_only_a_run_cut_short_called_a_model_no_attempt_was_measured(
+        self,
+    ) -> None:
+        self.fresh("one")
+        self.runs.ends = {("", "alpha"): [CUT]}
+        self.until(130)
+        self.until(0, "--resume")
+        found = self.written(self.out)
+        self.assertEqual(
+            found["figures"]["total"]["median_heal_cost"],
+            {"measured": False, "reason": "No run that ended called a paid model"},
+        )
+        self.assertEqual(found["runs"]["conduit"]["spent_usd"], "0.5")
+
+    def test_a_run_that_never_stopped_has_an_empty_list_and_no_other_new_key(
+        self,
+    ) -> None:
+        run = self.written(self.finish())["runs"]["conduit"]
+        self.assertEqual(run["stopped_runs"], [])
+        today = {
+            *("commands", "machine", "models", "price_map", "hashes", "spent_usd"),
+            *("source_unchanged", "stops", "exit", "ended_at", "cases", "specs"),
+        }
+        self.assertEqual(run.keys(), today | {"start", "stopped_runs"})
+
+    def test_a_dev_run_that_a_changed_source_stopped_says_so(self) -> None:
+        notes = self.root / "notes.txt"
+        self.fresh("moved")
+
+        def edited(flag: str) -> None:
+            if flag == "ben1":
+                notes.write_text("fake")
+
+        self.docker.on_up = edited
+        self.until(3)
+        notes.unlink()
+        self.docker.on_up = lambda _flags: None
+        self.until(3, "--resume")
+        found = self.written(self.out)
+        run = found["runs"]["conduit"]
+        self.assertFalse(run["source_unchanged"])
+        self.assertEqual(run["stops"], [{"after_run": 4, "why": "source_changed"}])
+        text = self.files()[1].read_text()
+        self.assertIn("**The source changed while conduit was running,**", text)
+
+    def test_a_report_whose_account_of_the_run_does_not_add_up(self) -> None:
+        folder = self.stopped_twice()
+
+        def one_up(report: Any) -> None:
+            for receipt in report["runs"]:
+                resigned(receipt, number=receipt["number"] + 1)
+            for pair in report["pairs"]:
+                pair["runs"] = [number + 1 for number in pair["runs"]]
+
+        def after(*numbers: int) -> Callable[[Any], None]:
+            def change(report: Any) -> None:
+                for stop, number in zip(report["stops"], numbers, strict=True):
+                    stop["after_run"] = number
+
+            return change
+
+        def changed(report: Any) -> None:
+            report["stops"][0]["why"] = "source_changed"
+
+        faults: dict[str, tuple[Callable[[Any], object], str]] = {
+            "numbers that start at 2": (one_up, "runs"),
+            "a command more": (
+                lambda report: report["commands"].append("x"),
+                "commands, stops",
+            ),
+            "a command fewer": (
+                lambda report: report["commands"].pop(),
+                "commands, stops",
+            ),
+            "a stop that goes back": (after(5, 4), "stops"),
+            "a stop after a run there isn't": (after(4, 11), "stops"),
+            "a stop before the first run": (after(-1, 4), "stops"),
+            "a run cut short where nothing stopped": (after(3, 3), "runs, stops"),
+            "a source that changed and didn't": (changed, "source_unchanged, stops"),
+            "a sum that is off": (
+                lambda report: report.update(spent_usd="0.58"),
+                "spent_usd",
+            ),
+        }
+        for name, (change, fields) in faults.items():
+            with self.subTest(name):
+                edited = self.edited(folder, change)
+                code, shown = self.write(edited)
+                self.assertEqual(code, 2, shown)
+                self.assertIn(f"{edited / 'report.json'}: {fields}: ", shown)
+                self.assertEqual(self.files(), [])
+        self.assertEqual(self.write(folder)[0], 0)
+
+    def test_the_refusals_from_before_come_first(self) -> None:
+        def both(report: Any) -> None:
+            report["spent_usd"] = "0.58"
+            report["scores"]["unanswered"] = []
+            report["pairs"].pop()
+
+        code, shown = self.write(self.edited(self.stopped_twice(), both))
+        self.assertEqual(code, 2)
+        self.assertIn(": pairs, scores: ", shown)
 
 
 class TestSplitTests(ResultsTestCase):
