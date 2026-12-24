@@ -442,6 +442,22 @@ def test_the_nearest_row_comes_before_a_farther_one() -> None:
     assert locator.scope == ByCss(css="div.plant", holds_text="sweet basil")
 
 
+def test_a_wider_ancestor_that_holds_a_longer_run_is_the_scope() -> None:
+    # A limit (ADR-0025's #434 amendment): the button is alone in its group
+    # now, so the group's heading finds it, and would find another row's button
+    # there once the named row has none.
+    group = '<section class="group"><h2>NAME plants</h2><ul>ROWS</ul></section>'
+    kitchen = group.replace("NAME", "Kitchen")
+    garden = group.replace("NAME", "Garden").replace("ROWS", row(THAI) + row("Rose"))
+    says = "Water the sweet basil among the kitchen plants."
+
+    [locator] = generated(
+        page(row(BASIL), row(THYME, button=""), around=kitchen + garden), 0, (says,)
+    )
+
+    assert locator.scope == ByCss(css="section.group", holds_text="kitchen plants")
+
+
 def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
     markup = '<tr class="plant"><td>NAME</td><td>BUTTON</td></tr>'
 
