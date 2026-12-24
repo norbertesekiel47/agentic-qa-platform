@@ -1,10 +1,10 @@
 """The guard that lets the benchmark's test split run once (ADR-0022, D2 and its
-#374 amendment; bench/README.md, *Benchmark run*).
+#374 and #449 amendments; bench/README.md, *Benchmark run*).
 
 A run of an app's test split counts from the moment its start record is in place
 under bench/results/starts/, finished or not. A second run needs a reason, and
 exactly one of two commands at once gets the record. A refusal is a ValueError that
-names a path, an app or an option, never a value."""
+names a path, a ref, a stash entry, an app or an option, never a value."""
 
 import hashlib
 import inspect
@@ -108,21 +108,26 @@ def _record(root: Path, name: str) -> StartRecord | None:
     return record if (record.name, record.content) == (name, raw) else None
 
 
+def _names(root: Path) -> list[str]:
+    """What is in `root`'s folder of start records, reached through no link. A
+    partial one is a run that hasn't started."""
+    with folder(root.resolve(), STARTS.parts) as at, os.scandir(at) as entries:
+        return sorted(each.name for each in entries if not each.name.endswith(PARTIAL))
+
+
 def records(root: Path) -> tuple[StartRecord, ...]:
     """Every start record on disk, committed or not, by version, app and number.
 
     One file that isn't a record refuses them all, since nobody can tell which app it
-    belonged to, and so does a missing number, which is what a deleted record leaves.
-    A partial one is a run that hasn't started."""
+    belonged to, and so does a missing number, which is what a deleted record leaves."""
     try:
-        with folder(root.resolve(), STARTS.parts) as at, os.scandir(at) as entries:
-            names = [each.name for each in entries if not each.name.endswith(PARTIAL)]
+        names = _names(root)
     except FileNotFoundError:
         return ()
     except OSError:
         raise ValueError(f"{STARTS}: not a plain folder") from None
     found = []
-    for name in sorted(names):
+    for name in names:
         record = _record(root, name)
         if record is None:
             raise ValueError(f"{STARTS / name}: not a start record")
@@ -326,7 +331,7 @@ def _lost(root: Path, tree: str) -> list[str]:
     for entry in _held(root, tree):
         about, _, name = entry.partition("\t")
         raw = read_below(root.resolve(), name)
-        here = not isinstance(raw, Unread) and _is_blob(raw, about.split()[-1])
+        here = isinstance(raw, bytes) and _is_blob(raw, about.split()[-1])
         if not (here or name.endswith(PARTIAL)):
             lost.append(name)
     return sorted(lost)
@@ -338,6 +343,46 @@ def _is_blob(raw: bytes, blob: str) -> bool:
     kind = "sha1" if len(blob) == 40 else "sha256"
     whole = b"blob %d\0" % len(raw) + raw
     return hashlib.new(kind, whole, usedforsecurity=False).hexdigest() == blob
+
+
+def _in_worktrees(root: Path) -> None:
+    """Refuse a start record that another worktree has and this checkout's disk
+    doesn't, and a folder or a file there that can't be read.
+
+    Only a folder that isn't there is passed over, whatever Git calls the worktree:
+    one that it can't read is `prunable` too."""
+    for line in _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0"):
+        key, _, path = os.fsdecode(line).partition(" ")
+        if key != "worktree":
+            continue
+        other = Path(path)
+        for name in _others(root, other):
+            place = (STARTS / name).as_posix()
+            if _there(other, place) != read_below(root.resolve(), place):
+                raise ValueError(
+                    f"worktree {other}: its start record {place} isn't on disk here, "
+                    "byte for byte, so bring it here first"
+                )
+
+
+def _others(root: Path, other: Path) -> list[str]:
+    """What the worktree `other` has in its folder of start records: nothing when it
+    is `root`, or when there is no such folder."""
+    try:
+        return [] if _same(other, root) else _names(other)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise ValueError(
+            f"worktree {other}: its {STARTS} can't be read as a plain folder"
+        ) from None
+
+
+def _there(other: Path, place: str) -> bytes:
+    raw = read_below(other.resolve(), place)
+    if isinstance(raw, bytes):
+        return raw
+    raise ValueError(f"worktree {other}: its {place} can't be read")
 
 
 def _shown(root: Path, out: Path) -> None:
@@ -369,6 +414,7 @@ def guard(
     (again)."""
     _merged(root)
     _stashed(root)
+    _in_worktrees(root)
     _shown(root, out)
     if manifest.check(root):
         raise ValueError(

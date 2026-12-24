@@ -13,6 +13,7 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
@@ -652,6 +653,31 @@ class ElsewhereTestCase(GuardTestCase):
         finally:
             kept.rename(path)
 
+    def beside(self) -> Path:
+        """An empty folder outside the repository."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name).resolve()
+
+    def worktree(self) -> Path:
+        """A linked worktree at HEAD."""
+        path = self.beside() / "linked"
+        self.repo.git("worktree", "add", "-q", "--detach", str(path))
+        return path
+
+    def sent(self, to: Path) -> Path:
+        """The first run's record, taken from this checkout to the one at `to`."""
+        (to / STARTS).mkdir(parents=True, exist_ok=True)
+        return (self.root / RECORD).rename(to / RECORD)
+
+    def at(self, checkout: Path) -> None:
+        """Type the commands from now on at the root of another checkout."""
+        self.root = checkout
+        self.code = {place: checkout / place for place in self.code}
+        self.modules = {place: checkout / place for place in self.modules}
+        self.enterContext(chdir(checkout))
+        self.fresh("there")
+
 
 class StashTests(ElsewhereTestCase):
     def test_a_record_that_only_a_stash_holds_refuses_every_app(self) -> None:
@@ -755,7 +781,12 @@ class StashTests(ElsewhereTestCase):
             listed = ("ls-tree", "-r", "--name-only", "stash@{0}^3", str(STARTS))
             self.assertEqual(self.repo.git(*listed), f"{partial}\n")
 
-        for made in (tracked, untracked, half_a_record):
+        def in_another_worktree() -> None:
+            linked = self.worktree()
+            (linked / "notes.txt").write_text("unrelated")
+            self.repo.git("-C", str(linked), "stash", "push", "-q", "-u")
+
+        for made in (tracked, untracked, half_a_record, in_another_worktree):
             with self.subTest(made.__name__):
                 made()
                 self.fresh(made.__name__)
@@ -789,6 +820,216 @@ class StashTests(ElsewhereTestCase):
         self.assertEqual(self.refused(), "PermissionError")
         log.chmod(0o600)
         self.ran()
+
+
+class WorktreeTests(ElsewhereTestCase):
+    def test_a_record_that_only_another_worktree_holds_refuses_every_app(self) -> None:
+        self.ran()
+        linked = self.worktree()
+        record = self.sent(linked)
+        self.fresh("second")
+        for app, extra in (
+            ("conduit", ()),
+            ("shop", ()),
+            ("conduit", ("--rerun-reason", REASON)),
+        ):
+            with self.subTest(app, extra=extra):
+                said = self.refused(*extra, app=app)
+                self.assertRegex(said, f"^--split test: worktree {linked}: .*{RECORD}")
+        # Another record of the same name is no better.
+        (self.root / RECORD).write_bytes(record.read_bytes().replace(b"T", b"t"))
+        self.repo.commit()
+        self.assertRegex(self.refused(), f"worktree {linked}: .*byte for byte")
+        shutil.copy(record, self.root / RECORD)
+        self.repo.commit()
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_a_record_that_only_the_main_checkout_holds(self) -> None:
+        self.ran()
+        main, linked = self.root, self.worktree()
+        self.at(linked)
+        for bare in ("false", "true"):
+            # Git then calls the main checkout bare, and its files are still there.
+            self.repo.git("config", "core.bare", bare)
+            for app in ("conduit", "shop"):
+                with self.subTest(app, bare=bare):
+                    said = self.refused(app=app)
+                    self.assertRegex(
+                        said, f"^--split test: worktree {main}: .*{RECORD}"
+                    )
+        self.repo.git("config", "core.bare", "false")
+        (linked / STARTS).mkdir(parents=True)
+        shutil.copy(main / RECORD, linked / RECORD)
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_a_worktree_that_was_moved_with_a_link_in_its_place(self) -> None:
+        self.ran()
+        linked = self.worktree()
+        self.sent(linked)
+        linked.symlink_to(linked.rename(linked.with_name("moved")))
+        self.fresh("second")
+        self.assertRegex(self.refused(), f"worktree {linked}: .*{RECORD}")
+
+    def test_a_folder_there_that_cannot_be_read(self) -> None:
+        linked = self.worktree()
+        folder = linked / STARTS
+        kept, real = folder.with_name("kept"), folder.with_name("real")
+        real.mkdir(parents=True)
+        folder.mkdir()
+        (folder / RECORD.name).write_text("fake-record")
+
+        def a_link() -> None:
+            folder.rename(kept)
+            folder.symlink_to(real)
+
+        def a_file() -> None:
+            folder.rename(kept)
+            folder.write_text("fake-file")
+
+        def back() -> None:
+            folder.unlink()
+            kept.rename(folder)
+
+        def closed(path: Path) -> tuple[Callable[[], object], Callable[[], object]]:
+            mode = path.stat().st_mode
+            return lambda: path.chmod(0), lambda: path.chmod(mode)
+
+        cases: dict[str, tuple[Callable[[], object], Callable[[], object], Path]] = {
+            "a link": (a_link, back, STARTS),
+            "a file": (a_file, back, STARTS),
+            "a closed folder": (*closed(folder), STARTS),
+            "a closed worktree": (*closed(linked), STARTS),
+            "a worktree in a closed folder": (*closed(linked.parent), STARTS),
+            "a closed record": (*closed(folder / RECORD.name), RECORD),
+        }
+        for name, (change, undo, place) in cases.items():
+            with self.subTest(name):
+                change()
+                listed = self.repo.git("worktree", "list", "--porcelain")
+                self.assertEqual("prunable" in listed, "worktree" in name)
+                said = self.refused()
+                undo()
+                self.assertRegex(
+                    said, f"^--split test: worktree {linked}: its {place} "
+                )
+                self.assertIn("can't be read", said)
+        (folder / RECORD.name).unlink()
+        (folder / "more").mkdir()
+        self.assertRegex(self.refused(), f"worktree {linked}: its {STARTS}/more can't")
+        (folder / "more").rmdir()
+        self.ran()
+
+    def test_a_worktree_that_refuses_nothing(self) -> None:
+        def plain() -> None:
+            self.assertFalse((self.worktree() / STARTS).exists())
+
+        def gone() -> None:
+            shutil.rmtree(self.worktree())
+            self.assertIn("\nprunable ", self.repo.git(*listed))
+
+        def gone_and_locked() -> None:
+            linked = self.worktree()
+            self.repo.git("worktree", "lock", str(linked))
+            shutil.rmtree(linked.parent)
+
+        def with_half_a_record() -> None:
+            linked = self.worktree()
+            (linked / STARTS).mkdir(parents=True)
+            (linked / f"{RECORD}.0.partial").write_text("half")
+
+        listed = ("worktree", "list", "--porcelain")
+        for made in (plain, gone, gone_and_locked, with_half_a_record):
+            with self.subTest(made.__name__):
+                made()
+                self.fresh(made.__name__)
+                self.ran()
+                shutil.rmtree(self.root / STARTS)
+
+    def test_a_worktree_with_the_same_records_refuses_nothing(self) -> None:
+        self.ran()
+        linked = self.worktree()
+        shutil.copytree(self.root / STARTS, linked / STARTS)
+        self.fresh("second")
+        self.ran(app="shop")
+
+    def test_a_worktree_of_a_bare_repository(self) -> None:
+        bare, linked = self.beside() / "bare.git", self.beside() / "linked"
+        self.repo.git("clone", "-q", "--bare", str(self.root), str(bare))
+        self.repo.git("--git-dir", str(bare), "worktree", "add", "-q", str(linked))
+        listed = self.repo.git("-C", str(linked), "worktree", "list", "--porcelain")
+        self.assertIn(f"worktree {bare}\nbare\n", listed)
+        self.at(linked)
+        self.ran()
+
+    def test_this_checkouts_own_entry_refuses_nothing(self) -> None:
+        self.at(self.worktree())
+        self.ran()
+        for number, root in enumerate(("bench/..", "../linked", ".")):
+            with self.subTest(root):
+                self.fresh(str(number))
+                self.ran("--root", root, "--rerun-reason", f"Again {number}")
+        # What is wrong here is this checkout's, not another worktree's.
+        (self.root / STARTS / "more").mkdir()
+        self.fresh("last")
+        self.assertRegex(self.refused(), f"^--split test: {STARTS}/more: not a start")
+
+    def test_a_worktree_list_that_fails_ends_the_command(self) -> None:
+        with self.failing("worktree", "list"):
+            self.assertEqual(self.refused(), "CalledProcessError")
+        self.ran()
+
+
+class EverywhereTests(ElsewhereTestCase):
+    """A record in a stash and another in a worktree, at once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.linked = self.worktree()
+        self.ran()
+        self.fresh("second")
+        self.ran(app="shop")
+        self.sent(self.linked)
+        self.stash("-u")
+        self.fresh("third")
+
+    def test_a_refusal_changes_no_stash_no_ref_and_no_worktree(self) -> None:
+        def state() -> list[object]:
+            commands = (
+                ("stash", "list"),
+                ("for-each-ref",),
+                ("worktree", "list", "--porcelain"),
+                ("-C", str(self.linked), "status", "--porcelain", "-uall"),
+            )
+            files = sorted(self.linked.rglob("*"))
+            return [
+                *(self.repo.git(*command) for command in commands),
+                *((path, path.lstat().st_mtime_ns) for path in files),
+                (self.linked / RECORD).read_bytes(),
+            ]
+
+        before = state()
+        self.assertIn("stash@{0}: ", self.refused())
+        self.assertEqual(state(), before)
+        self.repo.git("stash", "apply", "-q")
+        before = state()
+        self.assertIn(f"worktree {self.linked}: ", self.refused())
+        self.assertEqual(state(), before)
+
+    def test_a_dev_run_asks_git_about_neither(self) -> None:
+        real, copy = subprocess.run, {Path("bench/harness/metrics.py"): None}
+        with (
+            patch.dict(self.modules, copy),
+            patch("subprocess.run", side_effect=real) as asked,
+        ):
+            code, shown = self.command(split="dev")
+        self.assertEqual(code, 0, shown)
+        commands = {call.args[0][1] for call in asked.call_args_list}
+        self.assertIn("status", commands)
+        self.assertFalse(
+            commands & {"for-each-ref", "rev-list", "ls-tree", "worktree"}, commands
+        )
 
 
 class ClaimTests(GuardTestCase):
