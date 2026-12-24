@@ -2,7 +2,7 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
-The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa takes flags but has no specs or cases yet: #384 plants the first. Until then `toggle.py medusa` stops with "no cases for app medusa", and `run.py` and `pilot.py` work on Conduit alone. `run.py medusa` is refused before any Docker call.
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa has the specs and cases of its first batch, the store's catalog (#384); #385 to #388 add the rest. None of its specs has a compiled script until #390, so `run.py` and `pilot.py` refuse Medusa before any Docker call: they name the first script they can't read, `bench/apps/medusa/qa/.compiled/choose-variant.json`.
 
 | Path | What | Policed by our gates |
 |---|---|---|
@@ -61,7 +61,7 @@ Medusa's storefront image is also built for one origin. `flags.py` refuses a sta
 
 ### Writing a toggle check
 
-A check is a function in `toggle_checks.py` under `@check("<case-id>")`, and it gets its own app's session. For Medusa that is a `MedusaSession` (`medusa_session.py`): `reset`, `api` for store calls with the publishable key, `page()` for a page at the stack's origin, `settle(page)` and `open_product(page, handle)`.
+A check is a function in `toggle_checks.py` under `@check("<case-id>")`, and it gets its own app's session. For Medusa that is a `MedusaSession` (`medusa_session.py`): `reset`, `api` for store calls with the publishable key, `page()` for a page at the stack's origin, and `settle(page)`. `open_store(page)` and `open_product(page, handle)` open the store's list or a product's page and settle it. `traffic[page.context].errors` lists the names of the page's uncaught errors, such as `["TypeError"]`: read it after `settle`.
 
 ```python
 @check("<case-id>")
@@ -72,7 +72,7 @@ def price_on_the_page(session: MedusaSession) -> Observation:
         return classify(price, "€10.00", "<the planted price>")
 ```
 
-- **Read a Medusa page only after it has settled.** Next.js sometimes loads a product's page a second time, just after it opens, and a click before that is lost. `settle` waits for the body of every answer. So a plant that sends a request has to read the answer too (`await response.text()`), or the browser holds the request open and the check ends in an error.
+- **Read a Medusa page only after it has settled.** A product's page isn't ready for a click as soon as it shows: until its script has put the first size in the address, a choice can be lost, or make Next.js load the page a second time (measured in the app's README, *Verification*). `open_product` waits for the address, and `settle` for the body of every answer. So a plant that sends a request has to read the answer too (`await response.text()`), or the browser holds the request open and the check ends in an error.
 - **Never let a caught timeout decide.** On a busy machine the browser can stall for longer than any wait, and "the page never changed" then looks like the planted bug. Let the error out: the result is an error, and you run the check again. `conduit-bug-007`, `conduit-bug-017` and `conduit-bug-021` do catch a timeout. Don't copy them.
 - **A wait that runs out is an error, never a state.** Medusa's waits last 60 s, `expect`'s included.
 - **An error line is the first line of the error only.** Playwright lists a failed request's headers below it, a login token among them, and this output is pasted into pull requests. So put what a reader needs in the first line of an error of your own.
@@ -138,7 +138,7 @@ uv run python bench/apps/medusa/verify_browser.py medusa-b # the app's own check
 
 ### Planting a case
 
-A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. A twin spec (`visual: model`) is listed only under the cases that the roster's `twin_specs` gives it, never under another case that shows in the spec it copies, and its entry counts only in the verified table: detection, the exact-match rate and heal accuracy leave it out (ADR-0022's 2026-12-23 amendment). An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't. Now that the draw is public, a row's idea changes only for a reason that would hold whichever split the case is in.
+A planted case keeps its row's app, kind, category, family and split, and its manifest `summary` is the row's idea, word for word. Its manifest entry expects a violation (a bug) or `drift_consistent` (a benign change) in each of its target specs whose file exists, so the pull request that adds a spec also adds it to the cases that target it. It lists any other roster spec it shows in as well. What it lists must show on every run, and nothing else may show, whichever spec ran first. `run.py` switches the app once per case and then runs the specs on it in the order of their IDs, and a spec's reset doesn't clear Medusa's storefront's own cache. The storefront answers the first prefetch of a missing page with 404 and later ones from that cache with 200, so a prefetched link to a missing page would log an error only in the first spec that shows it. A planted link like that isn't prefetched (`prefetch={false}`), as in medusa-bug-006: its 404 then comes with the click, on every visit (LAB_NOTES, 2026-12-23). Walk a case in each spec as the first visit after a switch, and as a later one. A twin spec (`visual: model`) is listed only under the cases that the roster's `twin_specs` gives it, never under another case that shows in the spec it copies, and its entry counts only in the verified table: detection, the exact-match rate and heal accuracy leave it out (ADR-0022's 2026-12-23 amendment). An idea, a file or a target spec that turns out wrong can change in the planting pull request, in the roster and the manifest together; the family and the split can't. Now that the draw is public, a row's idea changes only for a reason that would hold whichever split the case is in.
 
 An expectation that no check can prove stops its whole spec from compiling, so three kinds need care:
 
@@ -160,7 +160,10 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **Model checks are measured on Conduit only.** Every `visual: model` twin is Conduit's, because every dev visual case is, so the verified table says nothing about Medusa.
 - **Heal accuracy leaves out changes our tool correctly ignores.** Every benign case changes something its target specs use, and a plain pass on one counts as a miss.
 - **Two dev bugs can't match exactly:** conduit-bug-017 and conduit-bug-018. `delete-article` expects the home page to stop listing the article, and under these two the reader never reaches the home page, so that check has no list to look in and ends neither passed nor failed. An exact match needs every check decided, so the exact-match rate on the dev split can reach 18 of 20 at most. Detection doesn't change, because the check of the address fails under both, and neither does the test split.
-- **Two test bugs can't match exactly:** conduit-bug-022 and conduit-bug-023. `failed-sign-in` expects its error message to be readable, and under these two there is no message to measure: the form's error list stays empty, or the visitor is already on the home page. So the contrast check ends neither passed nor failed, and no wording of the expectation avoids that. The exact-match rate can reach 38 of 40 on the test split and 12 of 14 for Conduit at most, before Medusa's batches are counted. Detection doesn't change, because the check of the message fails under both.
+- **Three test bugs can't match exactly:** conduit-bug-022, conduit-bug-023 and medusa-bug-006. No wording of the expectations avoids it.
+  - *conduit-bug-022 and conduit-bug-023:* `failed-sign-in` expects its error message to be readable, and there is no message to measure: the form's error list stays empty, or the visitor is already on the home page. So the contrast check ends neither passed nor failed.
+  - *medusa-bug-006:* `product-details` reads the heading, the price, the sizes and the look of the first photo, and the shopper ends on a page with no product. So those four checks end neither passed nor failed. Other wording could decide the first three, but a photo can't be compared where there is none.
+  - *The ceilings:* the exact-match rate can reach 37 of 40 on the test split, 25 of 26 for Medusa and 12 of 14 for Conduit, at most, before #385 to #388 are counted. Detection doesn't change, because another check fails under each of the three.
 - **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks them, and the results say whether it had landed.
 
 ### Flows left out

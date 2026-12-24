@@ -2,7 +2,7 @@
 
 Medusa's starter store, vendored as the second benchmark app (ADR-0020). It is third-party code: `policy_guard.py` and fallow skip this directory, and gitleaks still scans it (ADR-0021).
 
-A browser can shop here, at `http://127.0.0.1:4200`: this directory holds the store's pages, its API, its database and a gateway. **A page's address starts with a country code**, such as `/dk/store` or `/dk/products/t-shirt`, because a bare `/store` is the backend's. `/` shows the home page for Denmark, the default. It has no planted case yet: #384 plants the first.
+A browser can shop here, at `http://127.0.0.1:4200`: this directory holds the store's pages, its API, its database and a gateway. **A page's address starts with a country code**, such as `/dk/store` or `/dk/products/t-shirt`, because a bare `/store` is the backend's. `/` shows the home page for Denmark, the default.
 
 ## Run
 
@@ -15,7 +15,7 @@ curl -X POST 'http://127.0.0.1:4200/test-api/reset?fixture=seed'   # the same re
 docker compose down
 ```
 
-**Benchmark flags (ADR-0022).** Each planted change will sit behind an opaque flag ID. Switch from the repository root with the harness, which recreates all four containers with `BENCH_FLAGS` set, and so resets the store. It then checks that the backend, the storefront and the served page all got exactly that list:
+**Benchmark flags (ADR-0022).** Each planted change sits behind an opaque flag ID. Switch from the repository root with the harness, which recreates all four containers with `BENCH_FLAGS` set, and so resets the store. It then checks that the backend, the storefront and the served page all got exactly that list:
 
 ```bash
 uv run python bench/harness/flags.py clean medusa            # the clean app
@@ -54,6 +54,10 @@ Ours, for spec `reset` hooks and `probes` (DATA_MODEL.md §6, ADR-0022). They si
 | `GET /test-api/orders/count?email=<address>` | `{"count": n}`: the orders placed with that email, a guest's or a customer's (`0` for an email with none). It answers right after a reset. `400` unless `email` is one non-empty string: missing, empty, repeated and `email[$ne]=…` all return it. The match is exact, capitals included |
 
 The reset drops the live database and copies it again from `medusa_pristine`, a template database in the same Postgres. The backend keeps running, so what it holds in memory (its event bus, workflow engine and locks) isn't reset. Recreating the stack resets that too.
+
+## Specs (`qa/`)
+
+The benchmark specs (DATA_MODEL.md §6) for the store and its products, the first of M3's flows here: `filter-products`, `sort-products`, `product-details` and `choose-variant`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
 ## Seeded data
 
@@ -121,6 +125,8 @@ Nothing is left out of `apps/storefront/`. Its 281 files held no agent instructi
 
 ## Changes to upstream files
 
+These are the clean app's. A planted change isn't listed here: a comment at its flag names the case, and the case's row in `bench/manifest.v1.json` names the files.
+
 1. **`package.json`**: three `pnpm.overrides` remove the Enterprise Edition packages.
 2. **`pnpm-lock.yaml`**: regenerated twice. Every version not named here is upstream's.
    - With those overrides, it loses the three packages and two of their dependencies (`oauth4webapi` and `openid-client`), and gains the overrides and two `deprecated:` notices.
@@ -145,7 +151,7 @@ In `apps/storefront/`:
 
 **The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
-**A size chosen at once can be lost** (a note for #384). When a product page opens, its script adds the first size to the address as `?v_id=`. Next.js sometimes loads the page anew for that, in 7 of 220 visits on 2026-12-23, and a size chosen just before is undone: once in those 220. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
+**A size chosen while the product page is still opening can be lost.** With the page opened by its address and XL clicked as soon as it showed, 28 of 250 visits went back to S (`measure_second_load.py`, below). The page is rendered on the server, so its sizes can be clicked before its script runs. Once the script does, it adds the first size to the address as `?v_id=`. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
 
 ## Our additions
 
@@ -163,7 +169,9 @@ Beside it:
 - **`docker/`**: the four images, nginx's configuration, the license check, what builds and starts the pristine database, and `bench-flags.sh`, the entrypoint of the backend's and the storefront's images. It exits 1 when `BENCH_FLAGS` isn't a list of flag IDs, before anything starts.
 - **`seed/`**: the dump, and the script that made it with its two sets of additions.
 - **`media/`**: the ten photos, the script that draws them, and the seven flags.
+- **`qa/`**: the specs, above.
 - **`verify.py`**, **`verify_browser.py`** and **`verify_flags.py`**: the checks below.
+- **`measure_second_load.py`**: how often a product's page loads twice, below.
 
 ## Verification
 
@@ -189,7 +197,7 @@ uv run python bench/apps/medusa/verify_browser.py medusa-bench declined --screen
 - **`checkout`:** a guest goes from the side menu to the order's confirmation, with the T-shirt in XL. Every request goes to the stack's origin, and there is no console error, uncaught exception or answer of 400 and over.
 - **`declined`:** the declined card shows its message on the review step and makes no order, and the corrected card makes one.
 - **`reset`:** the customer's new order is gone after a reset in place, for a new browser context, and the next order is number 2 again.
-- **`failure`:** with the backend stopped, **Place order** answers 5xx and logs a console error. This also proves that the script sees both.
+- **`failure`:** with the backend stopped, **Place order** itself, the `POST` to `/dk/checkout`, answers 5xx and logs a console error, and the message isn't the declined card's. This also proves that the script sees both.
 
 `verify_flags.py` checks that a flag leaves no trace of its own. A browser walks one path on the clean app, and again with the self-test flag `0000` on, which no code reads. Everything it can observe must be equal on the two walks:
 
@@ -203,7 +211,30 @@ uv run python bench/apps/medusa/verify_flags.py medusa-bench
 - **What differs between any two runs is normalised, not dropped:** the IDs Medusa makes during a run (the seeded ones stay), the cache cookie's UUID, the `_rsc` value on requests for page data, and a cookie's expiry, of which only "has one or not" is compared. Requests and console messages are compared as sets, because Next.js cancels and repeats prefetches. So are script elements: Next.js sends a page's data in as many inline scripts as the stream had chunks, and adds the others as they load. ADR-0022's 2026-12-23 amendment for Medusa says what this can't see.
 - It prints every difference, grouped by kind, and the size of each loaded document, which it doesn't compare.
 
-**On a port other than 4200, set `MEDUSA_BENCH_PORT` for all three scripts.** They recreate the containers, and without it Compose would move the stack to 4200.
+`measure_second_load.py` isn't a check. It opens the T-shirt's page 200 times, each in a fresh browser context: 100 times by its address and 100 through its card in the store. Each time it clicks XL as soon as it can. It counts how often Next.js loaded the page a second time, and how often the size was back to S once the page had settled:
+
+```bash
+uv run python bench/apps/medusa/measure_second_load.py medusa-bench              # --visits N for another count each way
+uv run python bench/apps/medusa/measure_second_load.py medusa-bench --no-click   # the same visits, without the click
+```
+
+Measured at 0f1e437d on 2026-12-24, on the committed build, which has `prefetchInlining: false`, and on a throwaway build with it on. On each, both commands ran once as above, 100 visits each way. Then the first ran three more times per build with `--visits 50`, in the order on, off, off, on, on, off:
+
+| Opened | XL clicked | `prefetchInlining` | Visits | Loaded once | Loaded twice |
+|---|---|---|---|---|---|
+| By its address | At once | `false`, as committed | 250 | 54, of which 28 lost XL | 196, none lost XL |
+| By its address | At once | On | 250 | 85, of which 35 lost XL | 165, of which 3 lost XL |
+| Through its card | At once | `false`, as committed | 250 | 250, none lost XL | 0 |
+| Through its card | At once | On | 250 | 248, none lost XL | 2, none lost XL |
+| Either way, 100 each | Never | `false`, as committed | 200 | 200 | 0 |
+| Either way, 100 each | Never | On | 200 | 200 | 0 |
+
+- **The second load follows a click that comes too early.** It isn't what loses the size: 63 of the 66 lost sizes were in visits without one.
+- **Both builds do both, so `prefetchInlining: false` isn't the cause,** and turning it back on wouldn't help.
+- **These counts are neither rates nor a ranking of the two builds.** Runs of the same build differed as much as the builds did. The committed build lost no size in its run of 100 visits by address, and 7, 14 and 7 in its runs of 50. The other lost 14 in 100, and 0, 22 and 2 in 50. The Mac was busy, with a load average of 9 to 69 during the committed build's runs with a click and 12 to 113 during the other's. An earlier run at d6f4bf15, on the committed build, had 49 second loads and 23 lost sizes in 100 visits by address, 22 of them without a second load.
+- **To build the other one,** copy this directory to a scratch folder and set the option to `true` in the copy's `apps/storefront/next.config.js`. In the copy, with the same `MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT`, run `docker compose build storefront` and `docker compose up -d --force-recreate --wait`. Its image replaces the first. Run the script from this repository, then build and start the stack here again.
+
+**On a port other than 4200, set `MEDUSA_BENCH_PORT` for all four scripts.** `measure_second_load.py` opens the store there. The other three also recreate the containers, and without it Compose would move the stack to 4200.
 
 DNS, IPv6 and `host.docker.internal` fail from the backend and Postgres too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #424 has that test.
 
