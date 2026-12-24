@@ -309,13 +309,20 @@ _RECEIVES_POINTER = (
 }"""
 )
 
-# How many of eight points find `element`, each as the center does: the centers of
-# the other cells when its first non-empty rect is cut three by three.
-_FREE_POINTS = """(element) => {
+# How many free points a field whose center is covered needs, of eight (ADR-0025's
+# #458 amendment).
+_ENOUGH_FREE: Final = 4
+# Whether that many points find `element`, each as the center does: the centers of
+# the other cells when its first non-empty rect is cut three by three. The script
+# holds the limit and answers yes or no, as the center's test does: a page can make a
+# number that goes into a script or comes out of it arrive as nothing.
+_POINTS_FREE = (
+    f"(element) => {{ const enough = {_ENOUGH_FREE};"
+    """
     const piece = [...element.getClientRects()].find(
         (rect) => rect.width > 0 && rect.height > 0
     );
-    if (piece === undefined) return 0;
+    if (piece === undefined) return false;
     const root = element.getRootNode();
     let free = 0;
     for (const column of [1, 3, 5]) for (const row of [1, 3, 5]) {
@@ -325,10 +332,9 @@ _FREE_POINTS = """(element) => {
         );
         if (hit !== null && element.contains(hit)) free += 1;
     }
-    return free;
+    return free >= enough;
 }"""
-# How many of them a covered field needs (ADR-0025's #458 amendment).
-_ENOUGH_FREE: Final = 4
+)
 _IS_SELECT = "(element) => element instanceof HTMLSelectElement"
 
 UNOCCLUDED = (
@@ -374,9 +380,11 @@ async def _free_enough(element: ElementHandle, use: Use) -> bool:
     (ADR-0025's #458 amendment). Any other step needs the center."""
     if use == "fill":
         fits = await element.evaluate(FILLABLE) and await element.is_editable()
+    elif use == "select":
+        fits = await element.evaluate(_IS_SELECT)
     else:
-        fits = use == "select" and await element.evaluate(_IS_SELECT)
-    return bool(fits and await element.evaluate(_FREE_POINTS) >= _ENOUGH_FREE)
+        return False
+    return bool(fits and await element.evaluate(_POINTS_FREE))
 
 
 async def _received_by_its_label(control: ElementHandle) -> bool:
