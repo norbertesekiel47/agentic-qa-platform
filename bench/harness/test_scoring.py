@@ -20,6 +20,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
 
+import scoring
 from aqa_core.compiled import Click, CompiledScript, Press, Target
 from aqa_core.config import ProjectConfig
 from aqa_core.project import load_spec, parse_compiled
@@ -907,6 +908,54 @@ class EveryOutcomeTest(unittest.TestCase):
             for repeat in EXIT_CODES:
                 with self.subTest(first=first, repeat=repeat):
                     self.assert_scored((first, repeat), by=repeat)
+
+
+class StoppedRunTest(RefusalsCase):
+    """A run that its command's stop cut short: rules A and B of ADR-0015's #430
+    amendment."""
+
+    CUT = scoring.stopped_run(SPEC)
+
+    def test_it_is_no_ending_of_the_tools_and_no_answer(self) -> None:
+        self.assertEqual(
+            self.CUT,
+            FinishedRun(
+                spec_id="sign-in",
+                outcome="stopped_while_running",
+                failed_expectations=frozenset(),
+                violated_invariants=frozenset(),
+                complete=False,
+                settled=True,
+                proposed=False,
+            ),
+        )
+        self.assertFalse(self.CUT.answered)
+        self.assertNotIn(scoring.STOPPED, ANSWERED | UNANSWERED | set(EXIT_CODES))
+        made = document() | {"outcome": scoring.STOPPED}
+        said = self.refusal(partial(finished_run, made, script(), journal()))
+        self.assertIn("sign-in: the document's outcome", said)
+
+    def test_its_pair_has_the_one_repeat_and_the_repeat_is_scored(self) -> None:
+        self.refusal(partial(PairRuns, CASE, (self.CUT,)))
+        found = PairRuns(CASE, (self.CUT, ending("expectation_violated")))
+        self.assertEqual(score_pair(bug(VIOLATES), found), BugPair("sign-in", *EXACT))
+
+    def test_a_repeat_cut_short_was_the_pairs_last_run(self) -> None:
+        for first in (ending("unreachable"), self.CUT):
+            with self.subTest(first=first.outcome):
+                lost = PairRuns(CASE, (first, self.CUT))
+                self.assertEqual(
+                    score_pair(bug(VIOLATES), lost), BugPair("sign-in", *MISS)
+                )
+                elsewhere = replace(VIOLATES, spec="read-article")
+                self.assertIsNone(score_pair(bug(elsewhere), lost))
+                clean = PairRuns(None, (first, self.CUT))
+                said = self.refusal(
+                    partial(score, "shop", [], [clean], model_checked=())
+                )
+                self.assertIn("sign-in: no answer on the clean app", said)
+                again = (*lost.runs, ending("passed"))
+                self.refusal(partial(PairRuns, CASE, again))
 
 
 class ScorePairRefusalsTest(RefusalsCase):

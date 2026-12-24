@@ -343,3 +343,45 @@ The steps in bench/README.md run `uv sync --locked` before the first app, and st
 - The limits of the #374 amendment stay: another clone, a record that was edited or deleted by hand, a file that Git ignores inside an app's folder, and someone who edits this repository to defeat the guard.
 
 **Consequences.** #389 can commit the content hash. `starts.guard` returns what it did, and the plan and the start record keep their fields. *Cost impact:* none.
+
+## Amendment (2026-12-24): a stopped run goes on under the start record it has (#430)
+
+Until now, a test run that stopped could only be started again, as a second run with a reason. `run.py --resume` goes on with it instead. This amendment says how it passes the guard and why it stays one run. ADR-0015's #430 amendment says how the runs count, and bench/README.md, *Resuming a stopped run*, has every check.
+
+### How it passes the guard
+
+- **The guard's first nine refusals run unchanged,** in their order: whose code runs, no absolute path, no `--case` or `--spec`, a clean tree, no record hidden in a ref, a stash or another worktree, nothing that `git status` hides, both hashes, and a test case.
+- **A stricter check takes the place of the tenth,** "ran before". The plan is built again, with the stopped run's reason. It must have a start record on disk, and that record must be the app's newest. `--rerun-reason` is refused with `--resume`.
+- **`--out` has to have the app's last runs.** Without a report, only the numbers in `runs/` say how far a run got. So a copy that didn't finish looked like a killed command's `--out`, and runs that had answered were made again. Now a resume is refused when the app's `qa/.aqa/runs/` has a run record that is newer than the newest one that `--out` names, or lacks that one. The records are named by UUIDv7s, which sort by time. Before the first run, the start record's `started_at` stands in.
+  - A record doesn't say what made it, so anything else that runs on the app between the stop and the resume also ends the run. bench/README.md says to run nothing.
+  - An empty record doesn't count. A run that was killed before its first step leaves one.
+  - Turned down: naming the incomplete copy as a limit. It needs no edit by hand, and the results file would show nothing of it.
+- **Nothing is written under `bench/results/starts/`,** and the format of that folder doesn't change.
+
+### Why it stays one run
+
+- **The record names a commit and a plan hash,** and the hash covers all of the plan but `max_usd`. A resume from another commit, input, machine or reason finds no record.
+- **The record is still uncommitted.** The tree check lets an untracked record be only while its commit is `HEAD`. So after any commit, even one of the records alone, the run can't go on.
+- **Every receipt is kept.** A pair that answered isn't run again, and a pair's two runs are counted over every command.
+- **Rule D: only an app's newest start can be resumed.** A fresh start closes the stopped run before it.
+  - Turned down: letting both be finished, since one could then be chosen.
+- **One command at a time.** Every command holds a lock (`flock`) on its `--out` from the start to the end, and a second one is refused. The lock of a killed command is gone.
+  - Turned down: a file that is created exclusively. It can't tell a live command from a killed one.
+
+An `--out` with a plan and no start record is from a command that ended just before its record was in place. It counts as no run, as before, so it can't be resumed.
+
+### Limits
+
+These get past this, and leave no trace in the results file:
+
+- **Two copies of one `--out`,** resumed before either has made another run, or a copy in another checkout that was made before the first run. That gives two finished reports for one start record. A record of each resume beside the start record could show it, but would change what `starts/` may hold, which #430 leaves out.
+- **Files changed by hand so that they still fit together:** the last runs taken out of `--out` and out of the app's run records, the costs of a run under way deleted after a kill, or an older start's receipts put into the newest start's `--out` before that has made a run. They are of the same kind as a start record that is deleted before it is committed (the #374 amendment's *Limits*).
+- **A clock that was set back,** since the records are compared by their time.
+
+On dev the run records aren't compared at all.
+
+An update of the operating system or of Chromium between the stop and the resume makes another plan, and ends the run.
+
+**Acceptance.** The factory's orchestrator accepted rule D on 2026-12-24, and asked for the check of the run records and for these limits to be named. That was before any test run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** `starts.guard` can return the earlier records without judging them, for a resume. `starts.forced`, which every start record and every file in `--out` goes through, asks macOS to empty the drive's own cache too (`F_FULLFSYNC`). `starts.admit` and the checks of stashes and worktrees don't change, and a record is claimed as before. *Cost impact:* none for this change, whose tests call no provider.
