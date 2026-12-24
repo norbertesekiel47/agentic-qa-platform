@@ -1,8 +1,9 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
 installs no Enterprise Edition package, nothing but the gateway is reachable
 from the host or can reach out of the Compose network, the storefront runs
-with no privilege and no volume, and BENCH_FLAGS and the stack's two variables
-reach the places they must (ADR-0022). The running stack is checked by
+with no privilege and no volume, its server alone loads the script that steadies
+its clock, and BENCH_FLAGS and the stack's two variables reach the places they
+must (ADR-0022). The running stack is checked by
 bench/apps/medusa/verify.py, verify_browser.py and verify_flags.py, whose
 output is the evidence in the pull requests that added them.
 
@@ -161,3 +162,25 @@ class StartCheckTest(unittest.TestCase):
                 line for line in dockerfile.splitlines() if "ENTRYPOINT" in line
             ]
             self.assertEqual(entrypoints, ['ENTRYPOINT ["bench-flags"]'])
+
+
+class SteadyClockTest(unittest.TestCase):
+    """docker/steady-clock.cjs (ADR-0020): the storefront's server loads it, and
+    neither `next build` nor the backend does."""
+
+    def test_only_the_storefronts_server_loads_it(self) -> None:
+        docker = APP / "docker"
+        lines = (docker / "storefront.Dockerfile").read_text().splitlines()
+        script = "/usr/local/lib/steady-clock.cjs"
+        self.assertIn(f"COPY docker/steady-clock.cjs {script}", lines)
+        self.assertTrue((docker / "steady-clock.cjs").is_file())
+        options = [line for line in lines if "NODE_OPTIONS" in line]
+        self.assertEqual(
+            options, [f"ENV NODE_ENV=production NODE_OPTIONS=--require={script}"]
+        )
+        (build,) = (
+            i for i, line in enumerate(lines) if line.startswith("RUN pnpm exec next")
+        )
+        self.assertGreater(lines.index(options[0]), build)
+        for other in (APP / "compose.yaml", docker / "backend.Dockerfile"):
+            self.assertNotIn("NODE_OPTIONS", other.read_text(), other.name)

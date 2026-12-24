@@ -27,7 +27,10 @@ RUN pnpm exec next build && chown -R node:node .next
 # BENCH_FLAGS is checked before anything starts (ADR-0022).
 COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags
 
-ENV NODE_ENV=production
+# The server's Date.now() follows the clock Next.js compares it with (ADR-0020).
+COPY docker/steady-clock.cjs /usr/local/lib/steady-clock.cjs
+
+ENV NODE_ENV=production NODE_OPTIONS=--require=/usr/local/lib/steady-clock.cjs
 EXPOSE 8000
 ENTRYPOINT ["bench-flags"]
 CMD ["node_modules/.bin/next", "start", "-p", "8000"]
