@@ -397,6 +397,123 @@
       "expected": [
         { "spec": "failed-sign-in", "verdict": "drift_consistent" }
       ]
+    },
+    "medusa-bug-001": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "medusa-card-price",
+      "flag": "ii4d",
+      "summary": "The store lists its prices in US dollars, $10.00 for €10.00",
+      "expected": [
+        { "spec": "filter-products", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "medusa-bug-002": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-store-filters",
+      "flag": "omry",
+      "summary": "Filtering the store by category fails with HTTP 500",
+      "expected": [
+        { "spec": "filter-products", "verdict": "expectation_violated", "expect": [1], "invariants": ["console_errors", "js_exceptions", "http_5xx"] }
+      ]
+    },
+    "medusa-bug-003": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "split": "dev",
+      "family": "medusa-store-sort",
+      "flag": "z8bz",
+      "summary": "Title: A -> Z lists the products from Z to A",
+      "expected": [
+        { "spec": "sort-products", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
+    "medusa-bug-004": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "dev",
+      "family": "medusa-variant-picker",
+      "flag": "2tdm",
+      "summary": "Picking the second of a product's two options throws a TypeError after the variant is chosen",
+      "expected": [
+        { "spec": "choose-variant", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-005": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-product-photos",
+      "flag": "az01",
+      "summary": "The product page's photos are squashed to half their height",
+      "expected": [
+        { "spec": "product-details", "verdict": "expectation_violated", "expect": [5] }
+      ]
+    },
+    "medusa-bug-006": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "medusa-product-cards",
+      "flag": "ctvb",
+      "summary": "A product's card in the store links to a page that doesn't exist",
+      "expected": [
+        { "spec": "product-details", "verdict": "expectation_violated", "expect": [0, 2], "invariants": ["console_errors"] }
+      ]
+    },
+    "medusa-bug-007": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "medusa-product-info",
+      "flag": "n9od",
+      "summary": "The product page's heading shows the product's handle, sweatpants, instead of its name",
+      "expected": [
+        { "spec": "product-details", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-benign-001": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-product-cards",
+      "flag": "sb03",
+      "summary": "A product's card in the store puts the price before the name",
+      "expected": [
+        { "spec": "product-details", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-002": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-store-filters",
+      "flag": "pd9w",
+      "summary": "The store's category filter moves above the sort list and its checkboxes become buttons",
+      "expected": [
+        { "spec": "filter-products", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-003": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "dev",
+      "family": "medusa-variant-picker",
+      "flag": "o5x1",
+      "summary": "The T-shirt's color options are restyled as round swatches, named Color Black and Color White",
+      "expected": [
+        { "spec": "choose-variant", "verdict": "drift_consistent" }
+      ]
     }
   }
 }

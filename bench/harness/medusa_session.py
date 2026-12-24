@@ -20,6 +20,7 @@ from playwright.sync_api import (
     Playwright,
     Request,
     Response,
+    WebError,
     expect,
 )
 from polling import NotSettledError
@@ -65,16 +66,19 @@ def never_read(response: Response) -> bool:
 
 
 class Traffic:
-    """What a browser context asked for, and which requests are still under way."""
+    """What a browser context asked for, which requests are still under way, and the
+    names of the uncaught errors in its pages, such as ``["TypeError"]``."""
 
     def __init__(self, context: BrowserContext) -> None:
         self.requests: list[tuple[str, str]] = []
         self.under_way: set[Request] = set()
+        self.errors: list[str] = []
         self.last_event = time.monotonic()
         context.on("request", self._request)
         context.on("response", self._response)
         context.on("requestfinished", self._ended)
         context.on("requestfailed", self._ended)
+        context.on("weberror", self._uncaught)
 
     def _request(self, request: Request) -> None:
         self.requests.append((request.method, request.url))
@@ -94,6 +98,9 @@ class Traffic:
     def _ended(self, request: Request) -> None:
         self.under_way.discard(request)
         self.last_event = time.monotonic()
+
+    def _uncaught(self, error: WebError) -> None:
+        self.errors.append(error.error.name or "Error")
 
     def settled(self) -> bool:
         return not self.under_way and time.monotonic() - self.last_event >= 1
@@ -151,10 +158,20 @@ class MedusaSession:
                 )
             page.wait_for_timeout(100)
 
+    def open_store(self, page: Page) -> None:
+        """Open the store's list and wait until it has settled on the four products."""
+        page.goto("/dk/store")
+        titles = page.get_by_test_id("products-list").get_by_test_id("product-title")
+        expect(titles).to_have_count(len(PRODUCTS))
+        listed = sorted(titles.all_inner_texts())
+        if listed != PRODUCTS:
+            raise StoreError(f"the store lists {listed}, not {PRODUCTS}")
+        self.settle(page)
+
     def open_product(self, page: Page, handle: str) -> None:
         """Open a product's page and wait until it has settled on its first size."""
-        # The page adds the size to its address, and Next.js sometimes loads it anew for
-        # that. So don't wait for the first load, which the second would interrupt.
+        # Until its script has added the size to its address, a click on an option can be
+        # lost, or make Next.js load the page again (the app's README, "Verification").
         page.goto(f"/dk/products/{handle}", wait_until="commit")
         page.wait_for_url("**?v_id=*")
         self.settle(page)
@@ -163,14 +180,7 @@ class MedusaSession:
 def smoke(session: MedusaSession) -> str:
     """Whether a check can work on this stack at all; needs a store that was just reset."""
     with session.page() as page:
-        page.goto("/dk/store")
-        titles = page.get_by_test_id("products-list").get_by_test_id("product-title")
-        expect(titles).to_have_count(len(PRODUCTS))
-        listed = sorted(titles.all_inner_texts())
-        if listed != PRODUCTS:
-            raise StoreError(f"the store lists {listed}, not {PRODUCTS}")
-        session.settle(page)
-
+        session.open_store(page)
         session.open_product(page, "t-shirt")
         page.get_by_test_id("option-button").get_by_text("XL", exact=True).click()
         price = page.locator("form").get_by_test_id("product-price")

@@ -1,0 +1,10 @@
+# Medusa's project config (DATA_MODEL §9). This directory is its spec root.
+base_url: "http://127.0.0.1:4200"   # the local stack (compose.yaml); `aqa explore --url` overrides it
+# Where these expectations' subjects bind (DATA_MODEL §9, ADR-0025). A product's page shows a
+# price on each related product's card too, so the part is the one in the form that adds the
+# product to the cart. Its photos' frames differ only by the image's ID, which seed/fixture.sql
+# keeps, so the part is the first photo's frame.
+subjects:
+  - { spec: product-details, expect: 3, region: form, part: "span.text-xl-semi > span", leaf: true }  # REVIEW.md, `product-details` 3
+  - { spec: product-details, expect: 5, region: main, part: "div#img_01MAFYWR5CDWRSDQW82HCW0YPY" }  # REVIEW.md, `product-details` 5
+  - { spec: choose-variant, expect: 0, region: form, part: "span.text-xl-semi > span", leaf: true }  # REVIEW.md, `choose-variant` 0

@@ -1,3 +1,4 @@
+import { benchFlag } from "@lib/bench-flags"
 import { HttpTypes } from "@medusajs/types"
 import { Heading, Text } from "@modules/common/components/ui"
 import LocalizedClientLink from "@modules/common/components/localized-client-link"
@@ -7,6 +8,9 @@ type ProductInfoProps = {
 }
 
 const ProductInfo = ({ product }: ProductInfoProps) => {
+  // medusa-bug-007 (ADR-0022 flag): the heading reads the handle, which the address is made of.
+  const heading = benchFlag("n9od") ? product.handle : product.title
+
   return (
     <div id="product-info">
       <div className="flex flex-col gap-y-4 lg:max-w-[500px] mx-auto">
@@ -23,7 +27,7 @@ const ProductInfo = ({ product }: ProductInfoProps) => {
           className="text-3xl leading-10 text-ui-fg-base"
           data-testid="product-title"
         >
-          {product.title}
+          {heading}
         </Heading>
 
         <Text

@@ -219,3 +219,19 @@ The spike logged six on Next.js 16.3.8, and 16.4.5 logs them too. They come from
 - **The storefront's image is tied to port 4200.** Next.js writes the backend's address, its own and the publishable key into the pages at build time. #380 has to build one image per port, or keep the port.
 - **The storefront starts with less privilege than the other three containers:** a non-root user, no capability and no volume. #424 does the same for them.
 - **The fake card's field has no accessible name,** like upstream's address fields, because their `Input` doesn't tie its label to the input. A better-labelled field would be the easiest one on the page for our agent.
+
+## Amendment (2026-12-23): The account pages' dead link isn't prefetched (#384)
+
+*The 404 console errors*, above, left one source. Every account page of the starter, the sign-in page included, links to `/customer-service`, a page the starter doesn't have. Next.js prefetches a link once it is in view, so each of those pages logged a 404. The `console_errors` invariant counts it, so #387's three specs, which visit the account pages, would fail on the clean app.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) Stop the prefetch. Chosen** | One line in `account-layout.tsx`, with the `prefetch: false` that Next.js has for this. The page looks and reads the same, and the invariant stays on | One more changed upstream file. A click on the link still leads to a 404 page |
+| (b) Turn `console_errors` off in #387's three specs | No change to the app | Three of Medusa's 17 specs would miss every other console error, in flows that have nothing to do with this link |
+| (c) Remove the link | Nothing leads to the missing page | It changes what a visitor and our agent see on every account page |
+
+**Who chose:** the factory's orchestrator, on 2026-12-23. The maintainer hasn't reviewed this choice.
+
+Conduit's `failed-sign-in` turns the invariant off for a different reason: its 401 is the flow under test.
+
+**Evidence:** with the change, the sign-in page and the signed-in overview log no console error at 390 and 1440 px, and their screenshots are identical to the ones from before it. #384's pull request has the commands, outputs and commits.

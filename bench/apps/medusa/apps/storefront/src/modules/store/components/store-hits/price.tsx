@@ -1,5 +1,6 @@
 "use client"
 
+import { benchFlag } from "@lib/bench-flags"
 import { indexedCurrency, priceAttribute } from "@lib/search-client"
 import { convertToLocale } from "@lib/util/money"
 import { Text, clx } from "@modules/common/components/ui"
@@ -15,7 +16,11 @@ type HitPriceProps = {
 const amount = (value: unknown) => (typeof value === "number" ? value : null)
 
 const HitPrice = ({ hit, currencyCode }: HitPriceProps) => {
-  const currency_code = indexedCurrency(currencyCode)
+  // medusa-bug-001 (ADR-0022 flag): the cards write every amount in dollars, though the amounts
+  // are still read in the region's currency.
+  const currency_code = benchFlag("ii4d")
+    ? "usd"
+    : indexedCurrency(currencyCode)
   const min_price = amount(hit[priceAttribute("min_price", currencyCode)])
   const max_price = amount(hit[priceAttribute("max_price", currencyCode)])
   const original_price = amount(
