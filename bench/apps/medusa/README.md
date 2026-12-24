@@ -46,17 +46,18 @@ The storefront runs as `node`, with no capability and no volume. It can write on
 
 ## Test-only endpoints (`/test-api/*`)
 
-Ours, for spec `reset` hooks (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
+Ours, for spec `reset` hooks and `probes` (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
 
 | Endpoint | Returns |
 |---|---|
 | `POST /test-api/reset?fixture=seed` | `204` after restoring the pristine database in place. Any other fixture, or none, returns `404` and changes nothing. Resets run one at a time; a request in flight during a reset may fail, so reset between attempts |
+| `GET /test-api/orders/count?email=<address>` | `{"count": n}`: the orders placed with that email, a guest's or a customer's (`0` for an email with none). It answers right after a reset. `400` unless `email` is one non-empty string: missing, empty, repeated and `email[$ne]=…` all return it. The match is exact, capitals included |
 
 The reset drops the live database and copies it again from `medusa_pristine`, a template database in the same Postgres. The backend keeps running, so what it holds in memory (its event bus, workflow engine and locks) isn't reset. Recreating the stack resets that too.
 
 ## Specs (`qa/`)
 
-The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
+The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
 ## Seeded data
 
@@ -98,7 +99,7 @@ The storefront lists it as "Credit card" and shows one field, **Card number**, o
 - **Continue to review** stays disabled while the field is empty, because the provider would authorize an empty number.
 - Continuing always starts a new payment session, so the number in the field is the one that is charged.
 - A declined card leaves the shopper on the review step, under upstream's own text: "Your payment was declined. Please try again or use a different payment method." It is the same every time, so specs can assert on it. **Edit** on the payment step corrects the card.
-- Any other failure still answers 5xx, as upstream's does.
+- Any other failure still answers 5xx, as upstream's does, in a fresh checkout. After a decline, a second **Place order** without **Edit** first can hide one: the payment session still says that it failed, so the page shows the decline's text for another failure too (read in the code, not measured).
 
 ## Provenance and licenses
 
@@ -148,6 +149,8 @@ In `apps/storefront/`:
 | `src/modules/checkout/components/payment/index.tsx` | The card field, and a new payment session on every **Continue to review** | *The fake card*, above. The field sits outside the radio group, which would swallow the spaces typed in it |
 | `src/modules/checkout/components/payment-button/index.tsx` | A **Place order** button for the provider | *The fake card*, above |
 
+**No upstream file changed for the storefront's clock.** The storefront's server loads `docker/steady-clock.cjs` before Next.js, so that `Date.now()` reads the clock that Next.js compares its cache's stamps with. Without the script, the page after a save can show the cart as it was before ([ADR-0020's 2026-12-24 amendment](../../../ADRs/0020-benchmark-apps-conduit-medusa.md#amendment-2026-12-24-the-storefronts-server-reads-one-clock-462)).
+
 **The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
 **A size chosen while the product page is still opening can be lost.** With the page opened by its address and XL clicked as soon as it showed, 28 of 250 visits went back to S (`measure_second_load.py`, below). The page is rendered on the server, so its sizes can be clicked before its script runs. Once the script does, it adds the first size to the address as `?v_id=`. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
@@ -159,22 +162,23 @@ Inside the upstream tree, new files only:
 - **`apps/backend/src/lib/bench-flags.ts`**: `benchFlag(id)` for the backend, read once from `BENCH_FLAGS` when it starts.
 - **`apps/storefront/src/lib/bench-flags.ts`**: `benchFlag(id)` for server components, server actions and client components alike. On the server it reads `BENCH_FLAGS`, and in the browser the list in the page, both when it is called. So a client component gets one answer in both of its renders. Call it inside the component or the action: a value read once, at a module's top level, could be the build's or an earlier page's.
 - **`apps/storefront/src/lib/data/fake-card.ts`**: places the order, and returns a decline as data. Every other failure is thrown.
-- **`apps/backend/src/api/test-api/`**: the test-only endpoint above.
+- **`apps/backend/src/api/test-api/`**: the test-only endpoints above.
 - **`apps/backend/src/modules/fake-card/`**: the fake card provider.
 
 Beside it:
 
 - **`compose.yaml`**, **`.dockerignore`**, **`.gitignore`** and this README.
-- **`docker/`**: the four images, nginx's configuration, the license check, what builds and starts the pristine database, and `bench-flags.sh`, the entrypoint of the backend's and the storefront's images. It exits 1 when `BENCH_FLAGS` isn't a list of flag IDs, before anything starts.
+- **`docker/`**: the four images, nginx's configuration, the license check, what builds and starts the pristine database, and `bench-flags.sh`, the entrypoint of the backend's and the storefront's images. It exits 1 when `BENCH_FLAGS` isn't a list of flag IDs, before anything starts. `steady-clock.cjs` is the script that the storefront's server loads (*Changes to upstream files*, above). `shifted-clock.Dockerfile` is a test-only layer for `measure_old_cart.py`: neither `compose.yaml` nor an image of the app uses it.
 - **`seed/`**: the dump, and the script that made it with its two sets of additions.
 - **`media/`**: the ten photos, the script that draws them, and the seven flags.
 - **`qa/`**: the specs, above.
 - **`verify.py`**, **`verify_browser.py`** and **`verify_flags.py`**: the checks below.
 - **`measure_second_load.py`**: how often a product's page loads twice, below.
+- **`measure_old_cart.py`**: how often a page shows what was there before the visitor's last save, below.
 
 ## Verification
 
-`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, the storefront's privileges, where the flags and the stack's two variables go, and what `bench-flags.sh` refuses.
+`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, the storefront's privileges, where the flags and the stack's two variables go, what `bench-flags.sh` refuses, and that only the storefront's server loads `steady-clock.cjs`.
 
 ```bash
 python3 verify.py medusa-bench       # the Compose project's name
@@ -217,7 +221,7 @@ uv run python bench/apps/medusa/measure_second_load.py medusa-bench             
 uv run python bench/apps/medusa/measure_second_load.py medusa-bench --no-click   # the same visits, without the click
 ```
 
-Measured at 0f1e437d on 2026-12-24, on the committed build, which has `prefetchInlining: false`, and on a throwaway build with it on. On each, both commands ran once as above, 100 visits each way. Then the first ran three more times per build with `--visits 50`, in the order on, off, off, on, on, off:
+Measured at 0f1e437d on 2026-12-24, on the committed build, which has `prefetchInlining: false`, and on a throwaway build with it on. The storefront's server didn't load `docker/steady-clock.cjs` yet, so "the committed build" here is the image without that script. On each, both commands ran once as above, 100 visits each way. Then the first ran three more times per build with `--visits 50`, in the order on, off, off, on, on, off:
 
 | Opened | XL clicked | `prefetchInlining` | Visits | Loaded once | Loaded twice |
 |---|---|---|---|---|---|
@@ -233,7 +237,37 @@ Measured at 0f1e437d on 2026-12-24, on the committed build, which has `prefetchI
 - **These counts are neither rates nor a ranking of the two builds.** Runs of the same build differed as much as the builds did. The committed build lost no size in its run of 100 visits by address, and 7, 14 and 7 in its runs of 50. The other lost 14 in 100, and 0, 22 and 2 in 50. The Mac was busy, with a load average of 9 to 69 during the committed build's runs with a click and 12 to 113 during the other's. An earlier run at d6f4bf15, on the committed build, had 49 second loads and 23 lost sizes in 100 visits by address, 22 of them without a second load.
 - **To build the other one,** copy this directory to a scratch folder and set the option to `true` in the copy's `apps/storefront/next.config.js`. In the copy, with the same `MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT`, run `docker compose build storefront` and `docker compose up -d --force-recreate --wait`. Its image replaces the first. Run the script from this repository, then build and start the stack here again.
 
-**On a port other than 4200, set `MEDUSA_BENCH_PORT` for all four scripts.** `measure_second_load.py` opens the store there. The other three also recreate the containers, and without it Compose would move the stack to 4200.
+`measure_old_cart.py` isn't a check either. It counts how often a page shows what was there before the visitor's own last save. In each try a guest in checkout saves a street that wasn't used before, and the script reads the street on the delivery step that follows. With `--save phone`, the customer saves a new phone number and opens her profile again at once. The store's API must hold the new value each time.
+
+To bring the fault on, the script shifts the clock that a service reads from the system, below JavaScript, with libfaketime in a layer over the service's image (`docker/shifted-clock.Dockerfile`). It never touches the clock of Docker's virtual machine. Every answer of the shifted service says how far its clocks are apart, and a save counts only when the system's clock was within 3 ms of the shift. The script recreates the containers, and puts the app's own back at the end:
+
+```bash
+uv run python bench/apps/medusa/measure_old_cart.py medusa-bench --shifts=5:30,20:30,200:30,0:10,-5:10,-20:10,-200:10   # ms ahead, or back:tries
+uv run python bench/apps/medusa/measure_old_cart.py medusa-bench --save phone --shifts=200:10,-200:10
+uv run python bench/apps/medusa/measure_old_cart.py medusa-bench --service backend --shifts=200:10,-200:10
+uv run python bench/apps/medusa/measure_old_cart.py medusa-bench --tries 200    # the stack as it is, with no shift
+uv run python bench/apps/medusa/measure_old_cart.py medusa-bench --leave 200    # shift it and stop, for another script; recreate the stack afterwards
+```
+
+Measured on 2026-12-24 with these commands, on the project medusa-066 at port 5760: without the script at 4105d49b (the phone at 57ffa39d), and with it at bfc160bd. Without it, only the storefront was shifted, and at 20 and 200 ms ahead 10 tries were enough.
+
+| Clock shifted | By | Saved | Old pages without the script | Old pages with it |
+|---|---|---|---|---|
+| The storefront's | 5 ms ahead | The street | 15 of 30 | 0 of 30 |
+| The storefront's | 20 ms ahead | The street | 10 of 10 | 0 of 30 |
+| The storefront's | 200 ms ahead | The street | 10 of 10 | 0 of 30 |
+| The storefront's | 0 ms | The street | 0 of 10 | 0 of 10 |
+| The storefront's | 5, 20 and 200 ms back | The street | 0 of 10 each | 0 of 10 each |
+| The storefront's | 200 ms ahead | The phone number | 10 of 10 | 0 of 10 |
+| The storefront's | 200 ms back | The phone number | 0 of 10 | 0 of 10 |
+| The backend's | 200 ms ahead and 200 ms back | The street | Not run | 0 of 10 each |
+| None, on the app's own image | | The street | Not run | 0 of 200 |
+
+- **Every page that wasn't old showed the new value,** and the API held it after every save.
+- **The shift was real in both halves.** Over the shifted runs of the storefront, its system clock was within 3 ms of the shift on every counted save. `Date.now()` was as far ahead without the script, and between 1.0 ms behind the steady clock and level with it with the script.
+- **The Mac was busy:** a load average of 39 to 171 during the runs without the script, 17 to 127 during the shifted runs with it, and 44 to 247 during the 200 saves in a row. The run at 5 ms ahead had 39 to 133 without the script and 117 to 127 with it.
+
+**On a port other than 4200, set `MEDUSA_BENCH_PORT` for all five scripts.** `measure_second_load.py` opens the store there. The other four also recreate the containers, and without it Compose would move the stack to 4200.
 
 DNS, IPv6 and `host.docker.internal` fail from the backend and Postgres too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #424 has that test.
 
@@ -256,5 +290,6 @@ The storefront ships no test script and no test file. On 2026-12-23, `docker com
 Export the same files at the new commit, then make the changes listed above again and restore our additions. After that:
 - Look up Next.js's advisories for the version that upstream pins: `gh api 'advisories?ecosystem=npm&affects=next@<version>'`.
 - Regenerate the lockfile from upstream's with pnpm 10.11.1 (`pnpm install --lockfile-only`), in a scratch copy.
+- From Next.js 16.5.0 on, drop `docker/steady-clock.cjs`, its `COPY` line and its `NODE_OPTIONS` in `docker/storefront.Dockerfile`, and its test, because Next.js then reads one clock itself. Run `measure_old_cart.py` again after that.
 - Make the dump again if a migration or the seed changed. Every ID changes with it.
 - Re-run the checks above and `gitleaks dir .`.
