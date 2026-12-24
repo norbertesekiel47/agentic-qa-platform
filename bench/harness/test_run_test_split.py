@@ -22,6 +22,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NoReturn, cast
 from unittest.mock import patch
 
@@ -106,6 +107,8 @@ class GuardTestCase(unittest.TestCase):
         self.modules = {place: self.root / place for place in starts.modules()}
         self.enterContext(patch("starts.modules", lambda: self.modules))
         self.enterContext(patch("sys.argv", ["bench/harness/run.py"]))
+        # Nothing here has to outlive a power cut, and asking the drive takes a while.
+        self.enterContext(patch("starts.fcntl", SimpleNamespace()))
         self.enterContext(chdir(self.root))
         self.fresh("first")
 

@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import IO, Any, NoReturn, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -264,6 +265,8 @@ class RunTestCase(unittest.TestCase):
         self.bench = Bench(self)
         self.bench.config["models"] = PRICED
         os.environ[KEY_VARIABLE] = KEY
+        # Nothing here has to outlive a power cut, and asking the drive takes a while.
+        self.enterContext(patch("starts.fcntl", SimpleNamespace()))
         # What each read of the source finds, or a function that raises instead.
         self.sources: list[Source | Callable[[], NoReturn]] = []
         self.source_keyed: list[bool] = []
