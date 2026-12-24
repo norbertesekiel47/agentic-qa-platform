@@ -37,7 +37,7 @@ uv run python bench/harness/toggle.py medusa --smoke   # no case: can a check wo
 
 uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below)
 uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
-uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--root DIR]   # finished runs, one for each app, into one results file (Results files, below)
+uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
 uv run python bench/harness/flake.py <app> --out .scratch/<new dir> [--diagnostic [--repeat N] [--spec <id> ...]]   # flake, replay time and the $0 strict replay cost on the clean app, with no model call (Flake and replay time, below)
 
@@ -151,7 +151,7 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 
 ### What the results must say
 
-`harness/scoring.py` judges each finished `aqa run` against its manifest row, and `harness/metrics.py` is where every figure is computed, with its interval, both by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere: `harness/flake.py` reports them for each app, beside that app's flake (*Flake and replay time*, below), and #454 reads its reports into the results file.
+`harness/scoring.py` judges each finished `aqa run` against its manifest row, and `harness/metrics.py` is where every figure is computed, with its interval, both by TESTING.md §5's definitions. Only the 10-step replay time and the $0 strict replay cost, which have no interval, come from elsewhere: `harness/flake.py` reports them for each app, beside that app's flake (*Flake and replay time*, below), and `results.py write --flake` reads its reports into the results file.
 
 - **Per app.** The two apps differ in size and in how many cases they have, so results are published for each app, beside the total.
 - **Repeated runs** are reported with both outcomes. A run is repeated once, and only when it gave no answer (TESTING.md §5, *How a finished run scores*).
@@ -339,7 +339,7 @@ What every run refuses comes next, except a missing key, which is found first of
 **Steps.**
 1. Run `git fetch`, so that the guard sees the records on GitHub. In the checkout of the frozen commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
 2. Commit nothing, stash nothing, and write nothing else in the tree, until both have ended. Resume a run that stopped (*Resuming a stopped run*, above) first, before anything is committed or stashed: after a commit, even of the start records alone, it can't go on. A new commit makes an uncommitted record one of another commit, which makes the tree dirty. `git stash -u` takes the first app's record off the disk, which stops the second app.
-3. Run `results.py write` with both folders.
+3. Make each app's flake run at the same commit first, one after the other (*Flake and replay time*, below). Then run `results.py write` with both folders and both `--flake` folders.
 4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the frozen commit can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
 
 **What the guard can't see:**
@@ -361,6 +361,12 @@ What every run refuses comes next, except a missing key, which is found first of
 
 The Markdown is made from the JSON alone. `results.py table` writes it again, over the one that is there. No option replaces a JSON file: when the JSON or the Markdown exists, `write` refuses. On dev, a file can lack an app that has dev cases, and then says so at the top. On the test split it can't.
 
+**Flake reports.** `--flake` takes the `--out` of a finished `flake.py` run (*Flake and replay time*, below), and is given once for each app (#454; ADR-0015's #454 amendment has the choices). With them the file also has flake, the replay times and the strict replay cost.
+- Give none, or exactly one for each app that the file holds. A figure over some of the apps would read as the whole.
+- Give them at the one `write`. The file's name and date come from the split runs alone, even when a flake run ended on a later day, and `write` refuses a name that exists.
+- Make the flake runs before that `write`, since its two new files make the tree dirty.
+- Every figure is computed again from the reports' plans and receipts. A report's own `figures` are compared with that, and never copied.
+
 | Key | Holds |
 |---|---|
 | `schema_version` | 1 |
@@ -369,13 +375,14 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 | `apps` | `given`, the apps in this file, and `missing`, those with cases in the split that aren't |
 | `runs` | For each app: `commands`, `machine`, `models`, `price_map`, `hashes`, `spent_usd`, `source_unchanged` (the clean-tree flag), `stops`, `exit` and `ended_at`, as in its report, where `commands[n]` resumed after `stops[n-1]`; `cases` (`bugs` and `benign`) and `specs`, how many ran; `stopped_runs`, each run that a stop cut short, with its `run`, `case`, `spec` and `spent_usd`; and `start`, its start record's number, null on dev |
 | `starts` | On the test split, every start record for this manifest version, whole, so a run that stopped or was repeated shows. On dev, null |
-| `figures` | `total` and `by_app`: `detected`, `exact_match`, `invariants_only`, `heal_accuracy`, `false_positives`, `off_target` and `median_heal_cost`. `by_category`: the first three for each of the six categories. `median_heal_cost` leaves out the runs that a stop cut short. `flake`, `replay_time` and `strict_replay_cost` say "not measured" until #454 reads them from `flake.py`'s reports, which exist (*Flake and replay time*, below) |
+| `figures` | `total` and `by_app`: `detected`, `exact_match`, `invariants_only`, `heal_accuracy`, `false_positives`, `off_target` and `median_heal_cost`. `by_category`: the first three for each of the six categories. `median_heal_cost` leaves out the runs that a stop cut short. `flake`, `replay_time` and `strict_replay_cost` come from the flake reports, and without any each says "not measured" and `No flake report was given`:<br>`flake` has `pooled` and `incidence`, over the specs of every app together, and `broken` and `flaky`, lists of `app` and `spec`.<br>`replay_time` has `specs`, one entry for each designated spec: `app`, `spec`, `steps`, `ten_steps`, and `cold` and `back_to_back` apart. Each of these two has `samples`, `passed`, `outcomes`, and the `median` and the `slowest` of `seconds` and of `wall_seconds`.<br>`strict_replay_cost` has `usd` ("0"), `clients_built` (0) and `replays`, how many ran under the watch |
+| `flake_runs` | There only with flake reports. For each app: its flake run's `commands`, `machine` and `ended_at`, as in its report |
 | `verified` | #393's, for the checks that a model makes and their own cost |
 | `pairs` | Every pair, with its app, its run numbers and its score, as in the report |
 | `misses` | `bugs_not_detected`, `bugs_not_matched_exactly`, `changes_not_repaired`, `clean_app_findings` and `off_target_findings`. Each entry has `app`, `case`, `spec` and `run`; `expected`, the manifest row (null when there is none); and `given`, what the scored run said |
 | `repeated`, `unanswered`, `model_checked` | Listed apart: pairs run twice, with both `runs` and `outcomes`, where a run that a stop cut short is `stopped_while_running`; pairs with no row and no answer; and rows on twins. The last two are in no figure |
 
-**Not measured.** Each figure has `measured`. When it is true, the rest is what `metrics.py` returned: a rate with its interval and that interval's `method`, `sidedness`, `level` and `assumption`, a plain count, or a median with its `seed` and `resamples`. When it is false, the only other key is `reason`, a fixed sentence, and the Markdown prints "not measured" and the reason. So nothing that wasn't measured can be read as a zero.
+**Not measured.** Each figure has `measured`. When it is true, the rest is what `metrics.py` returned: a rate with its interval and that interval's `method`, `sidedness`, `level` and `assumption`, a plain count, or a median with its `seed` and `resamples`. When it is false, the only other key is `reason`, a fixed sentence, and the Markdown prints "not measured" and the reason. So nothing that wasn't measured can be read as a zero. With flake reports, a rate says so when no spec passed even once, and a time when none of its samples passed. The Markdown shows a time to a tenth of a second, as `aqa replay` does, and the JSON has it whole.
 
 **Refusals.** Exit 2, with nothing written, and a message that names a file, an app or a field and never a value:
 - a report that is missing, unreadable or badly shaped, or that is partial or didn't complete;
@@ -383,7 +390,29 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 - reports that differ in commit, split, manifest hash or freeze hashes, or an app given twice;
 - a manifest that isn't the one the runs were made with, or a report without all of its app's cases and pairs;
 - once all of the rest is right, a report whose own account doesn't add up: `runs` that aren't numbered from 1 up; `commands` that aren't one more than `stops`; an `after_run` that goes down or is no run's number; a run cut short where no command stopped; `source_unchanged` true beside a `source_changed` stop; or a `spent_usd` that isn't the sum of the receipts' calls;
-- on the test split, also: `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report.
+- on the test split, also: `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report;
+- a name that exists;
+- with `--flake`, once the split runs' reports are right:
+  - a flake report that is missing, unreadable or badly shaped, or a split run's folder in its place. A flake run's folder in place of a split run's is refused too;
+  - one that is diagnostic, that stopped, didn't complete or didn't exit 0, that has more or fewer commands than one, whose source changed, or in which anything asked for a model client;
+  - two flake reports of one app, one of an app with no split run here, or an app without one beside an app that has one;
+  - a `commit`, a `tree` or `hashes` other than those of the app's split run. Only the hashes show a script that was edited where Git doesn't look (`skip-worktree`);
+  - `specs` or `ten_step_specs` that aren't exactly the roster's for the app, each once and in ID order. The roster is read from the checkout, as the manifest is. When it doesn't load, the message is the error's type alone;
+  - a receipt that its `digest` doesn't match, or one with an unknown outcome, a `clients_built` that isn't the integer 0, or a time that is negative or not finite;
+  - a `repeat` other than 20 or a `timing_samples` other than 5, and rounds that aren't each there once and in order;
+  - `figures` that aren't what the plan and the receipts give.
+
+**What it can't see in a flake report.** The checks catch an accident: a folder of another commit or another command, one given twice, a run that wasn't a full one, or a careless edit. Nothing here proves that a report wasn't edited by hand.
+- **A digest covers one receipt.** It covers neither the report around it nor the run that it came from. So every field outside the receipts is the report's own word: `commit`, `tree`, `hashes`, `diagnostic`, `completed`, `stops`, `source_unchanged`, `exit` and `clients_built` as much as `steps`, `machine`, `commands` and `ended_at`. The first nine have to say the right thing, and for the last four any value of the right shape will do.
+- **These get past with every receipt's digest as `flake.py` wrote it:**
+  - a report of an earlier commit, with the split run's `commit`, `tree` and `hashes` copied in. Its `figures` stay as they were;
+  - a failed replay's receipt replaced by that of the same spec and round from another flake run, with `figures` to match;
+  - a run that stopped, with the receipts it lacks taken from another flake run, the fields that say so changed, and `figures` filled in;
+  - a full-size diagnostic, a run whose source changed, or one that was interrupted after its last replay, with the fields that say so changed and `figures` filled in.
+- **With the digests and `figures` computed again,** a receipt can hold any ending that a replay can have, and any time that isn't negative.
+- **No start record holds a flake report,** on the test split either. There, a split run's `commit`, `tree` and `hashes` have to be the ones that its start record was made with.
+- **`hashes` covers the manifest, the specs and the compiled scripts alone.** An edit that Git doesn't show, to any other file, isn't seen. #470 is to make `flake.py` refuse one.
+- **Nobody counts how often a flake run was made,** and the Markdown says so.
 
 Exit 0 means that both files are written.
 
@@ -417,18 +446,18 @@ Start it with `uv run` from the checkout's root, with relative paths (*What noth
 - **No model client.** From before the first Docker call until the end, building a `ModelRouter`, an `AnthropicClient`, a `ChatAnthropic`, an `anthropic.Anthropic` or an `anthropic.AsyncAnthropic` in the command's process is refused and counted. The first one stops the run with exit 3, and the report then states no cost. So `$0` means that the count was 0 over every replay. It is never a sum of costs. The provider key is out of the environment for the whole command.
 
 **What the figures say, and what they don't:**
-- **They cover one app.** They aren't the 30-spec figures, which need both apps' reports (#454).
+- **They cover one app.** They aren't the 30-spec figures. Those are computed from both apps' reports together, by `results.py write` with a `--flake` for each app (*Results files*, above).
 - **A spec that never passed is broken, not flaky.** It is listed by ID and is in neither flake total. When every spec is broken there is no rate. `flaky` lists the specs that passed at least once and failed at least once.
 - **Any ending but `passed` is a replay that didn't pass,** the endings that gave no answer included (`no_sandbox`, `reset_unsafe`, `unreachable`, `record_error`, `egress_blocked`).
 - **What the time leaves out.** `seconds` is the replay's time as the tool gives it, in `aqa replay`'s own line and as `duration_seconds` in `run.json`. It leaves out starting Python, admitting the spec, the start and stop of Playwright's driver, and writing `run.json` and `replay.json`. The spec's reset hook is in it. `wall_seconds`, beside it, adds the driver and those two files, and still isn't the whole `aqa` process.
 - **What cold means.** It is the first replay after the containers were recreated, in a new driver and a new browser. It isn't a cold machine: the disk cache and Docker may be warm. The app isn't untouched either, because Compose's health checks, the switch's own check and the reset hook have called it by then.
-- **Only a replay that passed gives a time.** A failed sample is never replaced. It stays in `samples` and `outcomes`, beside the median and the slowest of the rest, and there is no time when none passed.
+- **Only a replay that passed gives a time.** A failed sample is never replaced. It stays in `samples` and `outcomes`, beside the median and the slowest of the rest, and there is no time when none passed. It isn't a flake either: neither flake rate counts it. The results file shows it in *Replay times*, by its place and its ending.
 - **`ten_steps` is false** for a designated spec whose script has fewer than 10 steps. Its time is not a 10-step time, and no time is scaled to 10 steps.
 - **There is no single time** over several specs, no average of cold and back to back, no interval on a time, and no comparison with a target.
 
 **What nothing checks:**
 - **How often a flake run is made.** Nothing counts them. One can be made again, and only the report that is handed on shows. Every report says so.
-- **Where the code came from.** It isn't checked that `aqa_runner` and `aqa_core`, or a copied harness module, are this checkout's, or that the command has no absolute path, which the report publishes as you type it. `--split test` has a check for this, which #454 is to bring here.
+- **Where the code came from.** It isn't checked that `aqa_runner` and `aqa_core`, or a copied harness module, are this checkout's, or that the command has no absolute path, which the report publishes as you type it. `--split test` has a check for this, which #470 is to bring here.
 - **Other ways to a model.** The watch can't see another process, or a provider that is reached without those five classes.
 
 Everything it writes is under `--out`, but for the run records. Each file is JSON with `schema_version: 1`, written once. None of them, and nothing printed, holds a URL, error text, a reason or page text from a replay. Where `run.py`'s report has a field for the same thing, the name and the shape are the same.

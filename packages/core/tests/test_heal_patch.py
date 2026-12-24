@@ -159,6 +159,12 @@ SPELLS = (
             "/scope/css",
         ),
         (
+            claiming("city"),
+            "cart_items",
+            {"css": 'input[name="billing_address.city"]'},
+            "/css",
+        ),
+        (
             viewed(LITERAL),
             "cart_view",
             {"css": 'ul[aria-label="Classic Hoodie M"]'},
@@ -183,6 +189,7 @@ SPELLS = (
         "runs of white space",
         "testid",
         "scope",
+        "a dotted name's segment",
         "meaning",
         "held value",
     ],
@@ -612,6 +619,11 @@ def test_a_tilde_or_plus_that_combines_no_siblings_passes(css: str) -> None:
     assert (
         heal(lambda d: d["targets"]["cart_items"].update(locators=[{"css": css}])) == []
     )
+
+
+def test_a_positional_pseudo_class_named_in_a_quoted_value_passes() -> None:
+    locator = {"css": 'input[name="a.nth-child-1.b"]'}
+    assert heal(lambda d: d["targets"]["cart_items"].update(locators=[locator])) == []
 
 
 def reviewed(data: dict[str, Any]) -> None:
