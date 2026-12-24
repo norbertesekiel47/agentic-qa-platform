@@ -63,8 +63,22 @@ def test_a_css_locator_may_hold_its_rows_words(words: str) -> None:
 def test_a_script_without_it_is_written_as_it_was() -> None:
     script = read(example())
 
+    # In full too: a hash of the whole dump is how a benchmark's patch names
+    # the script it is for, and one more key, null or not, would make it stale.
+    assert "holds_text" not in script.model_dump_json()
     assert "holds_text" not in script.model_dump_json(exclude_none=True)
     assert script.schema_version == 1
+
+
+def test_a_script_with_it_is_written_with_it_and_reads_back() -> None:
+    script = read(example(sign_in=[SCOPED]))
+
+    written = script.model_dump(mode="json")
+
+    [locator] = written["targets"][FREE]["locators"]
+    assert locator["scope"]["holds_text"] == WORDS
+    assert "holds_text" not in locator
+    assert read(written) == script
 
 
 @pytest.mark.parametrize(

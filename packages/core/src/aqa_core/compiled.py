@@ -412,7 +412,11 @@ class ByCss(_Locator):
 
     css: _OneSelector
     holds_value: HeldValue | None = None
-    holds_text: _RowText | None = None
+    # Written only when given, a full dump included, so a script without it
+    # keeps the hash of its dump, which a benchmark's patch names it by.
+    holds_text: _RowText | None = Field(
+        default=None, exclude_if=lambda text: text is None
+    )
 
 
 _KINDS = ("role", "label", "placeholder", "testid", "css")
