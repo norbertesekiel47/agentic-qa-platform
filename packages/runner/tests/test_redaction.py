@@ -11,12 +11,13 @@ from urllib.parse import quote, quote_plus
 
 import h11
 import pytest
+from aqa_core.compiled import ByCss
 from aqa_core.project import SecretDestination
 from aqa_runner.bound_secrets import BoundSecret
 from aqa_runner.redaction import NO_SECRETS, Redacted, Redactor
 from pydantic import SecretStr
 
-from packages.runner.tests.secret_fixtures import FAKE_VALUE
+from packages.runner.tests.secret_fixtures import FAKE_VALUE, OTHER_FAKE_VALUE
 
 MARKER = "[SECRET:FAKE]"
 
@@ -400,6 +401,16 @@ def test_spells_finds_a_bound_value_in_any_string_raw_or_json_escaped_and_never_
         redactor.spells(["ok", 7, None, True]),
         NO_SECRETS.spells("fake\\nvalue"),
     ] == [True, True, True, False, False, False]
+
+
+def test_spells_finds_a_bound_value_in_a_dotted_name_a_locator_or_its_scope_holds() -> (
+    None
+):
+    redactor = Redactor([secret(OTHER_FAKE_VALUE)])
+    named = ByCss(css=f'fieldset[name="billing.{OTHER_FAKE_VALUE}.city"]')
+    under = ByCss(css="button", scope=named)
+    assert redactor.spells(named.model_dump(mode="json")) is True
+    assert redactor.spells(under.model_dump(mode="json")) is True
 
 
 def test_markers_spell_a_value_when_a_value_is_a_piece_of_any_marker() -> None:
