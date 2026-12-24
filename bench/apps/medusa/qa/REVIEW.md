@@ -92,3 +92,13 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 | 1 | The review step is still open, at the address /dk/checkout?step=review | `url_matches` `/dk/checkout\?step=review(&\|$)` (path and query) | `text_visible` "Review": the heading shows on every step |
 | 2 | No order exists for guest@medusa.test | `probe_equals` 0 on `orders_count` | No confirmation page: an order can exist without it |
 | 3 | *(visual: deterministic)* The button that places the order is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the button. Nothing scrolls or moves the pointer first | `visible_unoccluded` on the button, or `text_visible` on its label: both pass whatever its color |
+
+### Evidence for the checkout
+On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **54 of 54 checks held**, 22 expectation checks and 32 invariant checks. The SHA, the date and the script are in the pull request that added this section.
+
+- **On the way,** the header's panel was open over the cart's page each time, 420×275 px at (836, 64). It covered nothing of the Go to checkout button, 360×40 px at (896, 461).
+- **The address summary** (`checkout-address`): its region and its part each matched one element, and each of the two texts occurs in it once, before and after a reload. "Shipping Address" is on that page twice, and "€10.00" four to six times on checkout's later steps. No check reads either alone.
+- **The method** (`checkout-shipping` 1): the closed delivery step reads "Method Express Shipping €10.00".
+- **Placing the order:** the browser's `POST /dk/checkout` answered 200 when the order was placed and when the card was declined, with no console error either time. The probe counted 1 order after `guest-checkout` and 0 after `declined-card`.
+- **The confirmation** read the same in both walks but for the time of payment. The ID in its address was another each time.
+- **The order button** (`declined-card` 3) is 141.5×48 px at (24, 649.5), wholly inside the 1280×800 viewport. The click before it had scrolled the page by 200 px. Its label's contrast is 14.68:1 with the pointer on the button, as the last click leaves it, and 21.00:1 without.
