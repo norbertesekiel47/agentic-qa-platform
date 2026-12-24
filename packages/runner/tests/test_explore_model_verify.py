@@ -5,8 +5,8 @@ role, as `aqa replay --mode verified` does, on the page's masked screenshot
 saved in the attempt's part first; `finish` compiles it only once the
 verifier's well-cited `pass` holds; the strict confirmation confirms only its
 target's binding, `bound`, with no model client; and the published script
-replays under `--mode verified` from the verified replay's hand-written
-cassettes. Real Chromium against the badge pages, with a scripted model."""
+replays under `--mode verified` from the verified replay's cassettes. Real
+Chromium against the badge pages, with a scripted model."""
 
 import asyncio
 import base64

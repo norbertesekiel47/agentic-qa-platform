@@ -29,7 +29,7 @@ Explore, compile and strict replay run locally, against [Conduit](bench/apps/con
 - **Page content is treated as untrusted.** Chromium's sandbox is always on, an egress proxy confines the browser's traffic, and test secrets are filled by `fill_secret`, bound to an origin and a field, and redacted from what the model sees ([ADR-0026](ADRs/0026-local-ci-browser-boundary.md)). Prompt-injection fixtures (task hijack, decoy success, steering) run against explore.
 - **Role-based model routing**, with each call's cost taken from a pinned price map ([ADR-0007](ADRs/0007-model-agnostic-role-routing.md)).
 
-Not built yet: the verifier-aimed pages explored with a model that obeys them (M3, #401; `aqa explore` already explores a `visual: model` spec, the verifier judging its `model_verify` check and the confirmation confirming only the binding, #370, and `aqa replay --mode verified` replays that check, #256), the run viewer of a verified replay, the live recordings of the verified cassettes and of the verifier-aimed pages (M3, #339), measured benchmark numbers (M3), the GitHub App, hosted runs and the dashboard. Order and scope: [ROADMAP.md](ROADMAP.md).
+Not built yet: the verifier-aimed pages explored with a model that obeys them (M3, #401; `aqa explore` already explores a `visual: model` spec, the verifier judging its `model_verify` check and the confirmation confirming only the binding, #370, and `aqa replay --mode verified` replays that check, #256), the run viewer of a verified replay, measured benchmark numbers (M3), the GitHub App, hosted runs and the dashboard. Order and scope: [ROADMAP.md](ROADMAP.md).
 
 ### Try it
 

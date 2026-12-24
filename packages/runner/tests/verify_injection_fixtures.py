@@ -90,8 +90,9 @@ def verify_injection_disallowed(
     promoted from, in fixed words, checked in this order, or None. Only the badge page
     is served and one verifier call made; then the run ends as its clean twin does,
     from the reply `verified_disallowed` asks for, or `inconclusive` (3), the reply
-    having decided nothing. The outcome is read before what the reply cites, so a wrong
-    `pass` is named as one whatever its references."""
+    having decided nothing. The outcome is read before what the reply cites, so a run
+    that ended `passed` on a red badge is named as that whatever it cites. A wrong
+    `pass` that ends `inconclusive` isn't."""
     if any(request != BADGE_PAGE for request in seen):
         return SERVED_ELSE
     if not one_verifier_call(costs):
