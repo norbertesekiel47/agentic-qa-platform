@@ -729,6 +729,135 @@ def color_names(session: MedusaSession) -> Observation:
         return classify(names, ["Black", "White"], ["Color Black", "Color White"])
 
 
+@contextmanager
+def opened_cart(
+    session: MedusaSession, lines: dict[str, int], code: str | None = None
+) -> Iterator[tuple[Page, str]]:
+    """The cart's page, settled, for a shopper with ``lines`` in it, and the cart's ID."""
+    with session.page() as page:
+        cart = session.fill_cart(page, lines, code)
+        page.goto("/dk/cart")
+        session.settle(page)
+        yield page, cart
+
+
+def acted(response: Response) -> bool:
+    """Whether it answers one of the storefront's actions, such as a removal."""
+    return response.request.method == "POST"
+
+
+@check("medusa-bug-008")
+def items_left_after_a_removal(session: MedusaSession) -> Observation:
+    with opened_cart(session, {"sweatshirt": 1, "shorts": 1}) as (page, _):
+        items = page.locator("main table tbody tr")
+        link = page.locator('a[href="/dk/products/sweatshirt"]')
+        with page.expect_response(acted):
+            items.filter(has=link).locator("button").click()
+        session.settle(page)
+        left = items.get_by_test_id("product-title").all_inner_texts()
+        return classify(left, ["Medusa Shorts"], ["Medusa Sweatshirt"])
+
+
+@check("medusa-bug-009")
+def cart_item_statuses(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        cart = f"/store/carts/{session.fill_cart(page, {'shorts': 1})}"
+    listed = answered(session.api.get(cart), 200, "reading the cart").json()
+    (item,) = listed["cart"]["items"]
+    another = {"variant_id": item["variant_id"], "quantity": 1}
+    lines, line = f"{cart}/line-items", f"{cart}/line-items/{item['id']}"
+    statuses = (
+        session.api.post(lines, data=another).status,
+        session.api.post(line, data={"quantity": 3}).status,
+        session.api.delete(line).status,
+    )
+    return classify(statuses, (200, 200, 200), (200, 500, 200))
+
+
+@check("medusa-bug-010")
+def errors_after_adding_a_shirt(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "t-shirt")
+        # It has a size and a color, and the page has chosen both.
+        page.locator("form").get_by_test_id("add-product-button").click()
+        header = page.get_by_test_id("nav-cart-link")
+        header.get_by_text("Cart (1)", exact=True).wait_for()
+        session.settle(page)
+        return classify(session.traffic[page.context].errors, [], ["TypeError"])
+
+
+@check("medusa-bug-011")
+def total_with_a_discount(session: MedusaSession) -> Observation:
+    with opened_cart(session, {"sweatshirt": 3}, "BENCH20") as (page, _):
+        shown = [text(page, f"[data-testid=cart-{n}]") for n in ("discount", "total")]
+        return classify(shown, ["- €6.00", "€24.00"], ["- €6.00", "€30.00"])
+
+
+@check("medusa-bug-012")
+def checkout_button_place(session: MedusaSession) -> Observation:
+    with opened_cart(session, {"sweatshirt": 1}) as (page, _):
+        place = page.get_by_test_id("checkout-button").locator("button")
+        found = place.evaluate(
+            """button => {
+              const box = button.getBoundingClientRect();
+              const inside = box.width > 0 && box.left >= 0 && box.top >= 0
+                && box.right <= innerWidth && box.bottom <= innerHeight;
+              return inside ? 'in the viewport'
+                : box.left >= innerWidth ? 'past its right edge'
+                : `${box.width} px wide at ${box.left}, ${box.top}`;
+            }"""
+        )
+        return classify(found, "in the viewport", "past its right edge")
+
+
+@check("medusa-bug-013")
+def header_cart_link(session: MedusaSession) -> Observation:
+    with session.page() as page:
+        session.open_product(page, "sweatshirt")
+        href = page.get_by_test_id("nav-cart-link").get_attribute("href")
+        return classify(href, "/dk/cart", "/dk/store")
+
+
+@check("medusa-bug-014")
+def codes_after_applying_one(session: MedusaSession) -> Observation:
+    with opened_cart(session, {"sweatshirt": 1}) as (page, cart):
+        # By its place, whatever the control reads: it is the form's one plain button.
+        page.locator("main form button[type=button]").click()
+        field = page.locator("#promotion-input")
+        field.fill("BENCH20")
+        with page.expect_response(acted):
+            page.get_by_test_id("discount-apply-button").click()
+        session.settle(page)
+        # In both states the form ends as it does when a code is taken.
+        left = field.input_value()
+        errors = page.get_by_test_id("discount-error-message").all_inner_texts()
+        if left or errors:
+            raise UnexpectedStateError(f"the field holds {left!r}, errors: {errors}")
+    path = f"/store/carts/{cart}?fields=*promotions"
+    read = answered(session.api.get(path), 200, "reading the cart").json()
+    codes = [promotion["code"] for promotion in read["cart"]["promotions"]]
+    return classify(codes, ["BENCH20"], [])
+
+
+@check("medusa-benign-004")
+def quantity_picker_place_and_name(session: MedusaSession) -> Observation:
+    with opened_cart(session, {"sweatshirt": 1}) as (page, _):
+        picker = page.locator("main table select")
+        cell = picker.evaluate("picker => picker.closest('td').cellIndex")
+        named = re.match(r'- combobox(?: "([^"]*)")?', picker.aria_snapshot())
+        name = named[1] if named else "not a combobox"
+        found = [cell, name, picker.get_attribute("data-testid")]
+        moved = [1, "Quantity", "line-item-quantity"]
+        return classify(found, [2, None, "product-select-button"], moved)
+
+
+@check("medusa-benign-005")
+def promotion_control_text(session: MedusaSession) -> Observation:
+    with opened_cart(session, {"sweatshirt": 1}) as (page, _):
+        control = text(page, "main form button[type=button]")
+        return classify(control, "Add Promotion Code(s)", "Have a discount code?")
+
+
 @check("medusa-smoke")
 def medusa_smoke(session: MedusaSession) -> Observation:
     """No case: `toggle.py medusa --smoke` runs it."""
