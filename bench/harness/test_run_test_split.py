@@ -89,6 +89,8 @@ class GuardTestCase(unittest.TestCase):
         self.machine: ReadMachine = lambda: MACHINE
         self.code = {place: self.root / place for place in starts.running()}
         self.enterContext(patch("starts.running", lambda: self.code))
+        self.modules = {place: self.root / place for place in starts.modules()}
+        self.enterContext(patch("starts.modules", lambda: self.modules))
         self.enterContext(patch("sys.argv", ["bench/harness/run.py"]))
         self.enterContext(chdir(self.root))
         self.fresh("first")
@@ -274,6 +276,33 @@ class RefusalTests(GuardTestCase):
             self.assertEqual(self.command(split="dev")[0], 0)
         self.fresh("second")
         self.ran()
+
+    def test_a_script_or_a_harness_module_that_is_a_copy(self) -> None:
+        """It comes before a dirty tree too, so nothing of `--root` is read first."""
+        notes = self.root / "notes.txt"
+        notes.write_text("fake-notes")
+        link = self.root / ".scratch" / "run.py"
+        link.parent.mkdir()
+        link.symlink_to("/nowhere/bench/harness/run.py")
+        for script in ("../run.py", "bench/run.py", ".scratch/run.py", "-c"):
+            with self.subTest(script), patch("sys.argv", [script]):
+                said = self.refused()
+                self.assertRegex(
+                    said, "^--split test: bench/harness/run.py: .*--root, so the commit"
+                )
+        place = Path("bench/harness/metrics.py")
+        copies = (Path("/nowhere") / place, self.root / "metrics.py")
+        for file in (*copies, self.root / place.with_name("other.py"), None):
+            with (
+                self.subTest(place, file=file),
+                patch.dict(self.modules, {place: file}),
+            ):
+                said = self.refused()
+                self.assertRegex(said, f"^--split test: {place}: .*--root, so")
+        notes.unlink()
+        # The same file, however its path is spelled.
+        with patch("sys.argv", ["bench/../bench/harness/run.py"]):
+            self.ran()
 
     def test_an_absolute_path_in_the_command(self) -> None:
         """The command is published as it was typed."""

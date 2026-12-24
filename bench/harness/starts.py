@@ -10,6 +10,7 @@ import inspect
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -158,6 +159,22 @@ def _loaded(package: ModuleType) -> Path:
     return Path(inspect.getfile(package)).resolve().parent
 
 
+def modules() -> Mapping[Path, Path | None]:
+    """The harness modules this process has loaded: where each one is in a checkout,
+    and the file it came from, None when it has none. A module is the harness's when
+    a file beside this one has its name, so there is no list to keep."""
+    beside = Path(__file__).resolve().parent.iterdir()
+    return {
+        HARNESS / path.name: _file(getattr(sys.modules[path.stem], "__file__", None))
+        for path in sorted(beside)
+        if path.suffix == ".py" and path.stem in sys.modules
+    }
+
+
+def _file(path: str | Path | None) -> Path | None:
+    return None if path is None else Path(path).resolve()
+
+
 def read_source(root: Path, out: Path) -> Source:
     """`pilot.git_source`, except that the start record of a run at HEAD doesn't make
     the tree dirty. Without that, two apps could never share a commit: the first one's
@@ -228,13 +245,16 @@ def refusing() -> Iterator[None]:
 
 def admit(root: Path, typed: Mapping[str, Path | None]) -> None:
     """Refuse code that isn't `root`'s own, before anything of `root` is read, and an
-    absolute path among those `typed`, by their option."""
-    for place, loaded in running().items():
-        if loaded != root.resolve() / place:
-            raise ValueError(
-                f"{place}: the code that runs isn't that of --root, so the commit "
-                "in the report wouldn't be the one that made the numbers"
-            )
+    absolute path among those `typed`, by their option. The script that was started
+    is code too."""
+    script = {HARNESS / "run.py": _file(typed["run.py"])}
+    for places in (running(), script, modules()):
+        for place, loaded in places.items():
+            if loaded != root.resolve() / place:
+                raise ValueError(
+                    f"{place}: the code that runs isn't that of --root, so the commit "
+                    "in the report wouldn't be the one that made the numbers"
+                )
     for option, path in typed.items():
         if path is not None and path.is_absolute():
             raise ValueError(
