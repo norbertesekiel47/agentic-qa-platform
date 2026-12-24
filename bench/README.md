@@ -69,6 +69,7 @@ def price_on_the_page(session: MedusaSession) -> Observation:
 - **A wait that runs out is an error, never a state.** Medusa's waits last 60 s, `expect`'s included.
 - **An error line is the first line of the error only.** Playwright lists a failed request's headers below it, a login token among them, and this output is pasted into pull requests. So put what a reader needs in the first line of an error of your own.
 - **Never pass a token or a password to `goto`, or to any `expect(...)` that takes a value,** such as `to_have_value`, `to_have_text` or `to_have_url`. The first line of the error quotes it.
+- **Fill a Medusa cart before its page is opened.** `fill_cart(page, {"sweatshirt": 3}, "BENCH20")` makes a cart through the store's API, gives it to the page's shopper and returns its ID. The check then opens the page it needs, such as `/dk/cart`. No flag on the store's pages touches that cart. A change made through the API after the page has read the cart doesn't show, even after a reload (LAB_NOTES, 2026-12-23).
 
 ### Two stacks side by side
 
@@ -153,7 +154,7 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **Heal accuracy leaves out changes our tool correctly ignores.** Every benign case changes something its target specs use, and a plain pass on one counts as a miss.
 - **Two dev bugs can't match exactly:** conduit-bug-017 and conduit-bug-018. `delete-article` expects the home page to stop listing the article, and under these two the reader never reaches the home page, so that check has no list to look in and ends neither passed nor failed. An exact match needs every check decided, so the exact-match rate on the dev split can reach 18 of 20 at most. Detection doesn't change, because the check of the address fails under both, and neither does the test split.
 - **Two test bugs can't match exactly:** conduit-bug-022 and conduit-bug-023. `failed-sign-in` expects its error message to be readable, and under these two there is no message to measure: the form's error list stays empty, or the visitor is already on the home page. So the contrast check ends neither passed nor failed, and no wording of the expectation avoids that. The exact-match rate can reach 38 of 40 on the test split and 12 of 14 for Conduit at most, before Medusa's batches are counted. Detection doesn't change, because the check of the message fails under both.
-- **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks them, and the results say whether it had landed.
+- **Three controls our runner can't click today** stay in the flows: Medusa's product options, its store's sort list and the cart's remove buttons. #409 tracks the first two and #434 the third, and the results say whether each had landed.
 
 ### Flows left out
 
