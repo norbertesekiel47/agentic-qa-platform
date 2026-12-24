@@ -49,7 +49,15 @@ from aqa_runner.binding import (
     register_binding_engine,
 )
 from aqa_runner.browser_session import BrowserSession
-from aqa_runner.locators import Absent, Resolved, Use, acts, css_query, resolve
+from aqa_runner.locators import (
+    Absent,
+    Resolved,
+    Use,
+    acts,
+    css_query,
+    in_its_row,
+    resolve,
+)
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE
 
 # The key of an element's line in a snapshot, up to its ref: its role, its
@@ -125,26 +133,31 @@ _CANDIDATE_MEANING = "the element a use put a target to"
 # The facts' text bound: a longer string is no element's.
 _TEXT_LENGTH = 1024
 
-# The element's facts and its nearest ancestors', up to but not including
-# <body>. Read in the page's own world, so they are the page's word: every
-# candidate built from them is resolved before it is kept. A link's href is
-# kept only while it can be a stable path (`_stable_path`), never cut to the
-# bound, so a long one, such as a tracking URL, costs no other fact. Whether
-# the element holds an image says whether `:not(:has(img))` can tell it apart.
-_FACTS = f"""(element) => {{
-    const path = (node) => {{
+# One element's facts, as a function of it. A link's href is kept only while it
+# can be a stable path (`_stable_path`), never cut to the bound, so a long one,
+# such as a tracking URL, costs no other fact.
+_NODE_FACTS = f"""(node) => {{
+    const path = () => {{
         const href = node.localName === "a" ? node.getAttribute("href") : null;
         return href !== null && href.length <= {_TEXT_LENGTH} && /^\\/(?!\\/)[^?#]*$/.test(href)
             ? href : null;
     }};
-    const facts = (node) => ({{
+    return {{
         tag: node.localName,
         id: node.getAttribute("id"),
         classes: [...node.classList],
         name: node.getAttribute("name"),
         type: node.getAttribute("type"),
-        href: path(node),
-    }});
+        href: path(),
+    }};
+}}"""
+
+# The element's facts and its nearest ancestors', up to but not including
+# <body>. Read in the page's own world, so they are the page's word: every
+# candidate built from them is resolved before it is kept. Whether the element
+# holds an image says whether `:not(:has(img))` can tell it apart.
+_FACTS = f"""(element) => {{
+    const facts = {_NODE_FACTS};
     const ancestors = [];
     for (let node = element.parentElement; node; node = node.parentElement) {{
         if (node === document.body || node === document.documentElement) break;
@@ -186,53 +199,99 @@ class _Element(_Node):
 
 _ELEMENT = TypeAdapter(_Element)
 
-# How much is read of the ancestors' texts, all together, for the spec's words
-# they hold (ADR-0025's #434 amendment), and how long a word that picks a row is.
+# How much is read of the texts around the element, all together, for the spec's
+# words they hold (ADR-0025's #434 amendment); how many scopes, one in another,
+# may say which row is its; and how long a word that picks a row is.
 _ROWS_LENGTH = 1_048_576
+_ROW_SCOPES = 16
 _LONG_WORD = 4
 _WORDS = re.compile(r"\w+")
 
-# The text of each of the element's `count` nearest ancestors, as Playwright's
-# text selectors read it for a scope: its own, then that of each element inside
-# it, every one ended by a character no word holds. The ancestor that would
-# pass the bound ends them, left out rather than cut, and so what it holds is
-# never told in part; and with `all`, there are none unless they are all there
-# is under <body>, which a shadow root's aren't. Read in the page's own world,
-# so it only says which of the spec's words are worth trying, and none of it
-# is kept.
-_ROW_TEXTS = f"""(element, [count, all]) => {{
-    const texts = [];
-    let left = {_ROWS_LENGTH}, parts = [];
+# Each of the element's ancestors, nearest first, out to <body>, as its facts
+# and two texts, each a list of texts ended by a character no word holds:
+# - `text`, what it holds that no nearer one does, as Playwright's text
+#   selectors read it for a scope: its own, unless a nearer one's is the same,
+#   and that of each element inside it but not in the nearer one;
+# - `beside`, what those of its children hold that may be a list's names, set
+#   beside its rows and not in them, so that nothing says which name is whose.
+#   They hold no look-alike of the element, one of its tag and classes, and two
+#   or more of the same tag and classes, or of bare text, take turns with the
+#   children that do: a name and a row, then a name and a row, or the other way
+#   round. A heading, or text before a list and after it, doesn't.
+# There are none when a shadow root is in the way, or when it all passes the
+# bound: nothing is told in part. Read in the page's own world, so it only says
+# which of the spec's words are worth trying, and none of it is kept.
+_AROUND = f"""(element) => {{
+    const facts = {_NODE_FACTS};
+    let left = {_ROWS_LENGTH}, parts = [], last = null;
     const read = (node) => {{
-        if (left < 0 || /^(script|noscript|style)$/.test(node.localName)) return "";
+        if (node === last?.node) return last.text;
+        if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+        if (left < 0 || node.nodeType !== Node.ELEMENT_NODE) return "";
+        if (/^(script|noscript|style)$/.test(node.localName)) return "";
         let text = "";
         if (node.localName === "input") {{
             if (/^(submit|button|reset)$/.test(node.type)) text = node.value;
         }} else {{
             const inside = node.shadowRoot ? [...node.shadowRoot.childNodes] : [];
-            for (const child of [...node.childNodes, ...inside]) {{
-                if (child.nodeType === Node.TEXT_NODE) text += child.nodeValue;
-                if (child.nodeType === Node.ELEMENT_NODE) text += read(child);
-            }}
+            for (const child of [...node.childNodes, ...inside]) text += read(child);
         }}
-        left -= text.length + 1;
-        parts.push(text + "\\0");
+        if (text !== "" && !(text === last?.text && node.contains(last.node))) {{
+            left -= text.length + 1;
+            parts.push(text + "\\0");
+        }}
         return text;
     }};
-    let node = element.parentElement;
-    for (; node && texts.length < count; node = node.parentElement) {{
+    const whole = (nodes) => {{
         parts = [];
-        read(node);
-        if (left < 0) return texts;
-        texts.push(parts.join("").toWellFormed());
+        const texts = nodes.map((node) => read(node) + "\\0");
+        return [...parts, ...texts].join("").toWellFormed();
+    }};
+    const states = {json.dumps(sorted(_STATE_CLASSES))};
+    const shape = (node) => node.nodeType === Node.TEXT_NODE ? "" : JSON.stringify(
+        [node.localName, ...[...node.classList].filter((name) => !states.includes(name)).sort()]);
+    const holders = new Set();
+    for (const each of document.getElementsByTagName(element.localName)) {{
+        if (shape(each) !== shape(element)) continue;
+        for (let node = each; node && !holders.has(node); node = node.parentElement) holders.add(node);
     }}
-    return all && node !== document.body ? [] : texts;
+    const beside = (node) => {{
+        const others = [];
+        let rows = 0;
+        for (const child of node.childNodes) {{
+            const text = child.nodeType === Node.TEXT_NODE && child.nodeValue.trim() !== "";
+            if (holders.has(child)) rows++;
+            else if (text || child.nodeType === Node.ELEMENT_NODE) others.push({{ child, rows }});
+        }}
+        return [...Map.groupBy(others, (each) => shape(each.child)).values()]
+            .filter((same) => same.some((each) => each.rows !== same[0].rows) &&
+                same.some((each) => each.rows > 0 && each.rows < rows))
+            .flat().map((each) => each.child);
+    }};
+    const around = [];
+    for (let node = element.parentElement; node; node = node.parentElement) {{
+        const names = whole(beside(node));
+        parts = [];
+        const text = read(node);
+        const own = facts(node);
+        left -= JSON.stringify(own).length;
+        if (left < 0) return [];
+        around.push({{ ...own, text: parts.join("").toWellFormed(), beside: names }});
+        if (node === document.body) return around;
+        last = {{ node, text }};
+    }}
+    return [];
 }}"""
 
-_RowText = Annotated[str, StringConstraints(strict=True, max_length=_ROWS_LENGTH)]
-_ROWS: TypeAdapter[list[str]] = TypeAdapter(
-    Annotated[list[_RowText], Field(max_length=_ANCESTORS_TRIED)]
-)
+_RowText = Annotated[str, StringConstraints(strict=True, max_length=2 * _ROWS_LENGTH)]
+
+
+class _Holder(_Node):
+    text: _RowText
+    beside: _RowText
+
+
+_HOLDERS: TypeAdapter[list[_Holder]] = TypeAdapter(list[_Holder])
 
 
 @dataclass(frozen=True)
@@ -456,7 +515,7 @@ def _alone(locator: Locator, contract: Contract | None) -> Target:
 def _inside(root: Page | PlaywrightLocator, scope: ByCss) -> PlaywrightLocator:
     """The elements `scope` finds under `root`, inside the scopes around it."""
     if isinstance(scope.scope, ByCss):
-        root = _inside(root, scope.scope)
+        root = in_its_row(_inside(root, scope.scope), scope.scope)
     return css_query(root, scope)
 
 
@@ -699,7 +758,7 @@ async def _placed(
             if use != "negative_check" and not any(placed):
                 await _first_held(trial, kinds, held, placed)
             if tried.words and not any(placed):
-                row = await _by_row_text(trial, used.element, element, tried)
+                row = await _by_row_text(trial, used.element, tried)
                 await _first_in_row(trial, kinds, row, placed)
         except _OutOfTriesError:
             # Out of tries, the kinds found so far stand; with none, the
@@ -795,58 +854,57 @@ def _picks(runs: Sequence[str]) -> bool:
 
 
 def _more_runs(
-    words: Sequence[str], texts: Sequence[str]
-) -> list[tuple[int, tuple[str, ...]]]:
-    """The place of each of `texts`, `_marked` and nearest first, that holds a
-    run of the spec's `words` no nearer one holds, with every run it holds
-    (`_runs_held`)."""
+    words: Sequence[str], around: Sequence[_Holder]
+) -> list[tuple[int, tuple[str, ...]]] | None:
+    """The place of each of `around`, nearest first, that holds a run of the
+    spec's `words` no nearer one holds, with every run it holds (`_runs_held`),
+    or None when the element's name may be beside it: a list's names, set
+    beside its rows (`_AROUND`), hold a run that the element's own row in it
+    doesn't, and nothing says that the name is this row's."""
     more: list[tuple[int, tuple[str, ...]]] = []
     nearer = ""
-    for place, text in enumerate(texts):
-        runs = _runs_held(words, text)
-        if any(_marked(run) not in nearer for run in runs):
-            more.append((place, runs))
+
+    def holds_more(runs: Sequence[str]) -> bool:
+        return any(_marked(run) not in nearer for run in runs)
+
+    for place, holder in enumerate(around):
+        if holds_more(_runs_held(words, _marked(holder["beside"]))):
+            return None
+        if holder["text"]:
+            text = nearer + _marked(holder["text"])
+            if holds_more(runs := _runs_held(words, text)):
+                more.append((place, runs))
             nearer = text
     return more
 
 
-async def _row_texts(
-    trial: _Trial, used: ElementHandle, count: int, *, every: bool
-) -> list[str]:
-    """The text of each of the `count` nearest ancestors of `used`, `_marked`,
-    as far out as the bound on them reaches, or none when they should be
-    `every` one and aren't, or when the page breaks the reading or answers
-    with anything but text: it only says which of the spec's words are worth
-    trying."""
-    read = used.evaluate(_ROW_TEXTS, [count, every])
+async def _around(trial: _Trial, used: ElementHandle) -> list[_Holder]:
+    """What `_AROUND` reads around `used`, or nothing when the page breaks the
+    reading or answers with what no element is: it only says which scopes and
+    which of the spec's words are worth trying."""
     try:
-        texts = _ROWS.validate_python(
-            await _unless_the_page_breaks(trial.page, read, [])
+        return _HOLDERS.validate_python(
+            await _unless_the_page_breaks(trial.page, used.evaluate(_AROUND), []),
+            strict=True,
         )
     except ValidationError:
         return []
-    return [_marked(text) for text in texts]
 
 
-async def _around(
-    trial: _Trial, element: _Element, tried: _Tried
-) -> tuple[list[list[str]], bool]:
-    """The css of each ancestor of the element that may be its row or hold it,
-    nearest first, each css `_scopes_of` gives and then its bare tag, out to
-    the first that its css finds alone; and whether there is one, which has
-    that css and no other."""
-    around: list[list[str]] = []
-    for node in element["ancestors"]:
-        plain = _scopes_of(node)
-        alone = await trial.first_alone([ByCss(css=css) for css in plain], tried.drop)
-        if alone is not None:
-            return [*around, [alone.css]], True
-        around.append(list(dict.fromkeys([*plain, *_structures(node)])))
-    return around, False
+def _row_css(node: _Node, inside: Sequence[_Node]) -> list[str]:
+    """CSS for the ancestor `node` as a row, or as what holds one: what
+    `_scopes_of` gives, then its bare tag, but none that one of `inside`, the
+    elements between it and what it is the scope of, has too, since that one
+    would be the nearer (`locators.in_its_row`)."""
+    if node["tag"] == "body":
+        return ["body"]
+    shared = {css for each in inside for css in _structures(each) + _scopes_of(each)}
+    own = dict.fromkeys(_scopes_of(node) + _structures(node))
+    return [css for css in own if css not in shared]
 
 
 async def _by_row_text(
-    trial: _Trial, used: ElementHandle, element: _Element, tried: _Tried
+    trial: _Trial, used: ElementHandle, tried: _Tried
 ) -> tuple[ByCss, ByCss] | None:
     """The scope that finds the element's row by the spec's own words
     (ADR-0025's #434 amendment), and the part of it that picks the row
@@ -854,23 +912,25 @@ async def _by_row_text(
 
     Nothing on a page says which ancestor is the row: a word beside the
     element can be another row's tomorrow, a heading is every row's, and a
-    class can go from one row to the next. So none of the spec's words that
-    are there is left out. Each ancestor that holds a run no nearer one holds
-    is a scope, by every run it holds, inside the next such one out, as far as
-    the first that its css finds alone. One that no css finds alone by its
-    words, that holds more than the format or the bound on reading takes, or
-    that a shadow root keeps out of sight, leaves the element without a
-    locator."""
-    around, ended = await _around(trial, element, tried)
-    texts = await _row_texts(trial, used, len(around), every=not ended)
-    if len(texts) < len(around):
+    class or an id can go from one row to the next. So none of the spec's words
+    that are there is left out. Each ancestor that holds a run no nearer one
+    holds is a scope, by every run it holds, inside the next such one out, as
+    far as <body>. One that no css finds alone by its words, that holds more
+    than the format or the bound on reading takes, or that a shadow root keeps
+    out of sight, leaves the element without a locator, and so do more scopes
+    than `_ROW_SCOPES`, and names that are beside the rows (`_more_runs`)."""
+    around = await _around(trial, used)
+    more = _more_runs(tried.words, around)
+    if more is None or len(more) > _ROW_SCOPES:
         return None
     whole: ByCss | None = None
     picks: ByCss | None = None
-    for place, runs in reversed(_more_runs(tried.words, texts)):
+    inner = [-1, *(place for place, _ in more)]
+    for (place, runs), nearer in reversed(list(zip(more, inner, strict=False))):
         if len(runs) > ROW_TEXTS or len(max(runs, key=len)) > ROW_TEXT_LENGTH:
             return None
-        scopes = [ByCss(css=css, holds_text=runs, scope=whole) for css in around[place]]
+        css = _row_css(around[place], around[nearer + 1 : place])
+        scopes = [ByCss(css=each, holds_text=runs, scope=whole) for each in css]
         whole = await trial.first_alone(scopes, tried.drop)
         picks = whole if _picks(runs) else picks
         if whole is None or picks is None:
