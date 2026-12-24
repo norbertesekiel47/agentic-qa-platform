@@ -482,6 +482,90 @@
         { "spec": "product-details", "verdict": "expectation_violated", "expect": [1] }
       ]
     },
+    "medusa-bug-022": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "medusa-sign-in",
+      "flag": "awf9",
+      "summary": "Signing in with the right password leaves the customer on the sign-in form",
+      "expected": [
+        { "spec": "sign-in", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "medusa-bug-023": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "medusa-address-edit",
+      "flag": "a9ui",
+      "summary": "Saving an edited address adds a second address and leaves the first as it was",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-024": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-address-add",
+      "flag": "mc23",
+      "summary": "Adding an address to the account fails with HTTP 500",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "medusa-bug-025": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "medusa-address-add",
+      "flag": "djk9",
+      "summary": "Adding an address with no phone number saves it and throws a TypeError",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-026": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "medusa-order-items",
+      "flag": "x9j7",
+      "summary": "An order's details show each item's quantity as one more than was ordered",
+      "expected": [
+        { "spec": "order-history", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-027": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-order-details",
+      "flag": "ww4d",
+      "summary": "An order's status is drawn in a gray too light to read on the page's white",
+      "expected": [
+        { "spec": "order-history", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "medusa-bug-028": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-order-open",
+      "flag": "7cqt",
+      "summary": "Loading an order paid by card fails with HTTP 500 in the store API, so its page says it doesn't exist",
+      "expected": [
+        { "spec": "order-history", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
     "medusa-benign-001": {
       "app": "medusa",
       "kind": "benign",
@@ -513,6 +597,41 @@
       "summary": "The T-shirt's color options are restyled as round swatches, named Color Black and Color White",
       "expected": [
         { "spec": "choose-variant", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-008": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-sign-in",
+      "flag": "6pl0",
+      "summary": "The sign-in form's Sign in button is relabeled Continue",
+      "expected": [
+        { "spec": "sign-in", "verdict": "drift_consistent" },
+        { "spec": "manage-addresses", "verdict": "drift_consistent" },
+        { "spec": "order-history", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-009": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-address-add",
+      "flag": "8t1n",
+      "summary": "The address book's New address tile becomes a button above the addresses that reads Add address",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-010": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-order-open",
+      "flag": "y2sn",
+      "summary": "An order's See details button is restyled as an arrow icon named View order",
+      "expected": [
+        { "spec": "order-history", "verdict": "drift_consistent" }
       ]
     }
   }
