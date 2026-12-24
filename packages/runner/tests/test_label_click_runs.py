@@ -18,6 +18,7 @@ from aqa_core.compiled import ByCss, ByLabel, ByRole, CompiledScript, Target
 from aqa_core.compiled import Click as CompiledClick
 from aqa_core.config import ProjectConfig
 from aqa_core.schema import AriaRole
+from aqa_runner import heal
 from aqa_runner.executor import replay
 from aqa_runner.heal import Healing
 from aqa_runner.healer import UNCOVER_INSTRUCTIONS
@@ -333,10 +334,10 @@ def carded(inside: str) -> str:
     return f'<div id="card" style="position: relative; width: 320px">{inside}</div>'
 
 
-def then_clicking(css: str) -> CompiledScript:
-    """The script that picks the express option, then clicks what `css` finds,
-    as a side effect."""
-    picking = script(EXPRESS)
+def then_clicking(css: str, option: Option = EXPRESS) -> CompiledScript:
+    """The script that picks `option`, then clicks what `css` finds, as a side
+    effect."""
+    picking = script(option)
     clicked = Target.model_validate(
         {"semantic": "what the spec clicks next", "locators": [{"css": css}]}
     )
@@ -593,6 +594,60 @@ def test_an_inserted_click_is_never_rebound_to_a_hidden_control(
     assert picks(run.seen) == []
     told = no_action_on("input", "rebind")
     assert f"<results>\n{told}\n</results>" in run.requests()[2]
+
+
+def rebound_to_what_a_later_step_presses(tmp_path: Path) -> Healed:
+    """A run whose replay-safe step on the gift wrap drifts, since the page has
+    no such option any more, and is rebound to the newsletter's hidden checkbox.
+    The next step, a committed side effect, clicks that checkbox's label, and
+    each click on the checkbox writes."""
+    writes = ON_CONTROL.replace(
+        "subscribed", "() => fetch('/did/subscribe', { method: 'POST' })"
+    )
+    return healed(
+        tmp_path,
+        rebinding("checkbox", "Subscribe"),
+        NO_TOOL,
+        NO_POINT,
+        script=then_clicking("#words", GIFT),
+        spec_at=options_spec_at,
+        html=PAGE.replace(GIFT.control + GIFT.label, "")
+        + f"{HIDDEN}{WORDS}<script>{writes}</script>",
+    )
+
+
+UNANCHORED: Final = (
+    "a repair rebound this step's target to an element no committed locator finds "
+    "alone, so the step did not run"
+)
+
+
+def test_a_step_is_never_rebound_to_a_hidden_control_a_later_step_presses(
+    tmp_path: Path,
+) -> None:
+    run = rebound_to_what_a_later_step_presses(tmp_path)
+
+    assert [seen for seen in run.seen if seen[1] == "/did/subscribe"] == []
+    told = f"<results>\nrebind did not run: {UNANCHORED}\n</results>"
+    assert told in run.requests()[1]
+    assert outcomes(run) == [(0, "completed"), (1, "drifted")]
+    assert run.document["outcome"] == "inconclusive"
+
+
+def test_the_gate_refuses_that_rebind_from_a_repair_that_never_checked_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unchecked(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(heal, "rebind_refusal", unchecked)
+
+    run = rebound_to_what_a_later_step_presses(tmp_path)
+
+    assert [seen for seen in run.seen if seen[1] == "/did/subscribe"] == []
+    assert outcomes(run) == [(0, "completed"), (1, "failed")]
+    assert str(run.result.steps[-1].error) == UNANCHORED
+    assert lines(run.record) == []
 
 
 @pytest.mark.parametrize("option", KINDS, ids=lambda option: option.id)
