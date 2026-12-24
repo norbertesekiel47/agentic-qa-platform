@@ -36,7 +36,7 @@ uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only 
 uv run python bench/harness/toggle.py medusa --smoke   # no case: can a check work on the stack that is up? Resets the store
 
 uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below)
-uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT] [--root DIR]   # the test split, which runs once for each app; read The test split, below, first
+uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--root DIR]   # finished runs, one for each app, into one results file (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
 
@@ -237,27 +237,32 @@ A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`,
 
 `--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374 amendment has the reasons). The test split is meant to run once for each app and manifest version.
 
-**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. It says `--split test:` and names a path, an app or an option. In this order:
-1. `--case` or `--spec`: the test split runs whole.
-2. A dirty tree. As on dev, untracked files count and `--out` doesn't. One thing more is left out: an untracked start record of a run at the commit that is checked out, byte for byte as the command writes it. So one app's record doesn't stop the other's run, and it can appear while the other runs. Any other file or change in `results/starts/` makes the tree dirty. An `--out` that holds that folder or is inside it is refused too.
-3. A split hash that is missing, or that isn't the manifest's.
-4. A content hash that is missing, or that isn't what `freeze.py` computes now.
-5. An app with no test case.
-6. An app that ran before, with no `--rerun-reason`. The reason is 1 to 200 printable characters on one line, with no space at either end. It is refused on a first run.
+**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. It says `--split test:` and names a path, a ref, an app or an option. In this order:
+1. Code from another checkout. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one.
+2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
+3. `--case` or `--spec`: the test split runs whole.
+4. A dirty tree. As on dev, untracked files count and `--out` doesn't. One thing more is left out: an untracked start record of a run at the commit that is checked out, byte for byte as the command writes it. So one app's record doesn't stop the other's run, and it can appear while the other runs. Any other file or change in `results/starts/` makes the tree dirty. An `--out` that holds that folder or is inside it is refused too, however it is spelled.
+5. A start record that Git has and this checkout doesn't. Either it is in `HEAD` and gone from the disk, or a branch, a remote-tracking branch or a tag has it and `HEAD` doesn't. Merge that ref first.
+6. What a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, or a hash file that isn't committed.
+7. A split hash that is missing, or that isn't the manifest's.
+8. A content hash that is missing, or that isn't what `freeze.py` computes now.
+9. An app with no test case.
+10. An app that ran before, with no `--rerun-reason`. The reason is 1 to 200 printable characters on one line, with no space at either end. It is refused on a first run.
 
 What every run refuses comes next, except a missing key, which is found first of all. Two refusals need the finished plan, so they come last, after an unusable secret's exit 12: a reason that an earlier run from the same source already gave, and a start record that another command put in place first.
 
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
 
 **Steps.**
-1. Check each stack first with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the frozen commit, in turn or at once from two shells in the same checkout. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
+1. Run `git fetch`, so that the guard sees the records on GitHub. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of a checkout of the frozen commit, in turn or at once from two shells in the same checkout. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
 2. Commit nothing, and write nothing else in the tree, until both have ended. A new commit makes an uncommitted record one of another commit, which makes the tree dirty.
 3. Run `results.py write` with both folders.
 4. Commit the start records, the JSON and the Markdown together.
 
-Type relative paths, because the command line is published with the results.
-
-**What the guard can't see:** the newest record of an app deleted by hand, and a run in another checkout. Two checkouts' first records have the same name, so Git reports a conflict when they meet.
+**What the guard can't see:**
+- a run in another clone, until its record is pushed and fetched here, or in another worktree, until its record is committed. Two first runs of one app have records of the same name, so Git reports a conflict when they meet;
+- a record edited or deleted by hand before it is committed, or deleted by a commit that every branch has;
+- a file that Git ignores inside an app's folder, such as a `.env` in its build context, which the image can take in.
 
 ## Results files
 
@@ -286,7 +291,7 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 - a receipt that its `digest` doesn't match, or `pairs` or `scores` that aren't what `scoring.py` gives for the receipts;
 - reports that differ in commit, split, manifest hash or freeze hashes, or an app given twice;
 - a manifest that isn't the one the runs were made with, or a report without all of its app's cases and pairs;
-- on the test split, also: `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases and no report.
+- on the test split, also: `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report.
 
 Exit 0 means that both files are written.
 

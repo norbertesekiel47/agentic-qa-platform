@@ -245,7 +245,7 @@ It covers each test-split case's whole manifest row, the spec files those rows n
   - `toggle.py`, `flags.py` and `chromium-seccomp.json`. They start the checks and can't turn "clean" into "planted".
   - The compiled scripts. The hash of a run's plan covers them.
   - The apps' own code, their planted changes and their `qa/config.yaml`. D2 doesn't list them. The commit that a results file names pins them, but the hash doesn't show a change made to them after the freeze.
-- **What it can't see.** The walk reads names, so code that hides one, or that changes `sys.path`, gets past it.
+- **What it can't see.** The walk reads names, so code that hides one, or that changes `sys.path`, gets past it. So does a harness file that is read through a library call (`add_init_script(path=…)`), run with `subprocess`, or mounted by the Dockerfile (`RUN --mount=type=bind`). Nothing does any of these today.
 
 ### What counts as a run (reading 2)
 
@@ -271,12 +271,25 @@ The clean-tree check on the test split leaves out an untracked file of `bench/re
   - ignoring the records in Git, which would make it easy never to commit one;
   - counting every uncommitted record as a change. The same app is refused without that, as a second run, and the other app would be stopped for nothing.
 
+### Which code runs, and what a clean tree hides
+
+A clean tree at `--root` says nothing about the code that runs, or about what Git was told not to show. So the guard also refuses:
+
+- **Code from another checkout.** The harness that runs, and the `aqa_runner` and `aqa_core` it loaded, must be the ones in `--root`. This repository has several worktrees, so another one's command or Python environment is an easy mistake. The report would name a commit that didn't make its numbers, and the app's one run would be spent.
+  - Each part must be at its own place in the checkout, not only somewhere below its root: worktrees are often inside the main checkout.
+  - Turned down: having `results.py` find this out from the report. By then the run is spent.
+- **What `git status` can hide:** a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, and a hash file that Git ignores. Once none is there, each hash file on disk is the committed one.
+- **A start record that Git has and this checkout doesn't:** one in `HEAD` that is gone from the disk, or one that a branch, a remote-tracking branch or a tag has and `HEAD` doesn't. It has to be merged first.
+  - Turned down: looking at every ref. Some tools keep snapshots of the working tree under refs of their own, as Codex does here. Such a snapshot can hold the first app's uncommitted record, and would stop the second app's run.
+- **An absolute path in the command,** which is published as typed and can't be typed again.
+
 ### Limits
 
-- The guard stops an accident and a quiet rerun. It can't stop someone who edits this repository: the newest record of an app, deleted by hand before it is committed, leaves nothing behind.
-- A run in another checkout isn't seen until the two meet. Their first records have the same name, so Git then reports a conflict.
+- The guard stops an accident and a quiet rerun. It can't stop someone who edits this repository. The newest record of an app leaves nothing behind when it is deleted by hand before it is committed, or by a commit that every branch has. An uncommitted record can be rewritten as another app's.
+- A run in another clone isn't seen until its record is pushed and fetched, and one in another worktree until its record is committed. Two first runs of one app have records of the same name, so Git reports a conflict when they meet.
+- A file that Git ignores inside an app's folder isn't seen, and a build can take it in. Conduit's backend ignores `.env`, and its Dockerfile copies the whole folder.
 - The split hash and the content hash say that the test cases are the frozen ones. Neither says that nobody has read them. The leakage note of the 2026-12-10 amendment still holds.
 
-**Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before any run of the test split. It accepted reading 2 under the maintainer's permission of that day (*Similar rules in the rest of M3*, in ADR-0015's #373 amendment), and reading 1 as the smallest answer that D2 leaves open. Every other choice here comes from #374's spec. The maintainer is told of the readings and has reviewed none of this.
+**Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before any run of the test split. It accepted reading 2 under the maintainer's permission of that day (*Similar rules in the rest of M3*, in ADR-0015's #373 amendment), and reading 1 as the smallest answer that D2 leaves open. Every other choice here comes from #374's spec, and those under *Which code runs, and what a clean tree hides* from the orchestrator's decision of 2026-12-24 after the first review. The maintainer is told of the readings and of that decision, and has reviewed none of this.
 
 **Consequences.** #389 commits the content hash, and #397 runs the test split. #430 can find the record of a stopped run from its plan (`starts.record_of`), and #375 can use the same tree check (`starts.read_source`) to measure at the same commit. *Cost impact:* none.
