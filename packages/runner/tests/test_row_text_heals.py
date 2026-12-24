@@ -21,6 +21,7 @@ from packages.runner.tests.heal_fixtures import (
     uncovering,
 )
 from packages.runner.tests.row_fixtures import (
+    BASIL,
     NOT_ALONE,
     PAGE,
     THAI,
@@ -138,6 +139,31 @@ def test_a_drifted_row_target_ends_the_heal_and_asks_no_model(
     assert repaired.script is None
     assert repaired.basis is not None
     assert repaired.basis.said == BY_ITS_ROW
+    assert BY_ITS_ROW in run.verdict("step", 1)["reason"]
+
+
+def test_a_change_of_the_rows_other_words_ends_inconclusive(tmp_path: Path) -> None:
+    # The cost of holding every run (ADR-0025's #434 amendment): the row is
+    # still there, its due day isn't what the spec says, and no heal repairs it.
+    def due_at(root: Path) -> Path:
+        path = root / "order.spec.md"
+        says = ("Water the sweet basil, which is due today.",)
+        a_spec(path, ProjectConfig(), start_url="/page/order", steps=says)
+        return path
+
+    run = healed(
+        tmp_path,
+        NO_TOOL,
+        script=script("sweet basil", "due today"),
+        spec_at=due_at,
+        html=page(row(BASIL, "Due on Friday"), row(THYME)),
+        config=BUDGETS,
+    )
+
+    assert run.asked() == []
+    assert presses(run.seen) == []
+    assert [drift.misses for drift in run.drifts] == [("no scope",)]
+    assert run.document["outcome"] == "inconclusive"
     assert BY_ITS_ROW in run.verdict("step", 1)["reason"]
 
 

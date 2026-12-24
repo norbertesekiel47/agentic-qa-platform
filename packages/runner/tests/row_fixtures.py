@@ -71,23 +71,23 @@ def a_spec(
     return load_spec(path, config)
 
 
-def in_row(words: str, **scope: Any) -> dict[str, Any]:
-    """The locator of the button in the row that holds `words`."""
+def in_row(*words: str) -> dict[str, Any]:
+    """The locator of the button in the row that holds each of `words`."""
     return {
         "css": "button.icon",
-        "scope": {"css": "li.plant", "holds_text": words, **scope},
+        "scope": {"css": "li.plant", "holds_text": list(words)},
     }
 
 
 def script(
-    words: str = "sweet basil",
-    *,
+    *words: str,
     locators: Sequence[dict[str, Any]] = (),
     steps: Sequence[dict[str, Any]] = (),
     targets: dict[str, Any] | None = None,
 ) -> CompiledScript:
-    """`steps`, then a click on the button in the row that holds `words`, found
-    by `locators` when given, then what the page says was watered, read."""
+    """`steps`, then a click on the button in the row that holds each of
+    `words`, the sweet basil by default, found by `locators` when given, then
+    what the page says was watered, read."""
     return fx.compiled(
         [
             *steps,
@@ -103,7 +103,7 @@ def script(
             **(targets or {}),
             "water": {
                 "semantic": WATER,
-                "locators": list(locators) or [in_row(words)],
+                "locators": list(locators) or [in_row(*(words or ("sweet basil",)))],
             },
             "watered": {"semantic": WATERED, "locators": [{"css": "#watered"}]},
         },

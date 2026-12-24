@@ -15,8 +15,8 @@ from aqa_core.project import SpecError, parse_compiled
 from packages.core.tests.test_compiled import data_models_example, errors
 from packages.core.tests.test_load_compiled import DECLARES_TEST_PASSWORD
 
-# Words no problem may quote, and a target no check of the example reads.
-WORDS = "classic hoodie"
+# Runs of words no problem may quote, and a target no check of the example reads.
+WORDS = ["classic hoodie", "in the sale"]
 FREE = "sign_in"
 SCOPED: dict[str, Any] = {
     "css": "button.icon",
@@ -36,6 +36,11 @@ def example(**locators: list[dict[str, Any]]) -> dict[str, Any]:
     return data
 
 
+def quoted(problems: list[str]) -> list[str]:
+    """The runs of `WORDS` that `problems` quote."""
+    return [run for run in WORDS if run in "".join(problems)]
+
+
 def read(data: dict[str, Any]) -> CompiledScript:
     return parse_compiled(
         json.dumps(data), DECLARES_TEST_PASSWORD, source=Path("script.json")
@@ -49,15 +54,24 @@ def refused(data: dict[str, Any]) -> list[str]:
     return [each.removeprefix("script.json: ") for each in caught.value.problems]
 
 
-@pytest.mark.parametrize("words", [WORDS, "a" * 100, "100 g", "Basilic"])
-def test_a_css_locator_may_hold_its_rows_words(words: str) -> None:
+@pytest.mark.parametrize(
+    "words",
+    [
+        ["classic hoodie"],
+        WORDS,
+        ["a" * 100, "100 g", "Basilic"],
+        [f"word {number}" for number in range(32)],
+    ],
+    ids=["one run", "two", "at a run's bound", "at the list's bound"],
+)
+def test_a_css_locator_may_hold_its_rows_words(words: list[str]) -> None:
     scope = {"css": "li.line", "holds_text": words}
 
     script = read(example(sign_in=[{"css": "button.icon", "scope": scope}]))
 
     [locator] = script.targets[FREE].locators
-    assert locator.scope == ByCss(css="li.line", holds_text=words)
-    assert locator.model_dump(exclude_none=True)["scope"] == scope
+    assert locator.scope == ByCss(css="li.line", holds_text=tuple(words))
+    assert locator.model_dump(mode="json", exclude_none=True)["scope"] == scope
 
 
 def test_a_script_without_it_is_written_as_it_was() -> None:
@@ -84,14 +98,19 @@ def test_a_script_with_it_is_written_with_it_and_reads_back() -> None:
 @pytest.mark.parametrize(
     ("locator", "kind"),
     [
-        ({"css": "li", "holds_text": ""}, "string_too_short"),
-        ({"css": "li", "holds_text": " \xa0"}, "value_error"),
-        ({"css": "li", "holds_text": "classic  hoodie"}, "value_error"),
-        ({"css": "li", "holds_text": " classic"}, "value_error"),
-        ({"css": "li", "holds_text": "clas\xadsic"}, "value_error"),
-        ({"css": "li", "holds_text": "a" * 101}, "string_too_long"),
-        ({"css": "li", "holds_text": 7}, "string_type"),
-        ({"css": "li", "holds_text": {"step": 2, "value": "x"}}, "string_type"),
+        # One form in the file: a list, also of one run, and none of no run.
+        ({"css": "li", "holds_text": "classic"}, "tuple_type"),
+        ({"css": "li", "holds_text": []}, "value_error"),
+        ({"css": "li", "holds_text": ["word"] * 33}, "too_long"),
+        ({"css": "li", "holds_text": {"step": 2, "value": "x"}}, "tuple_type"),
+        # Each run is held to its own rules, not only the first.
+        ({"css": "li", "holds_text": ["classic", ""]}, "string_too_short"),
+        ({"css": "li", "holds_text": ["classic", " \xa0"]}, "value_error"),
+        ({"css": "li", "holds_text": ["classic", "wool  socks"]}, "value_error"),
+        ({"css": "li", "holds_text": ["classic", " wool"]}, "value_error"),
+        ({"css": "li", "holds_text": ["classic", "wo\xadol"]}, "value_error"),
+        ({"css": "li", "holds_text": ["classic", "a" * 101]}, "string_too_long"),
+        ({"css": "li", "holds_text": ["classic", 7]}, "string_type"),
         ({"role": "listitem", "holds_text": WORDS}, "extra_forbidden"),
         ({"label": "Line", "holds_text": WORDS}, "extra_forbidden"),
         ({"placeholder": "Line", "holds_text": WORDS}, "extra_forbidden"),
@@ -160,11 +179,13 @@ def test_no_check_reads_a_target_found_by_its_rows_text(
 
     problems = refused(data)
 
-    reads = f"targets.{FREE}.locators[1].{key}: assertions[6] (a7) reads this target"
+    reads = "assertions[6] (a7) reads this target"
     assert problems == [
-        f"{reads}, and only a step's target may be found by its row's text"
+        f"targets.{FREE}.locators[1].{key}[{run}]: {reads}, and only a step's "
+        "target may be found by its row's text"
+        for run in (0, 1)
     ]
-    assert WORDS not in "".join(problems)
+    assert quoted(problems) == []
 
 
 def test_no_target_shares_a_text_checked_meaning_and_its_rows_text() -> None:
@@ -180,8 +201,11 @@ def test_no_target_shares_a_text_checked_meaning_and_its_rows_text() -> None:
 
     text = "targets.a_line.locators[0].scope.holds_text"
     checks = "assertions[3] (a4) checks the text of this target's meaning"
-    assert problems == [f"{text}: {checks}, so it isn't found by its row's text"]
-    assert WORDS not in "".join(problems)
+    assert problems == [
+        f"{text}[{run}]: {checks}, so it isn't found by its row's text"
+        for run in (0, 1)
+    ]
+    assert quoted(problems) == []
 
 
 def test_a_target_may_share_a_meaning_no_check_reads_the_text_of() -> None:
@@ -193,7 +217,7 @@ def test_a_target_may_share_a_meaning_no_check_reads_the_text_of() -> None:
     data["steps"][3]["target"] = "a_line"
 
     assert read(data).targets["a_line"].locators[0].scope == ByCss(
-        css="li.line", holds_text=WORDS
+        css="li.line", holds_text=tuple(WORDS)
     )
 
 
@@ -232,7 +256,8 @@ def test_a_heal_adds_no_target_found_by_its_rows_text() -> None:
     ]
 
 
-OTHER_ROW = {**SCOPED, "scope": {"css": "li.line", "holds_text": "wool socks"}}
+def holding(*words: str) -> dict[str, Any]:
+    return {**SCOPED, "scope": {"css": "li.line", "holds_text": list(words)}}
 
 
 @pytest.mark.parametrize(
@@ -242,9 +267,26 @@ OTHER_ROW = {**SCOPED, "scope": {"css": "li.line", "holds_text": "wool socks"}}
         ([{"css": "#x"}], []),
         ([SCOPED, {"css": "#x"}], []),
         ([], []),
-        ([OTHER_ROW, {"css": "#y"}], [f"locators/0/scope/holds_text: {HEALED}"]),
+        *(
+            ([other, {"css": "#y"}], [f"locators/0/scope/holds_text: {HEALED}"])
+            for other in (
+                holding("wool socks", WORDS[1]),
+                holding(WORDS[0], "in the attic"),
+                holding(WORDS[0]),
+                holding(*WORDS, "wool socks"),
+            )
+        ),
     ],
-    ids=["its scope gone", "found another way", "one more", "one less", "other words"],
+    ids=[
+        "its scope gone",
+        "found another way",
+        "one more",
+        "one less",
+        "other words",
+        "other words later in the list",
+        "a run less",
+        "a run more",
+    ],
 )
 def test_a_heal_keeps_a_row_targets_locators(
     locators: list[dict[str, Any]], written: list[str]

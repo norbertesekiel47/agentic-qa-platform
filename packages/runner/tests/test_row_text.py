@@ -1,8 +1,8 @@
 """The runner acts on one of several look-alike controls by the text of its row
 (#434; ADR-0025's #434 amendment): the words are the spec's own, a scope that
-holds them finds the row or nothing, explore writes one last and for a step
-alone, and a strict replay presses that row's button or drifts. Real Chromium,
-scripted turns and no provider."""
+holds them finds the row or nothing, explore writes them last and for a step
+alone, and leaves out none that is there, and a strict replay presses that
+row's button or drifts. Real Chromium, scripted turns and no provider."""
 
 import asyncio
 import re
@@ -22,8 +22,8 @@ from aqa_core.compiled import (
 )
 from aqa_core.config import ProjectConfig
 from aqa_core.coverage_plan import CoveragePlan
-from aqa_core.project import SpecError
-from aqa_runner.admission import accepted, admissible
+from aqa_core.project import SpecError, load_spec
+from aqa_runner.admission import accepted, admissible, admitted
 from aqa_runner.anthropic_client import AnthropicClient
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.locator_generation import (
@@ -160,7 +160,7 @@ def test_a_look_alike_is_explored_by_the_specs_words_then_replays(
         locators=(
             ByCss(
                 css="button.icon",
-                scope=ByCss(css="li.plant", holds_text="sweet basil"),
+                scope=ByCss(css="li.plant", holds_text=("sweet basil",)),
             ),
         ),
     )
@@ -261,39 +261,47 @@ def test_a_named_row_needs_its_one_button(
     drifted(app, replayed(app, tmp_path, script(), html), miss)
 
 
-# Each row's markup (NAME, DUE and BUTTON its parts), what holds the rows, and
-# the css of the scope the generator writes.
+# Each row's markup (NAME, DUE and BUTTON its parts), what holds the rows, the
+# css of the scope the generator writes, and the scope around it: outside the
+# list the page says "water" too, and it is one place by its id.
 LISTED: Final = '<ul class="plants">ROWS</ul>'
+SHED: Final = ByCss(css="#shed")
 KINDS: Final = {
     "a-class-and-space": (
         '<li class="plant">\n <b>NAME</b>\n <span>DUE</span>\n BUTTON\n</li>\n',
         LISTED,
         "li.plant",
+        None,
     ),
     "a-class": (
         '<li class="plant"><b>NAME</b><span>DUE</span>BUTTON</li>',
         LISTED,
         "li.plant",
+        None,
     ),
     "its-own-text": (
         '<div class="plant">NAME <span>DUE</span>BUTTON</div>',
         "<section>ROWS</section>",
         "div.plant",
+        SHED,
     ),
     "a-table-row": (
         "<tr><td>NAME</td><td>DUE</td><td>BUTTON</td></tr>",
         "<table>ROWS</table>",
         "tr",
+        SHED,
     ),
     "a-bare-item": (
         "<li><b>NAME</b> <span>DUE</span> BUTTON</li>",
         "<ul>ROWS</ul>",
         "li",
+        SHED,
     ),
     "one-test-id": (
         '<li class="plant" data-testid="plant"><b>NAME</b><span>DUE</span>BUTTON</li>',
         LISTED,
         "li.plant",
+        None,
     ),
 }
 
@@ -349,8 +357,8 @@ def refused(html: str, nth: int, words: Sequence[str] = (SAYS,), **uses: Any) ->
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_named_rows_button_is_found_whatever_the_row_is_made_of(kind: str) -> None:
-    markup, around, css = KINDS[kind]
-    scope = ByCss(css=css, holds_text="sweet basil")
+    markup, around, css, outer = KINDS[kind]
+    scope = ByCss(css=css, holds_text=("sweet basil",), scope=outer)
 
     async def scenario(session: BrowserSession) -> tuple[tuple[Locator, ...], bool]:
         await put(session, rows_of(markup, around))
@@ -367,7 +375,7 @@ def test_the_named_rows_button_is_found_whatever_the_row_is_made_of(kind: str) -
 
 def test_each_kind_of_locator_of_the_button_is_scoped_by_its_row() -> None:
     button = f'<button class="icon" data-testid="water">{ICON}</button>'
-    scope = ByCss(css="li.plant", holds_text="sweet basil")
+    scope = ByCss(css="li.plant", holds_text=("sweet basil",))
 
     assert generated(page(row(THYME, button=button), row(BASIL, button=button)), 1) == (
         ByTestId(testid="water", scope=scope),
@@ -391,6 +399,10 @@ def test_each_kind_of_locator_of_the_button_is_scoped_by_its_row() -> None:
         ("<b>Sweet\n &nbsp; Basil</b>", "sweet basil", 1),
         ("<i><b>Sweet Basil</b></i>", "SWEET BASIL", 1),
         ('<b title="Sweet Basil">Thyme</b>', "sweet basil", 0),
+        # Each of several, wherever in the row it is.
+        ("<b>Sweet Basil</b><span>Due today</span>", "due today|sweet basil", 1),
+        ("<b>Sweet Basil</b><span>Due today</span>", "sweet basil|due on friday", 0),
+        ("<b>Sweet Basil</b><span>Due today</span>", "due on friday|sweet basil", 0),
     ],
 )
 def test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it(
@@ -398,64 +410,74 @@ def test_a_scope_holds_words_in_its_own_text_or_an_elements_inside_it(
 ) -> None:
     async def scenario(session: BrowserSession) -> int:
         await put(session, f"<ul><li>{text}</li><li>Another plant</li></ul>")
-        scope = ByCss(css="li", holds_text=words)
+        scope = ByCss(css="li", holds_text=tuple(words.split("|")))
         return await css_query(session.page, scope).count()
 
     assert in_session(scenario) == found
 
 
-def held(locators: tuple[Locator, ...]) -> list[str | None]:
-    """The words each of `locators`' scopes holds."""
-    scopes = [each.scope for each in locators]
-    return [each.holds_text if isinstance(each, ByCss) else None for each in scopes]
+type Scopes = list[tuple[str, tuple[str, ...]]]
+
+
+def scopes(locator: Locator) -> Scopes:
+    """`locator`'s scopes, from the innermost out: each one's css, and the runs
+    of words it holds."""
+    found: Scopes = []
+    while isinstance(locator := locator.scope, ByCss):
+        found.append((locator.css, locator.holds_text or ()))
+    return found
+
+
+def held(locators: tuple[Locator, ...]) -> tuple[str, ...]:
+    """The runs of words the one scope of each of `locators` holds."""
+    [runs] = {runs for each in locators for [(_, runs)] in [scopes(each)]}
+    return runs
 
 
 @pytest.mark.parametrize(
     ("words", "holds"),
     [
-        # Of two runs that fit, the longer: both rows' plants are a basil.
-        (("Keep the basil. Then water the Thai basil.",), "Thai basil"),
-        (("Look for thai.", "It is the Thai  Basil, due today."), "Thai Basil"),
-        # Runs as long as one another come in the order the spec writes them.
-        (("Water one rare herb: the wild herb.",), "rare herb"),
-        (("The wild herb, a rare herb.",), "wild herb"),
+        # Every run the row holds, as the spec writes it and in its order.
+        (("Water one rare herb: the wild herb.",), ("rare herb", "wild herb")),
+        (("The wild herb, a rare herb.",), ("wild herb", "rare herb")),
+        (("A Rare  Herb, wild herb.",), ("Rare Herb, wild herb",)),
+        # Once each, and none that a longer one holds.
+        (("Keep the basil. Then water the Thai basil.",), ("Thai basil",)),
+        (("Look for thai.", "It is the Thai  Basil, not today."), ("Thai Basil",)),
+        (("The THAI BASIL.", "The Thai basil."), ("THAI BASIL",)),
         # A run is one entry's own words, with what it writes between them.
-        (("Water the thai", "basil"), "thai"),
-        (("Water the wild-herb",), "wild"),
+        (("Water the thai", "basil"), ("thai", "basil")),
+        (("Water the wild-herb",), ("wild", "herb")),
+        # Short words are held too, once a longer one is there to pick the row.
+        (("Water the thai, 2 of 3.",), ("thai", "2")),
     ],
-    ids=["longest", "longest, later", "first", "first, turned", "entries", "a hyphen"],
+    ids=[
+        "each",
+        "each, turned",
+        "one",
+        "a longer one",
+        "a longer one, later",
+        "twice",
+        "entries",
+        "a hyphen",
+        "short",
+    ],
 )
-def test_the_longest_run_of_the_specs_words_the_row_holds_is_written(
-    words: tuple[str, ...], holds: str
+def test_every_run_of_the_specs_words_the_row_holds_is_written(
+    words: tuple[str, ...], holds: tuple[str, ...]
 ) -> None:
-    html = page(row(BASIL), row(THAI, "rare herb, wild herb"), row(THYME))
+    html = page(row(BASIL), row(THAI, "2 rare herb, wild herb"), row(THYME))
 
-    assert held(generated(html, 1, words)) == [holds]
+    assert held(generated(html, 1, words)) == holds
 
 
-def test_the_nearest_row_comes_before_a_farther_one() -> None:
+def test_a_farther_ancestor_that_holds_no_more_is_no_scope() -> None:
     # Each group holds one plant, so the group's own class would do too.
     markup = '<li class="group"><div class="plant"><b>NAME</b>BUTTON</div></li>'
 
     [locator] = generated(rows_of(markup, LISTED), 1)
 
-    assert locator.scope == ByCss(css="div.plant", holds_text="sweet basil")
-
-
-def test_a_wider_ancestor_that_holds_a_longer_run_is_the_scope() -> None:
-    # A limit (ADR-0025's #434 amendment): the button is alone in its group
-    # now, so the group's heading finds it, and would find another row's button
-    # there once the named row has none.
-    group = '<section class="group"><h2>NAME plants</h2><ul>ROWS</ul></section>'
-    kitchen = group.replace("NAME", "Kitchen")
-    garden = group.replace("NAME", "Garden").replace("ROWS", row(THAI) + row("Rose"))
-    says = "Water the sweet basil among the kitchen plants."
-
-    [locator] = generated(
-        page(row(BASIL), row(THYME, button=""), around=kitchen + garden), 0, (says,)
-    )
-
-    assert locator.scope == ByCss(css="section.group", holds_text="kitchen plants")
+    assert locator.scope == ByCss(css="div.plant", holds_text=("sweet basil",))
 
 
 def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
@@ -463,7 +485,204 @@ def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
 
     [locator] = generated(rows_of(markup, "<table>ROWS</table>"), 1)
 
-    assert locator.scope == ByCss(css="tr.plant", holds_text="sweet basil")
+    assert scopes(locator) == [("tr.plant", ("sweet basil",)), ("#shed", ())]
+
+
+def cared(name: str, state: str, button: str = BUTTON) -> str:
+    """The row of the plant `name`, whose `state` is in a box with `button`."""
+    box = f'<span class="care"><i>{state}</i>{button}</span>'
+    return f'<li class="plant"><b>{name}</b>{box}</li>'
+
+
+NESTED: Final = f'<li class="plant"><b>{BASIL}</b><i><i>Water</i>{BUTTON}</i></li>'
+
+
+def in_table(name: str, state: str) -> str:
+    return f"<tr><td>{name}</td><td>{state} {BUTTON}</td></tr>"
+
+
+def ordered(name: str, state: str) -> str:
+    """The row of an order `name` made, in its `state`."""
+    return f'<li class="plant"><b>{name}</b><span>1 order</span><i>{state}</i>{BUTTON}</li>'
+
+
+def numbered(name: str, state: str) -> str:
+    """`ordered`, in a table's row that has an id, and a second such button."""
+    cells = f"<td>{name}</td><td>{state} {BUTTON}</td><td>Details {BUTTON}</td>"
+    return f'<tr id="order-{name.lower()}">{cells}</tr>'
+
+
+def grouped(kitchen: str, garden: str = row(THAI) + row("Rosemary")) -> str:
+    """The page with its rows in two groups, each under a heading."""
+    group = '<section class="group"><h2>{} plants</h2><ul>{}</ul></section>'
+    return page(
+        around=group.format("Kitchen", kitchen) + group.format("Garden", garden)
+    )
+
+
+AMONG: Final = "Water the sweet basil among the kitchen plants."
+KITCHEN: Final = ("section.group", ("sweet basil", "kitchen plants"))
+OUTSIDE: Final[tuple[str, tuple[str, ...]]] = ("#shed", ())
+TABLE: Final = "<table>ROWS</table>"
+ALICES: Final = "Cancel the order from Alice that is pending."
+BOBS: Final = "Cancel the order from Bob that is pending."
+# Pages on which some words of the spec are in another row, or outside every
+# row, by the time a replay comes (ADR-0025's #434 amendment). For each: what
+# the spec says; the first page's rows, of which the first is the one named;
+# the later page; the scopes explore writes on the first; and how the replay
+# ends on the later one, a miss, or None for the named row's button.
+LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
+    "a-heading-over-another-row": (
+        AMONG,
+        grouped(row(BASIL) + row(THYME, button="")),
+        grouped(row(THYME)),
+        [("li.plant", ("sweet basil",)), KITCHEN, OUTSIDE],
+        "no scope",
+    ),
+    "a-word-beside-the-button": (
+        SAYS,
+        page(cared(BASIL, "Water today"), cared(THYME, "Rests today")),
+        page(cared(BASIL, "Rests today"), cared(THYME, "Water today")),
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil"))],
+        "no scope",
+    ),
+    "a-small-word-beside-the-button": (
+        "Take the sweet basil from the shelf.",
+        page(cared(BASIL, "1 left, from Kew"), cared(THYME, "2 left")),
+        page(cared(BASIL, "1 left"), cared(THYME, "2 left, from Kew")),
+        [("span.care", ("from",)), ("li.plant", ("sweet basil", "from"))],
+        "no scope",
+    ),
+    "a-word-in-the-buttons-cell": (
+        SAYS,
+        page(
+            in_table(BASIL, "Water today"), in_table(THYME, "Rests today"), around=TABLE
+        ),
+        page(
+            in_table(BASIL, "Rests today"), in_table(THYME, "Water today"), around=TABLE
+        ),
+        [("td", ("Water",)), ("tr", ("Water", "sweet basil")), OUTSIDE],
+        "no scope",
+    ),
+    "a-word-beside-every-button-then-not": (
+        SAYS,
+        page(cared(BASIL, "Water today"), cared(THYME, "Water today")),
+        page(cared(BASIL, "Rests today"), cared(THYME, "Water today")),
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil"))],
+        "no scope",
+    ),
+    "two-runs-in-the-row": (
+        "Water the dill, which is due today.",
+        page(row("Dill"), row(THYME, "Due on Friday")),
+        page(row("Dill", "Due on Friday"), row(THYME)),
+        [("li.plant", ("dill", "due today"))],
+        "no scope",
+    ),
+    "the-row-is-in-another-group": (
+        AMONG,
+        grouped(row(BASIL)),
+        grouped(row(THYME), row(THAI) + row(BASIL)),
+        [("li.plant", ("sweet basil",)), KITCHEN, OUTSIDE],
+        "no scope",
+    ),
+    "the-named-rows-button-is-gone": (
+        AMONG,
+        grouped(row(BASIL) + row(THYME, button="")),
+        grouped(row(BASIL, button="") + row(THYME)),
+        [("li.plant", ("sweet basil",)), KITCHEN, OUTSIDE],
+        "no match",
+    ),
+    "another-order-is-pending": (
+        ALICES,
+        page(ordered("Alice", "pending"), ordered("Bob", "shipped")),
+        page(ordered("Alice", "shipped"), ordered("Bob", "pending")),
+        [("li.plant", ("order", "Alice", "pending"))],
+        "no scope",
+    ),
+    "a-word-beside-every-button": (
+        SAYS,
+        page(cared(BASIL, "Water today"), cared(THYME, "Water today")),
+        page(cared(THYME, "Water today"), cared(BASIL, "Water today")),
+        [("span.care", ("Water",)), ("li.plant", ("Water", "sweet basil"))],
+        None,
+    ),
+    "a-name-shorter-than-the-word": (
+        "Water the dill.",
+        page(cared("Dill", "Water today"), cared(THYME, "Rests today")),
+        page(cared("Dill", "Rests today"), cared(THYME, "Water today")),
+        [("span.care", ("Water",)), ("li.plant", ("Water", "dill"))],
+        "no scope",
+    ),
+    "a-word-beside-the-button-and-a-heading": (
+        AMONG,
+        grouped(cared(BASIL, "Water today") + cared(THYME, "Rests today", "")),
+        grouped(cared(BASIL, "Rests today", "") + cared(THYME, "Water today")),
+        [
+            ("span.care", ("Water",)),
+            ("li.plant", ("Water", "sweet basil")),
+            ("section.group", ("Water", "sweet basil", "kitchen plants")),
+            OUTSIDE,
+        ],
+        "no scope",
+    ),
+    "two-buttons-in-a-row-with-an-id": (
+        ALICES,
+        page(numbered("Alice", "pending"), numbered("Bob", "shipped"), around=TABLE),
+        page(numbered("Alice", "shipped"), numbered("Bob", "pending"), around=TABLE),
+        [("td", ("pending",)), ("#order-alice", ())],
+        "no scope",
+    ),
+    "a-name-of-three-letters": (
+        BOBS,
+        page(ordered("Bob", "pending"), ordered("Alice", "shipped")),
+        page(ordered("Bob", "shipped"), ordered("Alice", "pending")),
+        [("li.plant", ("order", "Bob", "pending"))],
+        "no scope",
+    ),
+    "a-name-of-three-letters-under-a-heading": (
+        "Water the ivy among the kitchen plants.",
+        grouped(row("Ivy") + row(THYME, button="")),
+        grouped(row("Ivy", button="") + row(THYME)),
+        [
+            ("li.plant", ("ivy",)),
+            ("section.group", ("ivy", "kitchen plants")),
+            OUTSIDE,
+        ],
+        "no match",
+    ),
+    "a-row-of-its-name-in-each-group": (
+        AMONG,
+        grouped(row(BASIL) + row(THYME, button=""), row(THAI) + row(BASIL)),
+        grouped(row(BASIL, button="") + row(THYME), row(THAI) + row(BASIL)),
+        [("li.plant", ("sweet basil",)), KITCHEN, OUTSIDE],
+        "no match",
+    ),
+}
+
+
+@pytest.mark.parametrize("later", LATER)
+def test_a_later_page_ends_in_the_named_row_or_in_drift(
+    app: fx.App, tmp_path: Path, later: str
+) -> None:
+    says, first, html, written, miss = LATER[later]
+    locators = generated(first, 0, (says,))
+    compiled = script(
+        locators=[each.model_dump(mode="json", exclude_none=True) for each in locators]
+    )
+
+    def replays(name: str, html: str) -> fx.Run:
+        app.seen.clear()
+        return replayed(app, tmp_path / name, compiled, html, steps=(says,))
+
+    assert [scopes(each) for each in locators] == [written]
+    for name, shown in {"first": first, "later": html}.items():
+        run = replays(name, shown)
+        if name == "later" and miss is not None:
+            drifted(app, run, miss)
+        else:
+            assert run.result.steps[-1].outcome == "completed"
+            [pressed] = presses(app.seen)
+            assert pressed.replace("-", " ") in says.lower()
 
 
 @pytest.mark.parametrize(
@@ -483,8 +702,18 @@ def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
         (page(row("Ivy"), row("Fern")), 0, ("Water the ivy.",)),
         # Words without spaces between them are one word, which no row holds.
         (page(row("&#12496;&#12472;&#12523;"), row(THYME)), 0, ("バジルに水をやる",)),
-        # The run past the bound is one word.
+        # A word past the bound can't be written, so nothing is, though the
+        # row holds a run that could be.
         (page(row("a" * 101), row(THYME)), 0, (f"Water {'a' * 101}.",)),
+        (
+            page(row("a" * 101, "Due on Friday"), row(THYME)),
+            0,
+            (f"Water {'a' * 101} on Friday.",),
+        ),
+        # Short words don't pick a row, also where a heading holds longer ones.
+        (grouped(row("Ivy") + row("Fern")), 0, ("Water the ivy, a kitchen plant.",)),
+        # The box beside the name holds a word, and so does the box in it.
+        (page(NESTED, row(THYME)), 0, (SAYS,)),
     ],
     ids=[
         "two rows hold them",
@@ -496,6 +725,9 @@ def test_a_rows_own_css_comes_before_its_bare_tag() -> None:
         "a short name",
         "no spaces",
         "past the bound",
+        "past the bound, and another",
+        "a short name under a heading",
+        "a word no css finds alone",
     ],
 )
 def test_a_row_the_spec_doesnt_tell_apart_stays_refused(
@@ -522,38 +754,61 @@ def test_one_word_of_a_run_has_four_characters(
     if holds is None:
         refused(html, 0, (words,))
     else:
-        assert held(generated(html, 0, (words,))) == [holds]
+        assert held(generated(html, 0, (words,))) == (holds,)
 
 
-def test_a_run_past_the_bound_gives_way_to_a_shorter_one() -> None:
-    long = " ".join(["plantain"] * 12)  # 107 characters
+def test_a_run_past_the_bound_is_held_in_runs_that_overlap() -> None:
+    named = [f"plantain{number:02d}" for number in range(12)]  # 131 characters
 
-    [holds] = held(
-        generated(page(row(long), row(THYME)), 0, (f"Water the {long} now.",))
+    holds = held(
+        generated(
+            page(row(" ".join(named)), row(THYME)),
+            0,
+            (f"Water the {' '.join(named)} now.",),
+        )
     )
 
-    assert holds == " ".join(["plantain"] * 11)
+    assert holds == tuple(" ".join(named[at : at + 9]) for at in range(4))
 
 
-def test_a_rows_text_is_read_up_to_its_bound() -> None:
-    def noted(length: int) -> str:
-        return page(row(BASIL).replace("<b>", f"<i>{'x ' * length}</i><b>"), row(THYME))
+@pytest.mark.parametrize("count", [32, 33])
+def test_a_row_that_holds_more_runs_than_the_format_takes_is_refused(
+    count: int,
+) -> None:
+    names = [f"plant{number:02d}" for number in range(count)]
+    html = page(row("".join(f"<i>{name}</i>" for name in names)), row(THYME))
+    words = (f"Water {' or '.join(names)}.",)
 
-    assert held(generated(noted(1000), 0)) == ["sweet basil"]
-    refused(noted(5000), 0)  # its name is past the 8,192 characters read
+    if count == 33:
+        refused(html, 0, words)
+    else:
+        assert held(generated(html, 0, words)) == tuple(names)
 
 
-def test_a_dropped_scope_is_never_tried() -> None:
-    # The next run, which only that row holds, is.
+def noted(name: str, length: int) -> str:
+    """The row of the plant `name`, after a note of `length` characters."""
+    return row(name).replace("<b>", f"<i>{'x ' * (length // 2)}</i><b>")
+
+
+def test_ancestors_text_is_read_whole_or_not_at_all() -> None:
+    # A bound of 1,048,576 characters on all of it, each element's own.
+    [locator] = generated(page(noted(BASIL, 100_000), row(THYME)), 0)
+    assert scopes(locator) == [("li.plant", ("sweet basil",))]
+    # What the list holds past it is unsaid, so the list is held to by its css.
+    [locator] = generated(page(row(BASIL), noted(THYME, 600_000)), 0)
+    assert scopes(locator) == [("li.plant", ("sweet basil",)), ("ul.plants", ())]
+    # What the row holds past it is unsaid, so nothing is written.
+    refused(page(noted(BASIL, 600_000), row(THYME)), 0)
+
+
+def test_no_run_is_left_out_for_a_dropped_scope() -> None:
+    # The row holds a run that could be written, and one that couldn't.
     html = page(row(BASIL, "Due on Friday"), row(THAI))
+    says = "Water the sweet basil on Friday."
 
-    def spelled(locator: Locator) -> bool:
-        return "sweet" in str(locator)
-
-    assert held(
-        generated(html, 0, ("Water the sweet basil on Friday.",), drop=spelled)
-    ) == ["on Friday"]
-    refused(html, 0, (SAYS,), drop=spelled)
+    assert held(generated(html, 0, (says,))) == ("sweet basil", "on Friday")
+    for word in ("sweet", "Friday"):
+        refused(html, 0, (says,), drop=lambda each, word=word: word in str(each))
 
 
 TYPED: Final = (HeldValue(step=3, value="Due on Friday"),)
@@ -592,7 +847,7 @@ def test_only_a_steps_target_whose_text_nothing_checks_is_found_by_its_row(
 ) -> None:
     with pytest.raises(LocatorError, match="finds the button element alone for an"):
         generated(PAGE, 0, use=use, **uses)
-    assert held(generated(PAGE, 0, use="action")) == ["sweet basil"]
+    assert held(generated(PAGE, 0, use="action")) == ("sweet basil",)
 
 
 # What a page can do to the read that says which words are worth trying, and
@@ -617,7 +872,7 @@ def test_a_page_that_lies_about_its_text_never_gets_another_rows_button(
 
     refused(html, 1)
     if found:
-        assert held(generated(html, 0)) == ["sweet basil"]
+        assert held(generated(html, 0)) == ("sweet basil",)
     else:
         refused(html, 0)
 
@@ -629,7 +884,7 @@ def test_words_the_page_holds_past_the_list_cost_no_tries() -> None:
     boxed = f'<div class="a b c d e f g h"><p>{says}</p>{LISTED}</div>'
     many = [row(f"Plant {number:04d}") for number in range(200)]
 
-    assert held(generated(page(*many, around=boxed), 137, (says,))) == ["plant 0137"]
+    assert held(generated(page(*many, around=boxed), 137, (says,))) == ("plant 0137",)
 
 
 async def set_id(session: BrowserSession, nth: int) -> None:
@@ -649,7 +904,7 @@ def test_a_target_found_by_its_row_serves_no_assertion_of_its_meaning() -> None:
         return [each.locators for each in uses.targets]
 
     [by_row, by_id] = in_session(scenario)
-    assert held(by_row) == ["sweet basil"]
+    assert held(by_row) == ("sweet basil",)
     assert by_id == (ByCss(css="#water"),)
 
 
@@ -777,7 +1032,7 @@ def test_explore_refuses_a_look_alike_the_spec_doesnt_tell_apart(
     assert presses(app.seen) == []
 
 
-# One word, so that no shorter run of it is left to try.
+# One word, so that a run holds all of it or none.
 FAKE_WORD: Final = "fakepassword"
 WITHHELD: Final = (
     "click did not run: no locator could be generated for this element "
@@ -791,7 +1046,7 @@ WITHHELD: Final = (
         (FAKE_WORD, WITHHELD),
         ("anotherfakepassword", "step 1 ran, and the page settled"),
     ],
-    ids=["the row's", "another"],
+    ids=["the row's second run", "another"],
 )
 def test_explore_never_scopes_a_row_by_a_bound_value(
     app: fx.App,
@@ -800,8 +1055,10 @@ def test_explore_never_scopes_a_row_by_a_bound_value(
     value: str,
     said: str,
 ) -> None:
-    saying(monkeypatch, steps=(f"Water {FAKE_WORD}.",))
-    monkeypatch.setitem(fx.PAGES, "plants", page(row(FAKE_WORD), row(THYME)))
+    # The row's first run could be written alone, and would find the row.
+    saying(monkeypatch, steps=("What is due on Friday?", f"Water {FAKE_WORD}."))
+    html = page(row(FAKE_WORD, "Due on Friday"), row(THYME))
+    monkeypatch.setitem(fx.PAGES, "plants", html)
 
     async def scenario(attempt: Attempt) -> str:
         used = refs(attempt, "- button")[0]
@@ -821,47 +1078,82 @@ def test_explore_never_scopes_a_row_by_a_bound_value(
     assert presses(app.seen) == ([] if said == WITHHELD else [FAKE_WORD])
 
 
+def test_a_replay_of_a_row_text_that_spells_a_bound_value_doesnt_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AQA_SECRET_TEST_PASSWORD", FAKE_WORD)
+    declared = {"TEST_PASSWORD": {"origins": ["start"], "field": "password"}}
+    config = ProjectConfig.model_validate({"secrets": declared})
+    path = tmp_path / "replay.spec.md"
+    a_spec(path, config, steps=(SAYS, f"Not the {FAKE_WORD}."))
+    signs_in = (
+        "  account: { email: a@example.test, password: { secret: TEST_PASSWORD } }"
+    )
+    path.write_text(path.read_text().replace("\nsteps:", f"\n{signs_in}\nsteps:"))
+    spec = load_spec(path, config)
+
+    def asked(*words: str) -> object:
+        compiled = fx.for_spec(script(*words), spec)
+        return admitted(compiled, spec, config, "http://shop.example.test")
+
+    asked("sweet basil", "water")
+    with pytest.raises(SpecError) as caught:
+        asked("sweet basil", FAKE_WORD)
+    assert caught.value.problems == (
+        "targets[0]: a bound value's spelling is in it, so the replay doesn't start",
+    )
+
+
 UNSPOKEN: Final = (
-    "targets.water.locators[0].scope.holds_text: isn't in the spec's goal or one "
-    "of its steps, and a row is found only by the spec's own words"
+    "targets.water.locators[0].scope.holds_text[{}]: isn't in the spec's goal or "
+    "one of its steps, and a row is found only by the spec's own words"
 )
 
 
 @pytest.mark.parametrize(
-    ("says", "words", "admitted"),
+    ("says", "words", "unspoken"),
     [
-        ({}, "sweet basil", True),
-        ({"steps": ("Water the Sweet  Basil.",)}, "sweet basil", True),
-        ({"goal": "The sweet basil is cared for.", "steps": ()}, "sweet basil", True),
-        ({"steps": ("Look around.", SAYS)}, "sweet basil", True),
-        ({"steps": (NAMES_NONE,)}, "sweet basil", False),
-        ({}, "sweet bas", False),
-        ({"steps": ("Water the sweet", "basil")}, "sweet basil", False),
-        ({"goal": "The sweet", "steps": ("basil",)}, "sweet basil", False),
+        ({}, ("sweet basil",), ()),
+        ({}, ("water", "basil"), ()),
+        ({"steps": ("Water the Sweet  Basil.",)}, ("sweet basil",), ()),
+        ({"goal": "The sweet basil is cared for.", "steps": ()}, ("sweet basil",), ()),
+        ({"steps": ("Look around.", SAYS)}, ("look", "sweet basil"), ()),
+        ({"steps": (NAMES_NONE,)}, ("sweet basil",), (0,)),
+        ({}, ("sweet bas",), (0,)),
+        ({"steps": ("Water the sweet", "basil")}, ("sweet basil",), (0,)),
+        ({"goal": "The sweet", "steps": ("basil",)}, ("sweet basil",), (0,)),
         (
             {"steps": (NAMES_NONE,), "expect": "The sweet basil is watered"},
-            "sweet basil",
-            False,
+            ("sweet basil",),
+            (0,),
         ),
+        ({}, ("sweet basil", "thai basil"), (1,)),
+        ({}, ("holy basil", "sweet basil", "thai basil"), (0, 2)),
     ],
     ids=[
         "in a step",
+        "two in a step",
         "in another case",
         "in the goal",
-        "in a later step",
+        "in two steps",
         "in neither",
         "part of a word",
         "across two steps",
         "across goal and step",
         "in expect alone",
+        "the second isn't",
+        "one of three is",
     ],
 )
 def test_a_script_holds_only_the_specs_own_words(
-    tmp_path: Path, says: dict[str, Any], words: str, admitted: bool
+    tmp_path: Path,
+    says: dict[str, Any],
+    words: tuple[str, ...],
+    unspoken: tuple[int, ...],
 ) -> None:
     config = ProjectConfig()
     spec = a_spec(tmp_path / "replay.spec.md", config, **says)
-    compiled = fx.for_spec(script(words), spec)
+    compiled = fx.for_spec(script(*words), spec)
 
     # Replay, a repair and `aqa heal apply` ask the first, and explore's look
     # at whether a script is up to date the second.
@@ -870,12 +1162,12 @@ def test_a_script_holds_only_the_specs_own_words(
         lambda: accepted(compiled, spec),
     )
     for ask in asked:
-        if admitted:
+        if not unspoken:
             ask()
             continue
         with pytest.raises(SpecError) as caught:
             ask()
-        assert caught.value.problems == (UNSPOKEN,)
+        assert caught.value.problems == tuple(map(UNSPOKEN.format, unspoken))
 
 
 def test_a_stale_scripts_words_are_moot(tmp_path: Path) -> None:
@@ -893,7 +1185,7 @@ def test_a_stale_scripts_words_are_moot(tmp_path: Path) -> None:
 def test_a_deeper_scopes_words_are_the_specs_too(tmp_path: Path) -> None:
     config = ProjectConfig()
     spec = a_spec(tmp_path / "replay.spec.md", config)
-    inner = {"css": "div", "scope": {"css": "li.plant", "holds_text": "holy basil"}}
+    inner = {"css": "div", "scope": {"css": "li.plant", "holds_text": ["holy basil"]}}
     deeper = {"css": "button.icon", "scope": inner}
     compiled = fx.for_spec(script(locators=[in_row("sweet basil"), deeper]), spec)
 
@@ -901,5 +1193,5 @@ def test_a_deeper_scopes_words_are_the_specs_too(tmp_path: Path) -> None:
         admissible(compiled, spec, config)
 
     assert caught.value.problems == (
-        UNSPOKEN.replace("locators[0].scope", "locators[1].scope.scope"),
+        UNSPOKEN.format(0).replace("locators[0].scope", "locators[1].scope.scope"),
     )
