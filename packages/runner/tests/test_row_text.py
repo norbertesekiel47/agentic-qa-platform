@@ -697,6 +697,21 @@ LATER: Final[dict[str, tuple[str, str, str, Scopes, str | None]]] = {
         [("li.plant", ("sweet basil",)), KITCHEN, OUTSIDE],
         "no match",
     ),
+    # What that costs: the named row and its button are as they were.
+    "a-heading-in-other-words": (
+        AMONG,
+        grouped(row(BASIL) + row(THYME)),
+        grouped(row(BASIL) + row(THYME)).replace("Kitchen plants", "In the kitchen"),
+        [("li.plant", ("sweet basil",)), KITCHEN, OUTSIDE],
+        "no scope",
+    ),
+    "another-row-the-spec-names-is-gone": (
+        "Water the sweet basil, not the thai basil.",
+        page(row(BASIL), row(THAI), row(THYME)),
+        page(row(BASIL), row(THYME)),
+        [("li.plant", ("sweet basil",)), ("ul.plants", ("sweet basil", "thai basil"))],
+        "no scope",
+    ),
 }
 
 
