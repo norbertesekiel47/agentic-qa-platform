@@ -2,9 +2,9 @@
 under its own label (#409; ADR-0025's #409 amendment): a script explored on the
 fixture page names the control and replays through its label with one intent and
 one pick, a heal rebinds to such a control, unless another click of the script
-finds it too or a key the script presses may click it, or uncovers its label, a
-click a heal inserts never goes through one, and a click nothing proves fails its
-step. Real Chromium, scripted turns and no provider."""
+finds it too, as for a shown one (#442), or a key the script presses may click it,
+or uncovers its label, a click a heal inserts never goes through one, and a click
+nothing proves fails its step. Real Chromium, scripted turns and no provider."""
 
 import asyncio
 import json
@@ -593,7 +593,7 @@ def test_an_inserted_click_is_never_rebound_to_a_hidden_control(
         rebinding("checkbox", "Subscribe"),
         NO_TOOL,
         NO_POINT,
-        script=then_clicking("#words"),
+        script=then_clicking("#chosen"),
         spec_at=options_spec_at,
         html=newsletter(HIDDEN + WORDS + CLOSE),
     )
@@ -1121,22 +1121,43 @@ def test_a_renamed_radio_is_healed_in_a_script_that_searches_with_enter(
     assert repaired.problems == ()
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        pytest.param(two_clicks(GENERATED), id="as-generated"),
-        pytest.param(two_clicks(STRAY), id="its-label"),
-        pytest.param(two_clicks(STRAY, effect=True), id="from-a-side-effect"),
-    ],
+OF_ANOTHER_CLICK: Final = (
+    "a repair rebound this step's target to an element whose click may press what "
+    "another click of the script presses, so the step did not run"
 )
-def test_a_shown_control_another_click_finds_is_still_rebound_to(
+# As above, for the newsletter's checkbox shown.
+PRESSED_AGAIN_SHOWN: Final = [
+    pytest.param(two_clicks(GENERATED), id="as-generated"),
+    pytest.param(two_clicks(STRAY), id="its-label"),
+    pytest.param(two_clicks(STRAY, effect=True), id="from-a-side-effect"),
+]
+
+
+@pytest.mark.parametrize("script", PRESSED_AGAIN_SHOWN)
+def test_a_step_is_never_healed_onto_a_shown_control_another_click_finds(
     tmp_path: Path, script: CompiledScript
 ) -> None:
-    # Not what anyone wants: #442 holds it, and #409 only leaves it as it was.
     run = once_only_the_newsletter_is_left(tmp_path, script, SHOWN + WORDS)
 
-    assert outcomes(run) == [(seq, "completed") for seq in range(3)]
-    assert writes(run) == 2
+    assert writes(run) == 0
+    told = f"<results>\nrebind did not run: {OF_ANOTHER_CLICK}\n</results>"
+    assert told in run.requests()[1]
+    assert outcomes(run) == [(0, "completed"), (1, "drifted")]
+    assert run.document["outcome"] == "inconclusive"
+
+
+@pytest.mark.parametrize("script", PRESSED_AGAIN_SHOWN)
+def test_the_gate_alone_refuses_a_shown_control_another_click_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: CompiledScript
+) -> None:
+    unchecked_by_the_healer(monkeypatch)
+
+    run = once_only_the_newsletter_is_left(tmp_path, script, SHOWN + WORDS)
+
+    assert writes(run) == 0
+    assert outcomes(run) == [(0, "completed"), (1, "failed")]
+    assert str(run.result.steps[-1].error) == OF_ANOTHER_CLICK
+    assert lines(run.record) == []
 
 
 def test_a_renamed_radio_is_healed_between_clicks_on_its_siblings(
@@ -1190,7 +1211,7 @@ def test_a_control_hidden_after_the_gate_is_never_pressed_through_its_label(
     monkeypatch.setattr(executor, "rebind_refusal", then_hidden)
 
     run = once_only_the_newsletter_is_left(
-        tmp_path, two_clicks(GIFT.locators()), SHOWN + WORDS
+        tmp_path, two_clicks(GIFT.locators(), [{"css": "#chosen"}]), SHOWN + WORDS
     )
 
     assert writes(run) == 0
