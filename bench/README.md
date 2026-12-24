@@ -395,7 +395,17 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
   - a `repeat` other than 20 or a `timing_samples` other than 5, and rounds that aren't each there once and in order;
   - `figures` that aren't what the plan and the receipts give.
 
-**What it can't see in a flake report.** Someone who edits a receipt and computes its digest and the figures again gets past it, as with a split run's report. No digest covers `steps`, `machine`, `commands` or `ended_at`, so the number of steps is the report's own word. Nobody counts how often a flake run was made, and the Markdown says so.
+**What it can't see in a flake report.** The checks catch an accident: a folder of another commit or another command, one given twice, a run that wasn't a full one, or a careless edit. Nothing here proves that a report wasn't edited by hand.
+- **A digest covers one receipt.** It covers neither the report around it nor the run that it came from. So every field outside the receipts is the report's own word: `commit`, `tree`, `hashes`, `diagnostic`, `completed`, `stops`, `source_unchanged`, `exit` and `clients_built` as much as `steps`, `machine`, `commands` and `ended_at`. The first nine have to say the right thing, and for the last four any value of the right shape will do.
+- **These get past with every receipt's digest as `flake.py` wrote it:**
+  - a report of an earlier commit, with the split run's `commit`, `tree` and `hashes` copied in. Its `figures` stay as they were;
+  - a failed replay's receipt replaced by that of the same spec and round from another flake run, with `figures` to match;
+  - a run that stopped, with the receipts it lacks taken from another flake run, the fields that say so changed, and `figures` filled in;
+  - a full-size diagnostic, a run whose source changed, or one that was interrupted after its last replay, with the fields that say so changed and `figures` filled in.
+- **With the digests and `figures` computed again,** a receipt can hold any ending that a replay can have, and any time that isn't negative.
+- **No start record holds a flake report,** on the test split either. There, a split run's `commit`, `tree` and `hashes` have to be the ones that its start record was made with.
+- **`hashes` covers the manifest, the specs and the compiled scripts alone.** An edit that Git doesn't show, to any other file, isn't seen. #470 is to make `flake.py` refuse one.
+- **Nobody counts how often a flake run was made,** and the Markdown says so.
 
 Exit 0 means that both files are written.
 
