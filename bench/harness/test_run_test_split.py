@@ -12,9 +12,10 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import unittest
-from collections.abc import Callable
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from collections.abc import Callable, Iterator
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
@@ -41,6 +42,7 @@ from test_run_inputs import Bench
 from test_starts import Repo
 
 REASON = "Power cut at 14:00"
+RECORD = STARTS / "v1.conduit.1.json"
 
 
 class GuardedBench(Bench):
@@ -619,6 +621,174 @@ class RefusalTests(GuardTestCase):
         self.assertIn(".scratch/first: exists", shown)
         self.fresh("cheap")
         self.assertIn("--max-usd", self.refused("--max-usd", "0.1"))
+
+
+class ElsewhereTestCase(GuardTestCase):
+    """Start records that this checkout's disk doesn't have."""
+
+    def stash(self, *how: str) -> None:
+        self.repo.git("stash", "push", "-q", *how)
+
+    @contextmanager
+    def failing(self, *command: str) -> Iterator[None]:
+        """Git with one command that fails."""
+        real = subprocess.run
+
+        def run(asked: list[str], **kwargs: Any) -> Any:
+            fails = tuple(asked[1 : 1 + len(command)]) == command
+            return real(["git", "no-such-command"] if fails else asked, **kwargs)
+
+        with patch("subprocess.run", run):
+            yield
+
+    @contextmanager
+    def missing(self, name: str) -> Iterator[None]:
+        """Git without the object that it calls `name`."""
+        found = self.repo.git("rev-parse", name).strip()
+        path = self.root / ".git" / "objects" / found[:2] / found[2:]
+        kept = path.rename(path.with_suffix(".kept"))
+        try:
+            yield
+        finally:
+            kept.rename(path)
+
+
+class StashTests(ElsewhereTestCase):
+    def test_a_record_that_only_a_stash_holds_refuses_every_app(self) -> None:
+        self.ran()
+        self.stash("-u")
+        self.fresh("second")
+        for app, extra in (
+            ("conduit", ()),
+            ("shop", ()),
+            ("conduit", ("--rerun-reason", REASON)),
+        ):
+            with self.subTest(app, extra=extra):
+                said = self.refused(*extra, app=app)
+                self.assertRegex(
+                    said, r"^--split test: stash@\{0\}: .*so bring it back"
+                )
+                self.assertIn(str(RECORD), said)
+                self.assertNotIn("drop", said)
+        self.repo.git("stash", "pop", "-q")
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_every_tree_of_every_entry_is_read(self) -> None:
+        record, exclude = self.root / RECORD, self.root / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+
+        def under_a_newer_one() -> None:
+            self.stash("-u")
+            (self.root / "notes.txt").write_text("unrelated")
+            self.stash("-u")
+
+        def staged() -> None:
+            self.repo.git("add", "--", str(record))
+            self.stash()
+
+        def staged_then_deleted() -> None:
+            self.repo.git("add", "--", str(record))
+            record.unlink()
+            self.stash()
+
+        def ignored() -> None:
+            exclude.write_text(f"/{RECORD}\n")
+            self.stash("-a")
+            exclude.write_text("")
+
+        def with_an_emptied_log() -> None:
+            self.stash("-u")
+            self.repo.git("reflog", "expire", "--expire=now", "--all")
+            self.assertEqual(self.repo.git("stash", "list"), "")
+
+        cases: dict[Callable[[], None], int] = {
+            under_a_newer_one: 1,
+            staged: 0,
+            staged_then_deleted: 0,
+            ignored: 0,
+            with_an_emptied_log: 0,
+        }
+        for hide, number in cases.items():
+            with self.subTest(hide.__name__):
+                self.fresh(hide.__name__)
+                self.ran()
+                hide()
+                self.fresh("second")
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                said = self.refused()
+                self.assertIn(f"--split test: stash@{{{number}}}: ", said)
+                self.assertIn(str(RECORD), said)
+                self.repo.git("stash", "clear")
+
+    def test_a_committed_record_that_was_changed_and_then_stashed(self) -> None:
+        """Only the entry's own tree has the change. Its index is HEAD's."""
+        self.ran()
+        self.repo.commit()
+        (self.root / RECORD).write_text("fake-record")
+        self.stash()
+        self.fresh("second")
+        for app in ("conduit", "shop"):
+            said = self.refused(app=app)
+            self.assertRegex(said, r"^--split test: stash@\{0\}: .*byte for byte")
+
+    def test_a_stash_that_refuses_nothing(self) -> None:
+        config, partial = self.bench.qa() / "config.yaml", f"{RECORD}.0.partial"
+        other = self.root / "notes.txt"
+
+        def edited() -> None:
+            config.write_text(config.read_text() + "\n# An edit\n")
+
+        def tracked() -> None:
+            edited()
+            self.stash()
+
+        def untracked() -> None:
+            edited()
+            other.write_text("unrelated")
+            self.stash("-u")
+
+        def half_a_record() -> None:
+            (self.root / STARTS).mkdir(parents=True, exist_ok=True)
+            (self.root / partial).write_text("half")
+            self.stash("-a")
+            listed = ("ls-tree", "-r", "--name-only", "stash@{0}^3", str(STARTS))
+            self.assertEqual(self.repo.git(*listed), f"{partial}\n")
+
+        for made in (tracked, untracked, half_a_record):
+            with self.subTest(made.__name__):
+                made()
+                self.fresh(made.__name__)
+                self.ran()
+                shutil.rmtree(self.root / STARTS)
+
+    def test_a_stash_whose_record_is_still_here_refuses_nothing(self) -> None:
+        self.ran()
+        self.stash("-u")
+        self.repo.git("stash", "apply", "-q")
+        self.fresh("second")
+        self.assertRegex(self.refused(), "^--split test: conduit: ran before")
+        self.ran(app="shop")
+
+    def test_a_stash_that_git_cannot_read_ends_the_command(self) -> None:
+        (self.root / "notes.txt").write_text("unrelated")
+        self.stash("-u")
+        (self.root / "notes.txt").write_text("unrelated too")
+        self.stash("-u")
+        for name in ("stash@{0}", "stash@{0}^3", "stash@{1}^2", "stash@{1}^3"):
+            with self.subTest(name), self.missing(name):
+                self.assertEqual(self.refused(), "CalledProcessError")
+        for command in ("for-each-ref", "rev-list"):
+            with self.subTest(command), self.failing(command):
+                self.assertEqual(self.refused(), "CalledProcessError")
+        # Git's own list leaves this one out and says nothing.
+        with self.subTest("an older entry"), self.missing("stash@{1}"):
+            self.assertRegex(self.refused(), "^--split test: refs/stash: ")
+        log = self.root / ".git/logs/refs/stash"
+        log.chmod(0)
+        self.assertEqual(self.refused(), "PermissionError")
+        log.chmod(0o600)
+        self.ran()
 
 
 class ClaimTests(GuardTestCase):

@@ -6,6 +6,7 @@ under bench/results/starts/, finished or not. A second run needs a reason, and
 exactly one of two commands at once gets the record. A refusal is a ValueError that
 names a path, an app or an option, never a value."""
 
+import hashlib
 import inspect
 import json
 import os
@@ -288,6 +289,57 @@ def _held(root: Path, ref: str) -> set[str]:
     return set(_listed(root, "ls-tree", "-r", ref, STARTS.as_posix()))
 
 
+def _stashed(root: Path) -> None:
+    """Refuse a start record that a stash entry has and this checkout's disk doesn't.
+
+    An entry is a commit of the tracked files, whose second parent is the index. A
+    third holds the untracked files, when they were stashed too."""
+    for number, entry in enumerate(_stashes(root)):
+        commit, *parents = entry.split()
+        for tree in (commit, *parents[1:]):
+            if lost := _lost(root, tree):
+                raise ValueError(
+                    f"stash@{{{number}}}: its start record {lost[0]} isn't on disk here, "
+                    "byte for byte, so bring it back first (git stash apply)"
+                )
+
+
+def _stashes(root: Path) -> list[str]:
+    """Each stash entry's commit and parents, in the order of `git stash list`."""
+    ref = "refs/stash"
+    newest = _git(root, "for-each-ref", "--format=%(objectname) %(parent)", ref)
+    if not newest:
+        return []
+    listed = _git(root, "rev-list", "-g", "--parents", ref).decode().splitlines()
+    # Git leaves an entry whose commit is missing out of its list, without a word.
+    log = os.fsdecode(_git(root, "rev-parse", "--git-path", f"logs/{ref}"))
+    with suppress(FileNotFoundError):
+        if (root / log.rstrip("\n")).read_bytes().count(b"\n") != len(listed):
+            raise ValueError(f"{ref}: Git can't read all of its entries")
+    # The ref outlives an emptied log, and still leads to its newest entry.
+    return listed or [newest.decode()]
+
+
+def _lost(root: Path, tree: str) -> list[str]:
+    """The start records in `tree` that aren't on disk here, byte for byte."""
+    lost = []
+    for entry in _held(root, tree):
+        about, _, name = entry.partition("\t")
+        raw = read_below(root.resolve(), name)
+        here = not isinstance(raw, Unread) and _is_blob(raw, about.split()[-1])
+        if not (here or name.endswith(PARTIAL)):
+            lost.append(name)
+    return sorted(lost)
+
+
+def _is_blob(raw: bytes, blob: str) -> bool:
+    """Whether `blob` is Git's ID for a file that holds `raw`. A repository's IDs are
+    SHA-1's or, longer, SHA-256's."""
+    kind = "sha1" if len(blob) == 40 else "sha256"
+    whole = b"blob %d\0" % len(raw) + raw
+    return hashlib.new(kind, whole, usedforsecurity=False).hexdigest() == blob
+
+
 def _shown(root: Path, out: Path) -> None:
     """Refuse what a clean `git status` can hide: a file whose changes Git was told
     not to show, one that `out` took the place of, and a hash file that Git ignores.
@@ -316,6 +368,7 @@ def guard(
     """`app`'s earlier runs, once nothing is hidden, both hashes match and it may run
     (again)."""
     _merged(root)
+    _stashed(root)
     _shown(root, out)
     if manifest.check(root):
         raise ValueError(
