@@ -228,8 +228,8 @@ SCRIPT = """(() => {
         if (verb === "control") return controlOf(root);
         if (verb === "presses") {
             const control = held.get(token);
-            return holds(control, root) ||
-                labelsOf(control).some((l) => holds(l, root) || holds(root, l)) ? [root] : [];
+            return [control, ...labelsOf(control)]
+                .some((e) => holds(e, root) || holds(root, e)) ? [root] : [];
         }
         if (verb === "point") {
             const found = elementFromPoint(document, Number(token), Number(region));
@@ -365,10 +365,10 @@ async def is_button(control: ElementHandle) -> bool:
 
 async def may_press(element: ElementHandle, control: ElementHandle) -> bool:
     """Whether a click on `element` may press `control`, a radio or checkbox
-    (ADR-0025's #409 amendment): `element` is `control` or in it, or a label of
-    it, or holds such a label, or is in one, through slots and shadow hosts. The
-    engine holds `control` and answers `presses:` for `element`, in the utility
-    world, through natives it captured. The hold is dropped on every exit."""
+    (ADR-0025's #409 amendment): `element` is `control` or a label of it, or
+    holds one of them, or is in one, through slots and shadow hosts. The engine
+    holds `control` and answers `presses:` for `element`, in the utility world,
+    through natives it captured. The hold is dropped on every exit."""
     token = secrets.token_hex(16)
     try:
         await _query(control, f"hold:{token}")
