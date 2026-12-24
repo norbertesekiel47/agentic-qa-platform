@@ -1,15 +1,17 @@
 """The guard that lets the benchmark's test split run once (ADR-0022, D2 and its
-#374 amendment; bench/README.md, *Benchmark run*).
+#374 and #449 amendments; bench/README.md, *Benchmark run*).
 
 A run of an app's test split counts from the moment its start record is in place
 under bench/results/starts/, finished or not. A second run needs a reason, and
 exactly one of two commands at once gets the record. A refusal is a ValueError that
-names a path, an app or an option, never a value."""
+names a path, a ref, a stash entry, an app or an option, never a value."""
 
+import hashlib
 import inspect
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -106,21 +108,26 @@ def _record(root: Path, name: str) -> StartRecord | None:
     return record if (record.name, record.content) == (name, raw) else None
 
 
+def _names(root: Path) -> list[str]:
+    """What is in `root`'s folder of start records, reached through no link. A
+    partial one is a run that hasn't started."""
+    with folder(root.resolve(), STARTS.parts) as at, os.scandir(at) as entries:
+        return sorted(each.name for each in entries if not each.name.endswith(PARTIAL))
+
+
 def records(root: Path) -> tuple[StartRecord, ...]:
     """Every start record on disk, committed or not, by version, app and number.
 
     One file that isn't a record refuses them all, since nobody can tell which app it
-    belonged to, and so does a missing number, which is what a deleted record leaves.
-    A partial one is a run that hasn't started."""
+    belonged to, and so does a missing number, which is what a deleted record leaves."""
     try:
-        with folder(root.resolve(), STARTS.parts) as at, os.scandir(at) as entries:
-            names = [each.name for each in entries if not each.name.endswith(PARTIAL)]
+        names = _names(root)
     except FileNotFoundError:
         return ()
     except OSError:
         raise ValueError(f"{STARTS}: not a plain folder") from None
     found = []
-    for name in sorted(names):
+    for name in names:
         record = _record(root, name)
         if record is None:
             raise ValueError(f"{STARTS / name}: not a start record")
@@ -156,6 +163,22 @@ def running() -> Mapping[Path, Path]:
 
 def _loaded(package: ModuleType) -> Path:
     return Path(inspect.getfile(package)).resolve().parent
+
+
+def modules() -> Mapping[Path, Path | None]:
+    """The harness modules this process has loaded: where each one is in a checkout,
+    and the file it came from, None when it has none. A module is the harness's when
+    a file beside this one has its name, so there is no list to keep."""
+    beside = Path(__file__).resolve().parent.iterdir()
+    return {
+        HARNESS / path.name: _file(getattr(sys.modules[path.stem], "__file__", None))
+        for path in sorted(beside)
+        if path.suffix == ".py" and path.stem in sys.modules
+    }
+
+
+def _file(path: str | Path | None) -> Path | None:
+    return None if path is None else Path(path).resolve()
 
 
 def read_source(root: Path, out: Path) -> Source:
@@ -228,13 +251,16 @@ def refusing() -> Iterator[None]:
 
 def admit(root: Path, typed: Mapping[str, Path | None]) -> None:
     """Refuse code that isn't `root`'s own, before anything of `root` is read, and an
-    absolute path among those `typed`, by their option."""
-    for place, loaded in running().items():
-        if loaded != root.resolve() / place:
-            raise ValueError(
-                f"{place}: the code that runs isn't that of --root, so the commit "
-                "in the report wouldn't be the one that made the numbers"
-            )
+    absolute path among those `typed`, by their option. The script that was started
+    is code too."""
+    script = {HARNESS / "run.py": _file(typed["run.py"])}
+    for places in (running(), script, modules()):
+        for place, loaded in places.items():
+            if loaded != root.resolve() / place:
+                raise ValueError(
+                    f"{place}: the code that runs isn't that of --root, so the commit "
+                    "in the report wouldn't be the one that made the numbers"
+                )
     for option, path in typed.items():
         if path is not None and path.is_absolute():
             raise ValueError(
@@ -268,6 +294,107 @@ def _held(root: Path, ref: str) -> set[str]:
     return set(_listed(root, "ls-tree", "-r", ref, STARTS.as_posix()))
 
 
+def _stashed(root: Path) -> None:
+    """Refuse a start record that a stash entry has and this checkout's disk doesn't.
+
+    An entry is a commit of the tracked files, whose second parent is the index. A
+    third holds the untracked files, when they were stashed too."""
+    for number, (commit, *parents) in enumerate(_stashes(root)):
+        for tree in (commit, *parents[1:]):
+            if lost := _lost(root, tree):
+                raise ValueError(
+                    f"stash@{{{number}}}: its start record {lost[0]} isn't on disk here, "
+                    "byte for byte, so bring it back first "
+                    f"(git stash apply stash@{{{number}}})"
+                )
+
+
+def _stashes(root: Path) -> list[list[str]]:
+    """Each stash entry's commit and parents, in the order of `git stash list`.
+
+    Without a word, Git leaves out an entry whose commit or line in the log is lost,
+    and every entry when the ref is. So the list must have an entry for each line of
+    the log, and start with the ref's."""
+    ref = "refs/stash"
+    newest = _commits(root, "for-each-ref", "--format=%(objectname) %(parent)", ref)
+    listed = _commits(root, "rev-list", "-g", "--parents", ref) if newest else []
+    whole = not listed or listed[0] == newest[0]
+    log = os.fsdecode(_git(root, "rev-parse", "--git-path", f"logs/{ref}"))
+    # There is no such file without a stash, or when the refs aren't kept as files.
+    with suppress(FileNotFoundError):
+        lines = (root / log.rstrip("\n")).read_bytes().count(b"\n")
+        whole = whole and lines == len(listed)
+    if not whole:
+        raise ValueError(f"{ref}: Git can't read all of its entries")
+    # The ref outlives an emptied log, and still leads to its newest entry.
+    return listed or newest
+
+
+def _commits(root: Path, *args: str) -> list[list[str]]:
+    """The commits on each line that a Git command prints."""
+    return [line.split() for line in _git(root, *args).decode().splitlines()]
+
+
+def _lost(root: Path, tree: str) -> list[str]:
+    """The start records in `tree` that aren't on disk here, byte for byte."""
+    lost = []
+    for entry in _held(root, tree):
+        about, _, name = entry.partition("\t")
+        raw = read_below(root.resolve(), name)
+        here = isinstance(raw, bytes) and _is_blob(raw, about.split()[-1])
+        if not (here or name.endswith(PARTIAL)):
+            lost.append(name)
+    return sorted(lost)
+
+
+def _is_blob(raw: bytes, blob: str) -> bool:
+    """Whether `blob` is Git's ID for a file that holds `raw`. A repository's IDs are
+    SHA-1's or, longer, SHA-256's."""
+    kind = "sha1" if len(blob) == 40 else "sha256"
+    whole = b"blob %d\0" % len(raw) + raw
+    return hashlib.new(kind, whole, usedforsecurity=False).hexdigest() == blob
+
+
+def _in_worktrees(root: Path) -> None:
+    """Refuse a start record that another worktree has and this checkout's disk
+    doesn't, and a folder or a file there that can't be read.
+
+    Only a folder that isn't there is passed over, whatever Git calls the worktree:
+    one that it can't read is `prunable` too."""
+    for line in _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0"):
+        key, _, path = os.fsdecode(line).partition(" ")
+        if key != "worktree":
+            continue
+        other = Path(path)
+        for name in _others(root, other):
+            place = (STARTS / name).as_posix()
+            if _there(other, place) != read_below(root.resolve(), place):
+                raise ValueError(
+                    f"worktree {other}: its start record {place} isn't on disk here, "
+                    "byte for byte, so bring it here first"
+                )
+
+
+def _others(root: Path, other: Path) -> list[str]:
+    """What the worktree `other` has in its folder of start records: nothing when it
+    is `root`, or when there is no such folder."""
+    try:
+        return [] if _same(other, root) else _names(other)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise ValueError(
+            f"worktree {other}: its {STARTS} can't be read as a plain folder"
+        ) from None
+
+
+def _there(other: Path, place: str) -> bytes:
+    raw = read_below(other.resolve(), place)
+    if isinstance(raw, bytes):
+        return raw
+    raise ValueError(f"worktree {other}: its {place} can't be read")
+
+
 def _shown(root: Path, out: Path) -> None:
     """Refuse what a clean `git status` can hide: a file whose changes Git was told
     not to show, one that `out` took the place of, and a hash file that Git ignores.
@@ -296,6 +423,8 @@ def guard(
     """`app`'s earlier runs, once nothing is hidden, both hashes match and it may run
     (again)."""
     _merged(root)
+    _stashed(root)
+    _in_worktrees(root)
     _shown(root, out)
     if manifest.check(root):
         raise ValueError(

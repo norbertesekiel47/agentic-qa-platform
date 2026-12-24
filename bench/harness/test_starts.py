@@ -244,6 +244,88 @@ class RunningTests(unittest.TestCase):
             starts.running(), {place: manifest.REPO_ROOT / place for place in places}
         )
 
+    def test_a_copied_module_is_found_where_it_was_loaded_from(self) -> None:
+        """The copy comes first on the path of a process that only imports. Then the
+        module has no file at all."""
+        place = "bench/harness/metrics.py"
+        script = (
+            "import sys, types, pathlib, starts\n"
+            f"place = pathlib.Path({place!r})\n"
+            "others = {k: v for k, v in starts.modules().items() if k != place}\n"
+            f"root = pathlib.Path({str(manifest.REPO_ROOT)!r})\n"
+            "assert others and others == {k: root / k for k in others}, others\n"
+            "print(starts.modules()[place])\n"
+            "sys.modules['metrics'] = types.ModuleType('metrics')\n"
+            "print(starts.modules()[place])\n"
+        )
+        with tempfile.TemporaryDirectory() as name:
+            copy = Path(name).resolve() / "metrics.py"
+            shutil.copy(manifest.REPO_ROOT / place, copy)
+            found = subprocess.check_output(
+                [sys.executable, "-c", script],
+                cwd=copy.parent,
+                env=os.environ | {"PYTHONPATH": str(HARNESS)},
+                text=True,
+            )
+        self.assertEqual(found.splitlines(), [str(copy), "None"])
+
+    def test_this_repositorys_own_command_is_admitted(self) -> None:
+        """Every module that `run.py` loads, in a process that starts no run."""
+        script = (
+            "import sys, pathlib\n"
+            "sys.path.insert(0, 'bench/harness')\n"
+            "sys.argv = ['bench/harness/run.py']\n"
+            "import run, starts\n"
+            "typed = {'run.py': pathlib.Path(sys.argv[0])}\n"
+            "starts.admit(pathlib.Path('.'), typed)\n"
+            "print(*sorted(path.stem for path in starts.modules()))\n"
+        )
+        command = [sys.executable, "-c", script]
+        found = subprocess.check_output(command, cwd=manifest.REPO_ROOT, text=True)
+        self.assertLessEqual({"flags", "metrics", "run", "starts"}, set(found.split()))
+
+
+class ElsewhereTests(StartsTestCase):
+    """`guard` looks elsewhere for records before it looks for the hash files, which
+    these repositories don't have."""
+
+    def said(self) -> str:
+        with self.assertRaises(ValueError) as raised:
+            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+        return str(raised.exception)
+
+    def test_a_stashed_record_is_compared_in_a_sha256_repository_too(self) -> None:
+        inner = ".scratch/inner"
+        self.repo.git("init", "-q", "--object-format=sha256", inner)
+        self.repo.root = self.root = self.root / inner
+        self.folder = self.root / STARTS
+        self.repo.head = self.repo.commit()
+        path = self.put(self.head())
+        self.repo.git("stash", "push", "-q", "-u")
+        self.assertIn("stash@{0}: ", self.said())
+        self.repo.git("stash", "apply", "-q")
+        self.assertIn("not committed", self.said())
+        path.write_text("fake")
+        self.assertIn("stash@{0}: ", self.said())
+
+    def test_git_is_asked_as_often_for_five_records_as_for_one(self) -> None:
+        real, counts = subprocess.run, []
+        for last in (1, 5):
+            for number in range(1, last + 1):
+                self.put(self.head(number=number))
+            self.repo.git("stash", "push", "-q", "-u")
+            for restored in (False, True):
+                if restored:
+                    self.repo.git("stash", "pop", "-q")
+                    self.repo.git("stash", "push", "-q", "-u")
+                    self.repo.git("stash", "apply", "-q")
+                with patch("subprocess.run", side_effect=real) as asked:
+                    said = self.said()
+                self.assertEqual("stash@{0}: " in said, not restored, said)
+                counts.append(asked.call_count)
+            self.repo.git("stash", "clear")
+        self.assertEqual(counts[:2], counts[2:])
+
 
 class RecordsTests(StartsTestCase):
     def test_every_record_is_read_in_order_committed_or_not(self) -> None:
