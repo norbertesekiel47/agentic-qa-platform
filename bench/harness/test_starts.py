@@ -86,10 +86,14 @@ class StartsTestCase(unittest.TestCase):
         self.repo = Repo(self)
         self.root, self.folder = self.repo.root, self.repo.root / STARTS
 
-    def put(self, found: StartRecord, name: str | None = None) -> Path:
-        """`found`, as the command writes it, under its own name or `name`."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        path = self.folder / (name or found.name)
+    def put(
+        self, found: StartRecord, name: str | None = None, root: Path | None = None
+    ) -> Path:
+        """`found`, as the command writes it, under its own name or `name`, in this
+        checkout or the one at `root`."""
+        folder = (root or self.root) / STARTS
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (name or found.name)
         path.write_bytes(found.content)
         return path
 
@@ -320,6 +324,14 @@ class ElsewhereTestCase(StartsTestCase):
         self.repo.git("stash", "push", "-q", "-u")
         return self.entry()
 
+    def worktree(self) -> Path:
+        """A linked worktree at HEAD, outside the repository."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name).resolve() / "linked"
+        self.repo.git("worktree", "add", "-q", "--detach", str(path))
+        return path
+
     def entry(self) -> str:
         return self.repo.git("rev-parse", "refs/stash").strip()
 
@@ -458,6 +470,128 @@ class DamagedStashTests(ElsewhereTestCase):
                 self.assertEqual(self.said(), NOTHING)
                 found = self.repo.git("fsck", "--no-progress")
                 self.assertEqual(f"dangling commit {record}\n" in found, named)
+
+
+class ReplacedObjectTests(ElsewhereTestCase):
+    """`git replace` has Git read another object in the place of one, without a word."""
+
+    def test_a_replaced_stash_entry_hides_no_record(self) -> None:
+        entry = self.hide()
+        self.repo.git("replace", entry, "HEAD")
+        self.assertRegex(self.said(), r"^stash@\{0\}: its start record ")
+
+    def test_a_replaced_commit_of_another_branch_hides_no_record(self) -> None:
+        self.repo.git("checkout", "-q", "-b", "other")
+        self.put(self.head())
+        commit = self.repo.commit()
+        self.repo.git("checkout", "-q", "-")
+        self.repo.git("replace", commit, "HEAD")
+        self.assertRegex(self.said(), "^refs/heads/other: it has a start record ")
+
+
+class NameTests(ElsewhereTestCase):
+    """A name can hold what a terminal obeys, so only a plain one is printed as it is."""
+
+    NAME = "x\x1b[2J\ny.json"
+
+    def shows(self, said: str, start: str) -> None:
+        self.assertTrue(said.startswith(start), ascii(said))
+        self.assertIn(r"'bench/results/starts/x\x1b[2J\ny.json'", said)
+        self.assertTrue(said.isprintable(), ascii(said))
+
+    def test_a_name_in_this_checkout_is_escaped(self) -> None:
+        self.put(self.head(), self.NAME)
+        with self.assertRaises(ValueError) as raised:
+            starts.records(self.root)
+        self.shows(str(raised.exception), "'bench/results/starts/")
+
+    def test_a_name_in_head_is_escaped(self) -> None:
+        path = self.put(self.head(), self.NAME)
+        self.repo.commit()
+        path.unlink()
+        self.shows(self.said(), "HEAD: its start record '")
+
+    def test_a_name_in_a_stash_entry_is_escaped(self) -> None:
+        self.put(self.head(), self.NAME)
+        self.repo.git("stash", "push", "-q", "-u")
+        self.shows(self.said(), "stash@{0}: its start record '")
+
+    def test_a_name_in_another_worktree_is_escaped(self) -> None:
+        linked = self.worktree()
+        path = self.put(self.head(), self.NAME, linked)
+        self.shows(self.said(), f"worktree {linked}: its start record '")
+        path.write_text("fake")
+        self.shows(self.said(), f"worktree {linked}: '")
+        path.unlink()
+        path.mkdir()
+        self.shows(self.said(), f"worktree {linked}: its '")
+
+    def test_only_ascii_letters_digits_and_four_signs_are_plain(self) -> None:
+        for name, shown in {
+            "v1.conduit.1.json": "bench/results/starts/v1.conduit.1.json",
+            "a_b-C.0": "bench/results/starts/a_b-C.0",
+            "a b": "'bench/results/starts/a b'",
+            "a;b": "'bench/results/starts/a;b'",
+            "it's": '"bench/results/starts/it\'s"',
+            "\u202ex": r"'bench/results/starts/\u202ex'",
+            "e\u0301": r"'bench/results/starts/e\u0301'",
+        }.items():
+            with self.subTest(shown):
+                path = self.put(self.head("shop"), name)
+                with self.assertRaises(ValueError) as raised:
+                    starts.records(self.root)
+                self.assertEqual(str(raised.exception), f"{shown}: not a start record")
+                path.unlink()
+
+
+class StrayFileTests(ElsewhereTestCase):
+    """A file in another worktree's folder of start records that is no record."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.linked = self.worktree()
+
+    def refused(self, content: bytes, name: str) -> str:
+        """What is said of the file `name` there, which stays as it is."""
+        path = self.linked / STARTS / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        said = self.said()
+        self.assertEqual(path.read_bytes(), content)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+        path.unlink()
+        self.assertRegex(said, f"^worktree {self.linked}: ")
+        self.assertIn(f"{STARTS}/{name}", said)
+        return said
+
+    def test_a_file_that_no_record_could_be_is_one_to_delete(self) -> None:
+        for name in (
+            ".DS_Store",
+            "notes.txt",
+            "v1.conduit.0.json",
+            "v1.conduit.1.JSON",
+        ):
+            with self.subTest(name):
+                said = self.refused(b"fake", name)
+                self.assertIn("holds nothing but start records", said)
+                self.assertIn("this file can be deleted there", said)
+                self.assertNotIn("its start record", said)
+
+    def test_a_file_that_may_be_the_only_copy_of_a_record_is_not(self) -> None:
+        whole = self.head().content
+        document = json.dumps(self.head().model_dump()).encode()
+        for name, content in (
+            ("v1.conduit.1.json", whole),
+            ("v1.conduit.1.json", b"fake"),
+            ("v12.a0.120.json", b""),
+            ("copy.json", whole),
+            (".DS_Store", whole),
+            ("copy.txt", document),
+        ):
+            with self.subTest(name, content=content[:4]):
+                said = self.refused(content, name)
+                self.assertNotIn("delete", said)
+                self.assertRegex(said, ": its start record .* so bring it here first$")
 
 
 class RecordsTests(StartsTestCase):

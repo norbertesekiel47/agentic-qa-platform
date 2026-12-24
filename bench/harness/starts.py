@@ -1,5 +1,5 @@
 """The guard that lets the benchmark's test split run once (ADR-0022, D2 and its
-#374 and #449 amendments; bench/README.md, *Benchmark run*).
+#374, #449 and #457 amendments; bench/README.md, *Benchmark run*).
 
 A run of an app's test split counts from the moment its start record is in place
 under bench/results/starts/, finished or not. A second run needs a reason, and
@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Iterable, Iterator, Mapping
@@ -40,6 +41,11 @@ VERSION: Final = manifest.MANIFEST.name.split(".")[1]
 # A record that isn't whole yet. The root .gitignore names the same suffix.
 PARTIAL: Final = ".partial"
 MAX_REASON: Final = 200
+# A start record's name, `<manifest>.<app>.<number>.json`, and the parts of it.
+_VERSION: Final = "v[1-9][0-9]*"
+_APP: Final = "[a-z][a-z0-9]*"
+_NAME: Final = re.compile(rf"{_VERSION}\.{_APP}\.[1-9][0-9]*\.json")
+_PLAIN: Final = re.compile("[A-Za-z0-9._/-]+")
 # How a file system says that it doesn't know a command.
 _NOT_KNOWN: Final = (errno.ENOTTY, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL)
 
@@ -80,8 +86,8 @@ class StartRecord(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     schema_version: Literal[1] = 1
-    app: str = Field(pattern=r"^[a-z][a-z0-9]*$")
-    manifest: str = Field(pattern=r"^v[1-9][0-9]*$")
+    app: str = Field(pattern=f"^{_APP}$")
+    manifest: str = Field(pattern=f"^{_VERSION}$")
     number: int = Field(ge=1)
     commit: Commit
     plan: Hash
@@ -103,13 +109,25 @@ def _record(root: Path, name: str) -> StartRecord | None:
     """The record in the file `name`, reached through no link: None unless the file
     is byte for byte what `claim` writes under that name."""
     raw = read_below(root.resolve(), (STARTS / name).as_posix())
-    if isinstance(raw, Unread):
+    record = None if isinstance(raw, Unread) else _parsed(raw)
+    if record is None or (record.name, record.content) != (name, raw):
         return None
+    return record
+
+
+def _parsed(raw: bytes) -> StartRecord | None:
+    """The start record that `raw` spells, under whatever name and spacing."""
     try:
-        record = StartRecord.model_validate_json(raw)
+        return StartRecord.model_validate_json(raw)
     except ValidationError:
         return None
-    return record if (record.name, record.content) == (name, raw) else None
+
+
+def _printed(path: str | Path) -> str:
+    """`path` for a message: quoted and escaped unless it is plain, since a file's
+    name can hold what a terminal obeys."""
+    text = str(path)
+    return text if _PLAIN.fullmatch(text) else ascii(text)
 
 
 def _names(root: Path) -> list[str]:
@@ -134,7 +152,7 @@ def records(root: Path) -> tuple[StartRecord, ...]:
     for name in names:
         record = _record(root, name)
         if record is None:
-            raise ValueError(f"{STARTS / name}: not a start record")
+            raise ValueError(f"{_printed(STARTS / name)}: not a start record")
         found.append(record)
     found.sort(key=lambda each: (*_series(each), each.number))
     for (version, app), series in groupby(found, _series):
@@ -207,8 +225,10 @@ def read_source(root: Path, out: Path) -> Source:
 
 def _git(root: Path, *args: str) -> bytes:
     """What Git prints at `root`, without inherited GIT_* variables: GIT_DIR would
-    outrank `root`."""
+    outrank `root`. It reads each object as it was stored: one that `git replace` put
+    in its place could hide a start record."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return subprocess.check_output(["git", *args], cwd=root, env=env)
 
 
@@ -283,7 +303,7 @@ def _merged(root: Path) -> None:
     for entry in sorted(ours):
         name = entry.partition("\t")[2]
         if not (root / name).is_file():
-            raise ValueError(f"HEAD: its start record {name} isn't on disk")
+            raise ValueError(f"HEAD: its start record {_printed(name)} isn't on disk")
     kinds = ("refs/heads", "refs/remotes", "refs/tags")
     listed = _git(root, "for-each-ref", "--format=%(refname)", *kinds)
     for ref in listed.decode().splitlines():
@@ -307,8 +327,8 @@ def _stashed(root: Path) -> None:
         for tree in (commit, *parents[1:]):
             if lost := _lost(root, tree):
                 raise ValueError(
-                    f"stash@{{{number}}}: its start record {lost[0]} isn't on disk here, "
-                    "byte for byte, so bring it back first "
+                    f"stash@{{{number}}}: its start record {_printed(lost[0])} isn't "
+                    "on disk here, byte for byte, so bring it back first "
                     f"(git stash apply stash@{{{number}}})"
                 )
 
@@ -369,7 +389,8 @@ def _is_blob(raw: bytes, blob: str) -> bool:
 
 def _in_worktrees(root: Path) -> None:
     """Refuse a start record that another worktree has and this checkout's disk
-    doesn't, and a folder or a file there that can't be read.
+    doesn't, and a folder or a file there that can't be read. Any other file there is
+    refused too, but only one that can't be a record is called one to delete.
 
     Only a folder that isn't there is passed over, whatever Git calls the worktree:
     one that it can't read is `prunable` too."""
@@ -380,11 +401,19 @@ def _in_worktrees(root: Path) -> None:
         other = Path(path)
         for name in _others(root, other):
             place = (STARTS / name).as_posix()
-            if _there(other, place) != read_below(root.resolve(), place):
+            raw = _there(other, place)
+            if raw == read_below(root.resolve(), place):
+                continue
+            if _NAME.fullmatch(name) is None and _parsed(raw) is None:
                 raise ValueError(
-                    f"worktree {other}: its start record {place} isn't on disk here, "
-                    "byte for byte, so bring it here first"
+                    f"worktree {other}: {_printed(place)} is no start record, and its "
+                    "folder holds nothing but start records, so this file can be "
+                    "deleted there"
                 )
+            raise ValueError(
+                f"worktree {other}: its start record {_printed(place)} isn't on disk "
+                "here, byte for byte, so bring it here first"
+            )
 
 
 def _others(root: Path, other: Path) -> list[str]:
@@ -404,7 +433,7 @@ def _there(other: Path, place: str) -> bytes:
     raw = read_below(other.resolve(), place)
     if isinstance(raw, bytes):
         return raw
-    raise ValueError(f"worktree {other}: its {place} can't be read")
+    raise ValueError(f"worktree {other}: its {_printed(place)} can't be read")
 
 
 def _shown(root: Path, out: Path) -> None:
