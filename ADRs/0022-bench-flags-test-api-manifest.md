@@ -402,8 +402,9 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 - **What stays open,** because nothing is left that tells a lost entry from a dropped one:
   - There is no `refs/stash`, and the log is empty or gone. Dropping, popping or clearing the last entry leaves neither file.
   - The ref is back at an older entry in `packed-refs`, and the log lost its newest line whole. The two agree again.
+  - The ref is whole and the log was emptied, as when the reflogs expire. Only the newest entry is seen.
   - A newer stash has covered the damage, or someone changed Git's files by hand.
-- `git fsck` still names the commit of an entry that only the first two lost. It names every dropped entry too, so it is a step of the repair and no check of the guard.
+- `git fsck` still names the commit of an entry that one of the first three lost or, when the commit is missing too, its parts. It names every dropped entry too, so it is a step of the repair and no check of the guard.
 - Turned down: a third refusal, for an empty log with no `refs/stash`. No ordinary command that was tried leaves that state, but the same loss with no log at all would pass anyway.
 
 ### Objects that were replaced
@@ -415,8 +416,8 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 ### What a refusal prints
 
 - **A file's name from `bench/results/starts/` is printed as it is only when it is plain:** ASCII letters, digits, `.`, `_`, `-` and `/`. Any other is in quotes, with escapes (Python's `ascii()`), since a name can hold what a terminal obeys. A space or a letter such as `é` is enough. No start record has such a name, and the quotes keep the name apart from the message.
-  - A worktree's own path, and the name of a tracked file that Git was told to hide, are printed as before.
   - The name of a branch or a tag is printed the same way. Git refuses ASCII's control characters in one and allows U+009B, which some terminals obey.
+  - A worktree's own path, and the name of a tracked file that Git was told to hide, are printed as before.
 - **A stray file in another worktree's folder is still refused,** and the message now says that it can be deleted there. It said "bring it here first" of a `.DS_Store`.
   - A file with a start record's name keeps the old message, whatever it holds. So does one that holds a whole start record under any name. Either could be the only copy.
   - In a stash entry, in `HEAD` and in this checkout's own folder, only the name's printing changed.
@@ -429,7 +430,8 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 - **The ref's own entry is stored first,** so that it is back whatever stops the steps next.
 - **The log's first column is read too.** Each line starts with the commit of the entry before it, and `git fsck` counts that as in use. So it says nothing of an entry whose own line was damaged when a newer line follows.
 - **Every entry that `git fsck` names is stored, dropped ones included.** The cost is a few extra entries, and perhaps a refusal for an old record that has to be looked at.
-- **An entry whose own commit is lost** can still give its record back, because its untracked files and its index are commits of their own.
+- **An entry whose own commit is lost** can still give its record back, because its untracked files and its index are commits of their own. The steps look for those every time: when the entry's line in the log is lost too, `git fsck` can list them and say nothing else of the entry. An entry that is there leads to both, so they are never listed for one.
+- **A record that comes back is compared byte for byte,** and another file of its name is kept in the copy. Two whole records of one name are two starts, and the guard can see only one of them.
 - **The commands run with `LC_ALL=C`.** `git fsck` translates the words that the steps look for, and macOS's `cut` stops at a line that ends inside a letter.
 - **A test types the README's own commands** on damaged lists, with the guard as the judge (`RepairTests`). It fails when either of the two changes alone.
 - After a repair, `stash@{N}` can show one entry and delete another, so the steps go by commits.

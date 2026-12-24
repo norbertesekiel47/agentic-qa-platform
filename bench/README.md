@@ -337,12 +337,12 @@ What every run refuses comes next, except a missing key, which is found first of
    cp .git/logs/refs/stash <copy>/log
    cp .git/packed-refs <copy>/packed-refs
    ```
-3. **Clean the log,** if there is one. The first command shows the lines that Git can't read, such as one of NULs or a last one cut short. The second writes the log again without them, from the copy. It keeps a line that was cut short only in its message, and gives it its newline back.
+3. **Clean the log,** if there is one. The first command shows the lines that Git can't read, such as one of NULs or a last one cut short. The second writes the log again without them, from the copy. It keeps a line that was cut short only in its message, and gives it its newline back. If the second says that there is no such file, `<copy>` was mistyped and the log is empty now: type it again.
    ```bash
    grep -avE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' <copy>/log | cat -v
    grep -aE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' <copy>/log > .git/logs/refs/stash
    ```
-4. **Note what may be lost.** These commands only look. Note the commits that they print, in this order:
+4. **Note what may be lost:** the commits that these commands print, in this order:
    - the commit that `refs/stash` names, when that is an entry. If it isn't, this prints an error or nothing:
      ```bash
      git rev-list --no-walk --min-parents=2 refs/stash
@@ -351,27 +351,37 @@ What every run refuses comes next, except a missing key, which is found first of
      ```bash
      awk '{old[$1]; new[$2]} END {for (id in old) if (!(id in new) && id !~ /^0+$/) print id}' .git/logs/refs/stash
      ```
-   - each commit that nothing leads to and whose subject starts with `WIP on` or `On`, oldest first, with its date. Some may have been dropped on purpose. The two can't be told apart, and an entry too many does no harm:
+   - each commit that nothing leads to and that a stash made, oldest first, with its date and subject:
      ```bash
-     git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reverse --no-walk --stdin --format='%H %cI %s' | grep -aE '^[^ ]+ [^ ]+ (WIP on|On) '
+     git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reverse --no-walk --stdin --format='%H %cI %s' | grep -aE '^[^ ]+ [^ ]+ (WIP on|On|untracked files on|index on) ' | cat -v
+     ```
+     `WIP on` and `On` are entries. Some may have been dropped on purpose. The two can't be told apart, and an entry too many does no harm.
+
+     `untracked files on` and `index on` are what is left of an entry whose own commit is missing, whatever else `git fsck` says. Don't note one of these, but bring back every start record in it that isn't here, byte for byte. The first command lists its records. The third prints nothing when a record is here. When it prints anything, type the last two, which keep another file of that name in `<copy>`. If that one is a whole record too, the app was started twice and the guard sees one of the two, so keep both:
+     ```bash
+     git ls-tree -r --name-only <commit> bench/results/starts/
+     mkdir -p bench/results/starts
+     git show <commit>:<path> | cmp - <path>
+     mv <path> <copy>/
+     git show <commit>:<path> > <path>
      ```
 
-   When `git fsck` also says `invalid reflog entry` with a commit, or stops at an object, first follow *An entry whose own commit is missing*, below. `invalid sha1 pointer` with nothing but zeros is only the broken ref.
-5. **When there is nothing to note,** note the commit in the second column of the log's last line. When the log has no line either, Git can find no entry any more, and step 7 only deletes.
-   ```bash
-   tail -n 1 .git/logs/refs/stash | cut -d ' ' -f 2
-   ```
-6. **Check that each noted commit can be stored:** it can be read, and it has a second parent. This prints it when both hold. Leave out one that it doesn't print, since that is no entry. `bad object` means that the commit is missing (below).
+   When `git fsck` stops at an object, or says `invalid reflog entry` or `invalid sha1 pointer` with a commit, follow *An entry whose own commit is missing*, below. `invalid sha1 pointer` with nothing but zeros is only the broken ref.
+5. **Check that each noted commit can be stored:** it can be read, and it has a second parent. This prints it when both hold. Leave out one that it doesn't print, since that is no entry. `bad object` means that the commit is missing (below).
    ```bash
    git rev-list --no-walk --min-parents=2 <commit>
    ```
-7. **Only then delete the ref,** which is the file `.git/refs/stash`, the line in `.git/packed-refs` that ends with `refs/stash`, or both. At once store each noted commit, the ref's own first, so that it is back whatever stops you next. The ref has to go before that: storing the commit that it names changes nothing, and storing another one drops that entry when the log lacks it. `sed` leaves the old file as `.git/packed-refs.bak`.
+6. **When no commit is left,** note the one in the second column of the log's last line. When the log has no line either, Git can find no entry any more, and step 7 only deletes.
+   ```bash
+   tail -n 1 .git/logs/refs/stash | cut -d ' ' -f 2
+   ```
+7. **Only then delete the ref,** which is the file `.git/refs/stash`, the line in `.git/packed-refs` that ends with `refs/stash`, or both. At once store each commit that is left, the ref's own first, so that it is back whatever stops you next. The ref has to go before that: storing the commit that it names changes nothing, and storing another one drops that entry when the log lacks it. `sed` leaves the old file as `.git/packed-refs.bak`. When `git stash store` says that `.git/refs/stash.lock` exists, a power cut left that file: delete it, and store the commit again.
    ```bash
    rm .git/refs/stash
    sed -i.bak '/ refs\/stash$/d' .git/packed-refs
    git stash store <commit>
    ```
-8. **Check the result.** The first command has to list every commit that you noted and every one that the second prints. If it doesn't, or if anything stopped you on the way, begin again at step 1 with a new `<copy>`: `git fsck` then names what the ref and the log no longer do.
+8. **Check the result.** The first command has to list every commit that you stored and every one that the second prints. If it doesn't, or if anything stopped you on the way, begin again at step 1 with a new `<copy>`: `git fsck` then names what the ref and the log no longer do.
    ```bash
    git rev-list -g refs/stash
    cut -d ' ' -f 2 .git/logs/refs/stash
@@ -379,23 +389,16 @@ What every run refuses comes next, except a missing key, which is found first of
 
 From then on, give `git stash apply` a commit from that first list, and never use `git stash pop` or `git stash drop` with `stash@{N}`: it can show one entry and delete another. The guard's `stash@{N}` is line N of the list, counted from 0.
 
-*An entry whose own commit is missing.* Get the object `.git/objects/<first two digits>/<the rest>` back from a copy of the repository, such as a backup, and go on. A clone has no stash. When no copy has it, the entry is lost, but its untracked files and its index are commits of their own, and a start record can be in either:
-- An object file that is empty stops `git fsck`, which then names it. Move it out of the way first. `<object>` is its place below `.git/objects/`:
+*An entry whose own commit is missing.* Get the object `.git/objects/<first two digits>/<the rest>` back from a copy of the repository, such as a backup, and type step 4's commands again. A clone has no stash. When no copy has it, the entry is lost, but its untracked files and its index are commits of their own, so step 4 can still find a start record in them:
+- An object file that is empty stops `git fsck`, which then names it. Move it out of the way. `<object>` is its place below `.git/objects/`:
   ```bash
   mv .git/objects/<object> <copy>/
   ```
-- After step 3, look at each commit that nothing leads to and whose subject starts with `untracked files on` or `index on`. Bring back every start record in it that isn't here:
-  ```bash
-  git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reverse --no-walk --stdin --format='%H %cI %s' | grep -aE '^[^ ]+ [^ ]+ (untracked files|index) on '
-  git ls-tree -r --name-only <commit> bench/results/starts/
-  mkdir -p bench/results/starts
-  git show <commit>:<path> > <path>
-  ```
-- Then take the entry's own line out of the log, and go on with step 4:
+- Take the entry's own line out of the log, if it is there, and type step 4's commands again:
   ```bash
   sed '/^[0-9a-f]* <commit> /d' .git/logs/refs/stash > <copy>/left && cp <copy>/left .git/logs/refs/stash
   ```
-  `git fsck` and step 4 can go on naming the commit, because the next line still starts with it. That is no entry any more, so leave it out at step 6.
+  They can go on naming the commit, because `refs/stash` or the log's next line still does. That is no entry any more, so go on, and leave it out at step 5.
 
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
 
@@ -408,8 +411,8 @@ From then on, give `git stash apply` a commit from that first list, and never us
 **What the guard can't see:**
 - a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet. It reports none when both clones hold the same record, as after a copy of the whole checkout;
 - a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
-- a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
-- a stash entry that a power cut lost so that neither `refs/stash` nor its log names it any more. Either there is no `refs/stash` and the log is empty or gone, or the ref is back at an older entry in `packed-refs` and the log lost its newest line whole. Nothing that is left tells such an entry from one that was dropped. `git fsck` still names its commit, until Git clears it away;
+- a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest, and what `git rebase --autostash` put away, until the rebase ends;
+- a stash entry that a power cut lost so that neither `refs/stash` nor its log names it any more. There is no `refs/stash` and the log is empty or gone, or the log alone was emptied, which leaves only the newest entry, or the ref is back at an older entry in `packed-refs` and the log lost its newest line whole. Nothing that is left tells such an entry from one that was dropped. Until Git clears it away, `git fsck` still names its commit or, when that is missing too, its parts (step 4 of the repair);
 - damage to the stash list that a newer stash has covered: two lines of the log that ran into one, or a newest line that was lost;
 - a whole line that was taken out of the stash's log by hand, or a graft file (`.git/info/grafts`) or a `.git/shallow` that was written by hand;
 - a start record that was committed on a detached `HEAD` and that no branch, remote-tracking branch or tag has, once another commit is checked out;
