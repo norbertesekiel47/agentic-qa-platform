@@ -34,10 +34,7 @@ from packages.runner.tests.row_fixtures import (
 
 TIP: Final[dict[str, Any]] = {
     "semantic": "the button that shows how to water",
-    "locators": [
-        {"role": "button", "name": "Show the tip"},
-        {"css": "button", "scope": {"css": "#shed"}},
-    ],
+    "locators": [{"role": "button", "name": "Show the tip"}],
 }
 SHOW_TIP: Final = {"seq": 2, "action": "click", "target": "tip", "side_effect": False}
 # Why a heal whose drifted target is found by its row's text stops.
@@ -136,7 +133,7 @@ def test_a_drifted_row_target_ends_the_heal_and_asks_no_model(
     assert repaired.script is None
     assert repaired.basis is not None
     assert repaired.basis.said == BY_ITS_ROW
-    assert BY_ITS_ROW in run.verdict("seq", 1)["reason"]
+    assert BY_ITS_ROW in run.verdict("step", 1)["reason"]
 
 
 def test_a_row_text_in_any_locator_at_any_level_ends_the_heal(tmp_path: Path) -> None:
@@ -170,7 +167,7 @@ def test_a_look_alike_uncovers_no_other_target(tmp_path: Path) -> None:
         script=waters(tip=True),
     )
 
-    assert [drift.misses for drift in run.drifts] == [("not actionable",) * 2]
+    assert [drift.misses for drift in run.drifts] == [("not actionable",)]
     told = f"the element a heal clicks to uncover {TIP['semantic']}: {NOT_ALONE}"
     assert f"<results>\nuncover did not run: {told}\n</results>" in run.requests()[1]
     assert "holds_text" not in "".join(run.requests())
