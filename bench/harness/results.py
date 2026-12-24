@@ -2,34 +2,41 @@
 from it alone (#374; TESTING.md §5, ADR-0015).
 
 It reads each run's report.json, scores its receipts again, and computes every figure
-with metrics.py. It starts nothing: no Docker, no browser and no model.
+with metrics.py. The flake, replay times and strict replay cost come from flake.py's
+reports, one for each app (#454). It starts nothing: no Docker, no browser, no model.
 bench/README.md, *Results files*, has the JSON's keys. A refusal is a ValueError that
 names a file, an app or a field, never a value.
 
-Run: uv run python bench/harness/results.py write DIR [DIR ...] [--root DIR]
+Run: uv run python bench/harness/results.py write DIR [DIR ...] [--flake DIR ...]
+     [--root DIR]
      uv run python bench/harness/results.py table FILE.json
 """
 
 import argparse
 import json
 import sys
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
+import flake_report
 import manifest
 import metrics
+import roster
 import run_report
 import starts
 from aqa_core.spec import InvariantName, canonical_hash
+from aqa_runner.replay_result import Outcome
 from manifest import Case
-from metrics import BenignCase, BugCase, Count, Rate
+from metrics import BenignCase, BugCase, Count, Rate, SpecReplays
 from pilot import _sha256
 from pilot_report import write_once
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from results_table import file_name, render
+from roster import Roster
 from run_inputs import split_cases
 from run_report import Json, Record, Why, usd
 from scoring import (
@@ -56,9 +63,9 @@ NO_CHANGE: Final = "There was no harmless change to repair"
 NO_CLEAN_RUN: Final = "No spec ran on the clean app"
 NO_OTHER_SPEC: Final = "No other spec gave an answer"
 NO_MODEL_CALL: Final = "No run that ended called a paid model"
-NO_FLAKE: Final = "Repeated replays aren't measured yet (#375)"
-NO_TIME: Final = "Replay time isn't measured yet (#375)"
-NO_REPLAY_COST: Final = "The cost of a plain replay isn't measured yet (#375)"
+NO_FLAKE_REPORT: Final = "No flake report was given"
+NO_SPEC_PASSED: Final = "No spec passed even once"
+NO_SAMPLE_PASSED: Final = "No sample passed"
 NO_VERIFIED: Final = "The checks that a model makes aren't measured yet (#393)"
 
 
@@ -71,6 +78,8 @@ type Input = Annotated[
     str, Field(pattern=r"^(manifest|(spec|script):[a-z0-9]+(-[a-z0-9]+)*)$")
 ]
 type Usd = Annotated[Decimal, Field(ge=0)]
+# Not `Literal[0]`, which takes `false` and 0.0 even in a strict model.
+type Zero = Annotated[int, Field(ge=0, le=0)]
 
 
 class _Read(BaseModel):
@@ -149,6 +158,7 @@ class Report(_Read):
     app: Name
     split: Literal["dev", "test"]
     commit: Commit
+    tree: Commit
     partial: Literal[False]
     cases: Selected
     specs: Specs
@@ -170,6 +180,53 @@ class Report(_Read):
     ended_at: Stamp
 
 
+class Replay(_Read):
+    """A flake run's receipt. What it has to hold besides its types is for
+    `flake_report.figures` to say."""
+
+    kind: str
+    round: int
+    spec: Name
+    outcome: Outcome
+    seconds: Annotated[float, Field(allow_inf_nan=False)]
+    wall_seconds: Annotated[float, Field(allow_inf_nan=False)]
+    clients_built: object
+    digest: Hash
+
+
+class Designated(_Read):
+    spec: Name
+    steps: int
+
+
+class FlakeReport(_Read):
+    """What the report of a full flake run that completed and exits 0 says of itself.
+    A digest covers a receipt alone, so all the rest is the report's own word."""
+
+    schema_version: Literal[1]
+    kind: Literal["flake"]
+    app: Name
+    commit: Commit
+    tree: Commit
+    diagnostic: Literal[False]
+    repeat: int
+    timing_samples: int
+    specs: Selected
+    ten_step_specs: list[Designated]
+    hashes: dict[Input, Hash]
+    machine: Machine
+    runs: list[Replay]
+    unfinished: None
+    clients_built: Zero
+    figures: object
+    completed: Literal[True]
+    stops: Annotated[list[object], Field(max_length=0)]
+    source_unchanged: Literal[True]
+    exit: Zero
+    commands: Annotated[list[str], Field(min_length=1, max_length=1)]
+    ended_at: Stamp
+
+
 def intact(receipt: Json) -> bool:
     """Whether `receipt` still has the digest it was written with."""
     rest = {name: value for name, value in receipt.items() if name != "digest"}
@@ -180,15 +237,18 @@ def intact(receipt: Json) -> bool:
 
 
 @dataclass(frozen=True)
-class Given:
+class Given[R: (Report, FlakeReport)]:
     """One report as it was read: its file, all it holds, and what is used of it."""
 
     path: Path
     document: dict[str, Any]
-    report: Report
+    report: R
 
 
-def _read(folder: Path) -> Given:
+def _read[R: (Report, FlakeReport)](
+    folder: Path, model: type[R], what: str
+) -> Given[R]:
+    """The report of `what` in `folder`, each of its receipts intact."""
     path = folder / "report.json"
     try:
         raw = path.read_bytes()
@@ -196,7 +256,7 @@ def _read(folder: Path) -> Given:
     except (OSError, ValueError, RecursionError):
         raise ValueError(f"{path}: can't be read") from None
     try:
-        report = Report.model_validate_json(raw)
+        report = model.model_validate_json(raw)
     except ValidationError as error:
         # Its message quotes what it was given, so only our own fields leave here.
         wrong = {str(each["loc"][0]) for each in error.errors() if each["loc"]}
@@ -206,7 +266,7 @@ def _read(folder: Path) -> Given:
                 raise ValueError(f"{path}: runs.{place}: digest: not its receipt's")
         return Given(path, document, report)
     names = ", ".join(sorted(wrong)) or "all of it"
-    raise ValueError(f"{path}: {names}: not what a full run that completed has")
+    raise ValueError(f"{path}: {names}: not what a full {what} that completed has")
 
 
 # A pair: its case, None on the clean app, and its spec.
@@ -233,7 +293,9 @@ class AppRun:
         return self.report.app
 
 
-def _judged(given: Given, cases: tuple[Case, ...], start: StartRecord | None) -> AppRun:
+def _judged(
+    given: Given[Report], cases: tuple[Case, ...], start: StartRecord | None
+) -> AppRun:
     """The run in `given`, scored again from its receipts alone."""
     path, report = given.path, given.report
     if report.cases.selected != [case.id for case in cases]:
@@ -294,7 +356,7 @@ def _pairs(
     return listed
 
 
-def _together(given: Sequence[Given]) -> None:
+def _together(given: Sequence[Given[Report]]) -> None:
     """Refuse reports that one file can't hold."""
     first = given[0]
     for each in given[1:]:
@@ -313,11 +375,11 @@ def _together(given: Sequence[Given]) -> None:
         seen.add(each.report.app)
 
 
-def _manifest_hash(given: Given) -> str | None:
+def _manifest_hash(given: Given[Report]) -> str | None:
     return given.report.hashes.get("manifest")
 
 
-def _start(given: Given, records: Iterable[StartRecord]) -> StartRecord:
+def _start(given: Given[Report], records: Iterable[StartRecord]) -> StartRecord:
     """The start record of a test-split run, on a source that stayed as it was."""
     if not given.report.source_unchanged:
         raise ValueError(
@@ -329,9 +391,73 @@ def _start(given: Given, records: Iterable[StartRecord]) -> StartRecord:
     return record
 
 
-def gathered(root: Path, folders: Sequence[Path]) -> Json:
-    """The results file of the runs in `folders`, one for each app."""
-    given = sorted(map(_read, folders), key=lambda each: each.report.app)
+@dataclass(frozen=True)
+class FlakeRun:
+    """One app's flake report, with each spec's replays and the figures that its plan
+    and its receipts give."""
+
+    report: FlakeReport
+    replays: list[SpecReplays]
+    figures: dict[str, Any]
+
+
+def _flake_runs(
+    root: Path, given: Iterable[Given[Report]], folders: Iterable[Path]
+) -> list[FlakeRun]:
+    """The flake runs in `folders`, by app: none, or exactly one for each app that has
+    a split run in `given`. A figure over some of the apps would read as the whole."""
+    reports = [_read(folder, FlakeReport, "flake run") for folder in folders]
+    if not reports:
+        return []
+    splits = {each.report.app: each for each in given}
+    count = Counter(each.report.app for each in reports)
+    for app in sorted({*splits, *count}):
+        for wrong, what in (
+            (app not in splits, "given a flake report and no split run"),
+            (count[app] > 1, "given more than one flake report"),
+            (not count[app], "given no flake report, where another app has one"),
+        ):
+            if wrong:
+                raise ValueError(f"{app}: {what}")
+    planned = roster.load(root)
+    reports.sort(key=lambda each: each.report.app)
+    return [_recounted(each, splits[each.report.app], planned) for each in reports]
+
+
+def _recounted(
+    given: Given[FlakeReport], split: Given[Report], planned: Roster
+) -> FlakeRun:
+    """The flake run in `given`, once its report says that it is a full one of the split
+    run's source, which doesn't prove it: an edited report can say so too. Its figures
+    are computed from its plan and its receipts, and none of its own is used."""
+    path, report = given.path, given.report
+    for name in ("commit", "tree", "hashes"):
+        if getattr(report, name) != getattr(split.report, name):
+            raise ValueError(f"{path}: {name}: not that of {split.path}")
+    timed = [each.spec for each in report.ten_step_specs]
+    for name, ours, rows in (
+        ("specs", report.specs.selected, planned.specs),
+        ("ten_step_specs", timed, planned.ten_step_specs),
+    ):
+        listed = {str(app): sorted(specs) for app, specs in rows.items()}
+        # An app that the roster lacks has no list, not even an empty one.
+        if ours != listed.get(report.app):
+            raise ValueError(f"{path}: {name}: not the roster's, each once in ID order")
+    plan = report.model_dump()
+    try:
+        figures = flake_report.figures(plan, plan["runs"])
+    except ValueError as error:  # a fixed sentence, which names a field
+        raise ValueError(f"{path}: {error}") from None
+    if json.loads(json.dumps(figures)) != given.document["figures"]:
+        raise ValueError(f"{path}: figures: not what its plan and its receipts give")
+    return FlakeRun(report, flake_report.spec_replays(plan, plan["runs"]), figures)
+
+
+def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Json:
+    """The results file of the runs in `folders`, one for each app, and of the flake
+    runs in `flakes`, one for each of those apps or none."""
+    reports = [_read(folder, Report, "run") for folder in folders]
+    given = sorted(reports, key=lambda each: each.report.app)
     _together(given)
     if _manifest_hash(given[0]) != _sha256(root / manifest.MANIFEST):
         raise ValueError(f"{manifest.MANIFEST}: not the one these runs were made with")
@@ -359,10 +485,20 @@ def gathered(root: Path, folders: Sequence[Path]) -> Json:
         )
     for each in given:
         _adds_up(each)
-    return _document(runs, missing, records)
+    repeated = _flake_runs(root, given, flakes)
+    document = _document(runs, missing, records)
+    if repeated:
+        document["figures"] |= _repeated_figures(repeated)
+        document["flake_runs"] = {
+            each.report.app: each.report.model_dump(
+                include={"commands", "machine", "ended_at"}
+            )
+            for each in repeated
+        }
+    return document
 
 
-def _adds_up(given: Given) -> None:
+def _adds_up(given: Given[Report]) -> None:
     """Refuse a report whose own account of its commands and stops can't be true."""
     report = given.report
     numbers = [each.number for each in report.runs]
@@ -396,7 +532,8 @@ def _adds_up(given: Given) -> None:
 
 def _document(
     runs: Sequence[AppRun], missing: Sequence[str], records: Iterable[StartRecord]
-) -> Json:
+) -> dict[str, Any]:
+    """All of the file but what flake reports fill in."""
     first = runs[0].report
     return {
         "schema_version": SCHEMA_VERSION,
@@ -416,9 +553,9 @@ def _document(
             "total": _figures(runs),
             "by_app": {run.app: _figures([run]) for run in runs},
             "by_category": _by_category(runs),
-            "flake": _unmeasured(NO_FLAKE),
-            "replay_time": _unmeasured(NO_TIME),
-            "strict_replay_cost": _unmeasured(NO_REPLAY_COST),
+            "flake": _unmeasured(NO_FLAKE_REPORT),
+            "replay_time": _unmeasured(NO_FLAKE_REPORT),
+            "strict_replay_cost": _unmeasured(NO_FLAKE_REPORT),
         },
         "verified": _unmeasured(NO_VERIFIED),
         "pairs": [{"app": run.app, **pair} for run in runs for pair in run.pairs],
@@ -514,6 +651,54 @@ def _median_cost(runs: Sequence[AppRun]) -> Json:
     }
 
 
+def _repeated_figures(runs: Sequence[FlakeRun]) -> Json:
+    """The figures of the repeated replays: flake over every app's specs together, and
+    each designated spec's times apart. `$0` is what the watch saw in each replay."""
+    found = metrics.flake([each for run in runs for each in run.replays])
+    flaky = [
+        {"app": run.report.app, "spec": spec}
+        for run in runs
+        for spec in run.figures["flake"]["flaky"]
+    ]
+    return {
+        "flake": {
+            "measured": True,
+            "pooled": _figure(found.pooled, NO_SPEC_PASSED),
+            "incidence": _figure(found.incidence, NO_SPEC_PASSED),
+            "broken": [
+                {"app": each.app, "spec": each.spec_id} for each in found.broken
+            ],
+            "flaky": flaky,
+        },
+        "replay_time": {
+            "measured": True,
+            "specs": [
+                {"app": run.report.app}
+                | timed
+                | {kind: _samples(timed[kind]) for kind in flake_report.TIMED}
+                for run in runs
+                for timed in run.figures["replay_time"]
+            ],
+        },
+        "strict_replay_cost": {
+            "measured": True,
+            "usd": "0",
+            "clients_built": 0,
+            "replays": sum(len(run.report.runs) for run in runs),
+        },
+    }
+
+
+def _samples(found: Mapping[str, Any]) -> Json:
+    """One spec's samples of one kind, where a time that no sample gave says so."""
+    return {**found} | {
+        name: {"measured": True, **found[name]}
+        if found[name]
+        else _unmeasured(NO_SAMPLE_PASSED)
+        for name in ("seconds", "wall_seconds")
+    }
+
+
 def _place(run: AppRun, case: str | None, spec: str) -> Json:
     return {"app": run.app, "case": case, "spec": spec}
 
@@ -595,15 +780,19 @@ def _miss(run: AppRun, case_id: str | None, spec: str) -> Json:
     }
 
 
-def write(root: Path, folders: Sequence[Path]) -> Path:
-    """Write the results file of the runs in `folders`, and its Markdown: the JSON's
-    path. Neither replaces a file, and neither is left without the other."""
-    document = gathered(root, folders)
+def write(root: Path, folders: Sequence[Path], flakes: Sequence[Path] = ()) -> Path:
+    """Write the results file of the runs in `folders` and the flake runs in `flakes`,
+    and its Markdown: the JSON's path. Neither replaces a file, and neither is left
+    without the other."""
+    document = gathered(root, folders, flakes)
     path = root / RESULTS / f"{file_name(document)}.json"
     both = path, path.with_suffix(".md")
     for each in both:
         if each.exists():
-            raise ValueError(f"{each}: exists")
+            raise ValueError(
+                f"{each}: exists, and no option replaces or adds to it. So flake "
+                "reports have to be given when it is first written"
+            )
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         write_once(path, document)
@@ -638,6 +827,14 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument(
         "folders", type=Path, nargs="+", metavar="DIR", help="run.py's --out"
     )
+    one.add_argument(
+        "--flake",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="flake.py's --out: give none, or one for each app",
+    )
     one.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
     again = commands.add_parser("table", help="write the Markdown again from the JSON")
     again.add_argument("file", type=Path, metavar="FILE.json")
@@ -648,11 +845,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "write":
-            path = write(args.root, args.folders)
+            path = write(args.root, args.folders, args.flake)
         else:
             path = args.file
             write_table(path)
-    except (ValueError, OSError, manifest.ManifestError) as error:
+    except (ValueError, OSError, manifest.ManifestError, roster.RosterError) as error:
         # Any error but our own can quote what a file holds.
         shown = str(error) if type(error) is ValueError else type(error).__name__
         print(f"error: {shown}", file=sys.stderr)

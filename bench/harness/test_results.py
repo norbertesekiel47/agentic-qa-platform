@@ -1,7 +1,7 @@
-"""Tests for results.py: finished runs' reports in, one results file out (#374).
+"""Tests for results.py: finished runs' reports in, one results file out (#374, #454).
 
-Each report is what run.py writes, over a throwaway repository with two apps and
-faked Docker, runs and model client.
+Each report is what run.py or flake.py writes, over a throwaway repository with two
+apps and faked Docker, runs, replays, roster and model client.
 
 Run: uv run pytest bench/harness/test_results.py
 """
@@ -10,7 +10,7 @@ import asyncio
 import json
 import shutil
 import unittest
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
@@ -19,19 +19,44 @@ from typing import Any, NoReturn
 from unittest.mock import patch
 
 import flags
+import flake
+import flake_report
 import manifest
 import metrics
 import results
 import starts
 from aqa_core.spec import canonical_hash
+from flake import Tools
+from metrics import SpecReplays
+from pilot import ReadSource
+from roster import RosterError
+from test_flake import End as Ended
+from test_flake import FakeReplays, planned
 from test_pilot import case
-from test_run import FOUND, HEALED, LOST, End, FakeRuns, ctrl_c, step
+from test_pilot_replay import SEND
+from test_run import (
+    FOUND,
+    HEALED,
+    LOST,
+    MACHINE,
+    End,
+    FakeRuns,
+    KeyedDocker,
+    ctrl_c,
+    raising,
+    step,
+)
 from test_run_test_split import GuardTestCase
 
 BENIGN, BUG, OTHER = "conduit-benign-001", "conduit-bug-001", "conduit-bug-002"
 BUSY = step(0, None) + step(0, "timeout")
 CUT = End(spends=("0.50",), error=asyncio.CancelledError())
 type Ends = dict[tuple[str, str], list[End]]
+# The designated specs of each app. How a replay ends, by its kind, round and spec.
+TIMED = {"conduit": ("alpha", "beta"), "shop": ("beta",)}
+type Endings = Mapping[tuple[str, int, str], Ended]
+# What is said of a flake report's fields, after their names.
+UNFIT = "not what a full flake run that completed has"
 # A run of Conduit with one of each kind of miss.
 MISSES: Ends = {
     ("", "beta"): [FOUND],
@@ -39,6 +64,16 @@ MISSES: Ends = {
     ("bug1", "alpha"): [FOUND],
     ("bug2", "beta"): [End("inconclusive", journal=BUSY)],
 }
+
+
+def number(app: str, kind: str, round_: int, spec: str) -> int:
+    """The number of the replay of `kind` that `spec` has in round `round_` of a full
+    run of `app`."""
+    timed = TIMED[app]
+    if kind == "flake":
+        return 10 * len(timed) + 2 * round_ - (spec == "alpha")
+    before = 2 * len(timed) * (round_ - 1) + 2 * timed.index(spec)
+    return before + (1 if kind == "cold" else 2)
 
 
 class StoryRuns(FakeRuns):
@@ -64,6 +99,11 @@ class ResultsTestCase(GuardTestCase):
         self.bench.cases["shop-bug-002"] = extra
         self.bench.freeze()
         self.count = 0
+        row = planned().specs["conduit"]
+        self.roster = planned().model_copy(
+            update={"specs": dict.fromkeys(TIMED, row), "ten_step_specs": TIMED}
+        )
+        self.enterContext(patch("roster.load", lambda _root: self.roster))
 
     def finish(
         self,
@@ -83,24 +123,52 @@ class ResultsTestCase(GuardTestCase):
         self.assertEqual(code, 0, shown)
         return self.out
 
+    def flaked(
+        self,
+        app: str = "conduit",
+        ends: Endings | None = None,
+        *extra: str,
+        code: int = 0,
+        source: ReadSource = starts.read_source,
+    ) -> Path:
+        """The folder of a flake run of `app`, which exits `code`. A replay that
+        `ends` doesn't name passes."""
+        self.count += 1
+        out = self.root / ".scratch" / f"flake-{self.count}"
+        docker = KeyedDocker()
+        replays = FakeReplays(docker)
+        replays.ends = {number(app, *at): end for at, end in (ends or {}).items()}
+        tools = Tools(docker, source, replays, lambda: MACHINE, lambda _: self.roster)
+        argv = [app, "--out", str(out.relative_to(self.root)), *extra]
+        shown = StringIO()
+        with (
+            patch("sys.argv", ["bench/harness/flake.py"]),
+            redirect_stdout(shown),
+            redirect_stderr(shown),
+        ):
+            ended = flake.main(argv, self.root, tools)
+        self.assertEqual(ended, code, shown.getvalue())
+        return out
+
     def main(self, *argv: str) -> tuple[int, str]:
         shown = StringIO()
         with redirect_stdout(shown), redirect_stderr(shown):
             code = results.main(argv)
         return code, shown.getvalue()
 
-    def write(self, *folders: Path) -> tuple[int, str]:
+    def write(self, *folders: Path, flakes: Iterable[Path] = ()) -> tuple[int, str]:
         names = [str(folder) for folder in folders]
+        names += [part for each in flakes for part in ("--flake", str(each))]
         return self.main("write", *names, "--root", str(self.root))
 
     def files(self) -> list[Path]:
         return sorted((self.root / "bench" / "results").glob("*.*"))
 
-    def written(self, *folders: Path) -> Any:
+    def written(self, *folders: Path, flakes: Iterable[Path] = ()) -> Any:
         """The one results JSON there is once `write` has taken `folders`."""
         for path in self.files():
             path.unlink()
-        code, shown = self.write(*folders)
+        code, shown = self.write(*folders, flakes=flakes)
         self.assertEqual(code, 0, shown)
         (file, _table) = self.files()
         return json.loads(file.read_text())
@@ -651,6 +719,579 @@ def resigned(receipt: Any, **changes: object) -> None:
     receipt["digest"] = canonical_hash(receipt)
 
 
+def recounted(report: Any) -> None:
+    """Give a flake report the figures of what it then holds, whatever that is."""
+    with patch("flake_report._refuse_partial"):
+        report["figures"] = flake_report.figures(report, report["runs"])
+
+
+def remade(report: Any) -> None:
+    """`recounted`, and each receipt with its own digest."""
+    for receipt in report["runs"]:
+        resigned(receipt)
+    recounted(report)
+
+
+def failing(spec: str, rounds: Iterable[int]) -> dict[tuple[str, int, str], Ended]:
+    """`spec` doesn't pass in these rounds of the flake pass."""
+    return {("flake", n, spec): Ended("inconclusive") for n in rounds}
+
+
+class FlakeFigureTests(ResultsTestCase):
+    """What `write --flake` fills in (#454)."""
+
+    def test_both_apps_reports_give_one_set_of_figures(self) -> None:
+        """`alpha` is flaky in one app alone, and `beta` never passes in the other."""
+        ends = failing("alpha", (3, 9))
+        ends |= {("cold", n, "beta"): Ended(seconds=float(n)) for n in range(1, 6)}
+        ends["cold", 3, "beta"] = Ended("unreachable", seconds=99.0)
+        ours = self.flaked("conduit", ends)
+        theirs = self.flaked("shop", failing("beta", range(1, 21)))
+        folders = self.finish(), self.finish("shop")
+        found = self.written(*folders, flakes=[theirs, ours])
+        figures = found["figures"]
+
+        passed = (True,) * 20
+        flaky = tuple(n not in (3, 9) for n in range(1, 21))
+        together = metrics.flake(
+            [
+                SpecReplays("conduit", "alpha", flaky),
+                SpecReplays("conduit", "beta", passed),
+                SpecReplays("shop", "alpha", passed),
+                SpecReplays("shop", "beta", (False,) * 20),
+            ]
+        )
+        self.assertEqual((together.pooled.count, together.pooled.total), (2, 60))
+        self.assertEqual(
+            figures["flake"],
+            {
+                "measured": True,
+                "pooled": {"measured": True} | vars(together.pooled),
+                "incidence": {"measured": True} | vars(together.incidence),
+                "broken": [{"app": "shop", "spec": "beta"}],
+                "flaky": [{"app": "conduit", "spec": "alpha"}],
+            },
+        )
+
+        times = figures["replay_time"]
+        self.assertEqual(times.keys(), {"measured", "specs"})
+        self.assertIs(times["measured"], True)
+        self.assertEqual(
+            [(each["app"], each["spec"]) for each in times["specs"]],
+            [("conduit", "alpha"), ("conduit", "beta"), ("shop", "beta")],
+        )
+        beta = times["specs"][1]
+        cold, back = beta.pop("cold"), beta.pop("back_to_back")
+        self.assertEqual(
+            beta, {"app": "conduit", "spec": "beta", "steps": 1, "ten_steps": False}
+        )
+        self.assertEqual((cold["samples"], cold["passed"]), (5, 4))
+        good = ["passed"] * 2
+        self.assertEqual(cold["outcomes"], [*good, "unreachable", *good])
+        self.assertEqual(
+            cold["seconds"], {"measured": True, "median": 3.0, "slowest": 5.0}
+        )
+        self.assertEqual(
+            back["seconds"], {"measured": True, "median": 2.5, "slowest": 2.5}
+        )
+        report = json.loads((ours / "report.json").read_text())
+        wide = report["figures"]["replay_time"][1]["cold"]["wall_seconds"]
+        self.assertEqual(cold["wall_seconds"], {"measured": True} | wide)
+
+        self.assertEqual(
+            figures["strict_replay_cost"],
+            {"measured": True, "usd": "0", "clients_built": 0, "replays": 60 + 50},
+        )
+        self.assertEqual(found["schema_version"], 1)
+        self.assertEqual(
+            found["flake_runs"]["conduit"],
+            {name: report[name] for name in ("commands", "machine", "ended_at")},
+        )
+        self.assertEqual(found["flake_runs"].keys(), {"conduit", "shop"})
+        (command,) = found["flake_runs"]["shop"]["commands"]
+        self.assertTrue(command.startswith("bench/harness/flake.py shop --out "))
+
+    def test_the_markdown_shows_each_of_them_and_comes_from_the_json_alone(
+        self,
+    ) -> None:
+        ends = failing("alpha", (3, 9)) | failing("beta", range(1, 21))
+        ends["back_to_back", 2, "beta"] = Ended("egress_blocked")
+        ends |= {("cold", n, "alpha"): Ended(seconds=n + 0.25) for n in range(1, 6)}
+        figures = self.written(self.finish(), flakes=[self.flaked(ends=ends)])[
+            "figures"
+        ]
+        file, table = self.files()
+        first = table.read_bytes()
+        table.unlink()
+        code, shown = self.main("table", str(file))
+        self.assertEqual((code, table.read_bytes()), (0, first), shown)
+
+        text = first.decode()
+        for name in ("broken", "flaky"):
+            ((app, spec),) = (each.values() for each in figures["flake"][name])
+            self.assertIn(f"\n- {app}: {spec}\n", text)
+        for name in ("pooled", "incidence"):
+            rate = figures["flake"][name]
+            shown = f"{rate['count']} of {rate['total']} ({rate['point']:.1%})"
+            self.assertIn(f"| {shown} | at most {rate['upper']:.1%} | ", text)
+        self.assertIn("| 0 USD over 60 replays | none | ", text)
+        for timed in figures["replay_time"]["specs"]:
+            for kind in ("cold", "back_to_back"):
+                found = timed[kind]
+                (line,) = (
+                    line
+                    for line in text.splitlines()
+                    if line.startswith(f"| conduit | {timed['spec']} | ")
+                    and f" | {kind.replace('_', ' ')} | " in line
+                )
+                self.assertIn(f" | {found['passed']} of {found['samples']} | ", line)
+                for name in ("seconds", "wall_seconds"):
+                    time = found[name]
+                    self.assertIn(
+                        f"median {time['median']:.1f} s, slowest {time['slowest']:.1f} s",
+                        line,
+                    )
+        self.assertIn("| sample 2: egress_blocked |", text)
+
+    def test_with_nothing_that_passed_each_place_says_not_measured(self) -> None:
+        every = {
+            (kind, n, spec): Ended("inconclusive")
+            for kind, last in (("cold", 5), ("back_to_back", 5), ("flake", 20))
+            for n in range(1, last + 1)
+            for spec in ("alpha", "beta")
+        }
+        found = self.written(self.finish(), flakes=[self.flaked(ends=every)])["figures"]
+        for name in ("pooled", "incidence"):
+            self.assertEqual(
+                found["flake"][name],
+                {"measured": False, "reason": "No spec passed even once"},
+            )
+        self.assertEqual(
+            found["flake"]["broken"],
+            [{"app": "conduit", "spec": spec} for spec in ("alpha", "beta")],
+        )
+        self.assertEqual(
+            (found["flake"]["measured"], found["flake"]["flaky"]), (True, [])
+        )
+        for timed in found["replay_time"]["specs"]:
+            for kind in ("cold", "back_to_back"):
+                samples = timed[kind]
+                self.assertEqual((samples["samples"], samples["passed"]), (5, 0))
+                for name in ("seconds", "wall_seconds"):
+                    self.assertEqual(
+                        samples[name],
+                        {"measured": False, "reason": "No sample passed"},
+                    )
+        self.assertEqual(found["strict_replay_cost"]["replays"], 60)
+
+    def test_without_flake_reports_three_reasons_say_so_and_no_key_is_new(self) -> None:
+        with patch("roster.load", raising(RosterError(["fake-roster"]))):
+            found = self.written(self.finish(), self.finish("shop"))
+        self.assertEqual(
+            found.keys(),
+            {
+                *("schema_version", "date", "split", "commit", "manifest", "freeze"),
+                *("apps", "runs", "starts", "figures", "verified", "pairs", "misses"),
+                *("repeated", "unanswered", "model_checked"),
+            },
+        )
+        repeated = ("flake", "replay_time", "strict_replay_cost")
+        figures = found["figures"]
+        self.assertEqual(figures.keys(), {"total", "by_app", "by_category", *repeated})
+        for name in repeated:
+            self.assertEqual(
+                figures[name],
+                {"measured": False, "reason": "No flake report was given"},
+            )
+
+    def test_the_name_and_the_date_are_the_split_runs(self) -> None:
+        """So flake reports can't be added to a file that is there."""
+        folder = self.finish()
+        later = self.edited(
+            self.flaked(), lambda report: report.update(ended_at="2099-01-01T00:00:00Z")
+        )
+        date = self.written(folder)["date"]
+        names = [path.name for path in self.files()]
+        code, shown = self.write(folder, flakes=[later])
+        self.assertEqual(code, 2)
+        self.assertRegex(shown, r"^error: .*-dev\.json: exists")
+        self.assertIn("flake reports have to be given when it is first written", shown)
+        self.assertEqual(self.written(folder, flakes=[later])["date"], date)
+        self.assertEqual([path.name for path in self.files()], names)
+
+
+class FlakeRefusalTests(ResultsTestCase):
+    """Each report that `write --flake` refuses, and that it leaves no file (#454).
+    An edited report has the digests and the figures that go with its edit, unless
+    the test is of those, so nothing but the check in question can stop it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.split = self.finish()
+        # Two replays that didn't pass, for the edits that hide one.
+        self.good = self.flaked(ends=failing("beta", (7, 12)))
+
+    def refusal(self, *flakes: Path, splits: Iterable[Path] | None = None) -> str:
+        """What `write` says of these flake reports."""
+        folders = [self.split] if splits is None else splits
+        code, shown = self.write(*folders, flakes=flakes)
+        self.assertEqual((code, self.files()), (2, []), shown)
+        self.assertNotIn("fake-", shown)
+        return shown.removeprefix("error: ").strip()
+
+    def refuses(self, folder: Path, *fields: str) -> str:
+        """The rest of the message, once it has named the report and these fields."""
+        said = self.refusal(folder)
+        named = f"{folder / 'report.json'}: {', '.join(fields)}: "
+        self.assertEqual(said[: len(named)], named)
+        return said[len(named) :]
+
+    def edit(self, change: Callable[[Any], object], *fields: str) -> str:
+        """`refuses`, for a copy of the good report that `change` has edited."""
+        return self.refuses(self.edited(self.good, change), *fields)
+
+    def test_the_report_that_every_other_test_edits_is_taken(self) -> None:
+        for change in (dict, remade):
+            found = self.written(self.split, flakes=[self.edited(self.good, change)])
+            pooled = found["figures"]["flake"]["pooled"]
+            self.assertEqual((pooled["count"], pooled["total"]), (2, 40))
+
+    def test_a_report_that_cannot_be_read(self) -> None:
+        folder = self.edited(self.good, dict)
+        path = folder / "report.json"
+        # Python 3.14 still reads 100,000 levels.
+        deep = "[" * 1_000_000
+        for name, text in {"not JSON": "fake-text", "too deep": deep}.items():
+            with self.subTest(name):
+                path.write_text(text)
+                self.assertEqual(self.refusal(folder), f"{path}: can't be read")
+        nowhere = self.root / "nowhere"
+        self.assertEqual(
+            self.refusal(nowhere), f"{nowhere / 'report.json'}: can't be read"
+        )
+
+    def test_a_report_with_a_field_that_is_missing_or_wrong(self) -> None:
+        """Every field that flake.py writes but the few that nothing here uses."""
+        written = json.loads((self.good / "report.json").read_text())
+        for name in written.keys() - {"notes"}:
+
+            def missing(report: Any, name: str = name) -> None:
+                del report[name]
+
+            with self.subTest(name):
+                self.assertEqual(self.edit(missing, name), UNFIT)
+        for name in written["runs"][30].keys() - {"schema_version", "number", "run_id"}:
+
+            def lacking(report: Any, name: str = name) -> None:
+                del report["runs"][30][name]
+                if name != "digest":
+                    resigned(report["runs"][30])
+
+            with self.subTest("a receipt's", name=name):
+                self.assertEqual(self.edit(lacking, "runs"), UNFIT)
+        folder = self.edited(self.good, dict)
+        (folder / "report.json").write_text("[]")
+        self.refuses(folder, "all of it")
+        wrong: dict[str, object] = {
+            "schema_version": 2,
+            "app": "fake-app http:",
+            "commit": "fake-commit",
+            "tree": "fake-tree",
+            "specs": {"selected": ["fake-[x](y)", "beta"]},
+            "ten_step_specs": [{"spec": "fake-[x](y)", "steps": 1}],
+            "ended_at": "fake-yesterday",
+        }
+        for name, value in wrong.items():
+
+            def changed(report: Any, name: str = name, value: object = value) -> None:
+                report[name] = value
+
+            with self.subTest("wrong", name=name):
+                self.assertEqual(self.edit(changed, name), UNFIT)
+
+    def test_a_report_of_the_other_kind(self) -> None:
+        said = self.refusal(self.split)
+        self.assertRegex(
+            said, r"/report\.json: .*\bkind, .*: not what a full flake run"
+        )
+        self.edit(lambda report: report.update(kind="fake-kind"), "kind")
+        said = self.refusal(splits=[self.good])
+        self.assertRegex(said, r"/report\.json: cases, .*: not what a full run that ")
+
+    def test_a_diagnostic_report(self) -> None:
+        """As flake.py writes it, with every spec replayed 20 times."""
+        said = self.refuses(self.flaked("conduit", None, "--diagnostic"), "diagnostic")
+        self.assertEqual(said, UNFIT)
+
+    def test_a_run_that_stopped_or_did_not_complete(self) -> None:
+        died = {("flake", 2, "alpha"): Ended(error=OSError("fake-died"))}
+        stopped = self.flaked(ends=died, code=3)
+        self.refuses(stopped, "completed", "exit", "stops", "unfinished")
+        reads = 0
+
+        def interrupted(root: Path, out: Path) -> Any:
+            """Once before the run, before each of its 25 rounds, and at its end."""
+            nonlocal reads
+            reads += 1
+            if reads == 27:
+                raise KeyboardInterrupt
+            return starts.read_source(root, out)
+
+        late = self.flaked(code=130, source=interrupted)
+        report = json.loads((late / "report.json").read_text())
+        self.assertEqual((report["completed"], report["stops"]), (True, []))
+        self.refuses(late, "exit")
+        start = {"number": 9, "kind": "cold", "round": 3, "spec": "alpha"}
+        edits: dict[str, object] = {
+            "completed": False,
+            "stops": [{"after_run": 9, "why": "interrupted"}],
+            "unfinished": start,
+            "exit": 3,
+        }
+        for name, value in edits.items():
+            with self.subTest(name):
+
+                def changed(
+                    report: Any, name: str = name, value: object = value
+                ) -> None:
+                    report[name] = value
+
+                self.edit(changed, name)
+
+    def test_a_run_in_which_something_asked_for_a_client(self) -> None:
+        for count in (1, False, 0.0):
+            with self.subTest(count=count):
+
+                def asked(report: Any, count: object = count) -> None:
+                    report["clients_built"] = count
+
+                self.edit(asked, "clients_built")
+
+    def test_a_changed_source_and_another_number_of_commands(self) -> None:
+        changes: dict[str, tuple[str, Callable[[Any], object]]] = {
+            "changed source": (
+                "source_unchanged",
+                lambda report: report.update(source_unchanged=False),
+            ),
+            "a second command": (
+                "commands",
+                lambda report: report["commands"].append("fake-command"),
+            ),
+            "no command": ("commands", lambda report: report["commands"].clear()),
+        }
+        for name, (field, change) in changes.items():
+            with self.subTest(name):
+                self.edit(change, field)
+
+    def test_another_source_than_the_split_runs(self) -> None:
+        theirs = f"not that of {self.split / 'report.json'}"
+        for name in ("commit", "tree"):
+            with self.subTest(name):
+
+                def moved(report: Any, name: str = name) -> None:
+                    report[name] = "0" * 40
+
+                self.assertEqual(self.edit(moved, name), theirs)
+
+        def other_script(report: Any) -> None:
+            report["hashes"]["script:beta"] = "sha256:" + "0" * 64
+
+        self.assertEqual(self.edit(other_script, "hashes"), theirs)
+
+    def test_a_script_changed_where_git_does_not_look(self) -> None:
+        """flake.py takes it, and its report has the split run's commit and tree."""
+        script = self.bench.qa() / ".compiled" / "beta.json"
+        self.repo.git("update-index", "--skip-worktree", str(script))
+        steps = [SEND, SEND | {"seq": 2}]
+        script.write_text(json.dumps(json.loads(script.read_text()) | {"steps": steps}))
+        folder = self.flaked()
+        ours, theirs = (
+            json.loads((each / "report.json").read_text())
+            for each in (self.split, folder)
+        )
+        for name in ("commit", "tree", "source_unchanged"):
+            self.assertEqual(ours[name], theirs[name])
+        self.refuses(folder, "hashes")
+
+    def test_none_or_exactly_one_report_for_each_app(self) -> None:
+        copy = self.edited(self.good, lambda report: report["commands"].reverse())
+        for name, twice in {"the same": self.good, "a copy": copy}.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    self.refusal(self.good, twice),
+                    "conduit: given more than one flake report",
+                )
+        shop = self.flaked("shop")
+        self.assertEqual(
+            self.refusal(self.good, shop),
+            "shop: given a flake report and no split run",
+        )
+        self.assertEqual(
+            self.refusal(self.good, splits=[self.split, self.finish("shop")]),
+            "shop: given no flake report, where another app has one",
+        )
+
+    def test_a_roster_that_does_not_load(self) -> None:
+        with patch("roster.load", raising(RosterError(["fake-roster-text"]))):
+            self.assertEqual(self.refusal(self.good), "RosterError")
+
+    def test_specs_that_are_not_the_apps(self) -> None:
+        """The first is #375's: a diagnostic of one spec, passed off as a full run. It
+        has the hashes of that spec alone, so here it gets the split run's too."""
+        split = json.loads((self.split / "report.json").read_text())
+
+        def full(report: Any) -> None:
+            report["diagnostic"] = False
+            report["hashes"] = split["hashes"]
+            remade(report)
+
+        narrow = self.flaked("conduit", None, "--diagnostic", "--spec", "alpha")
+        one = self.edited(narrow, full)
+        report = json.loads((one / "report.json").read_text())
+        self.assertEqual(report["figures"]["flake"]["pooled"]["total"], 20)
+        self.refuses(one, "specs")
+
+        def backwards(report: Any) -> None:
+            report["specs"]["selected"].reverse()
+            remade(report)
+
+        self.edit(backwards, "specs")
+
+        def twice(report: Any) -> None:
+            report["specs"]["selected"].append("beta")
+
+        self.edit(twice, "specs")
+
+    def test_an_app_that_the_roster_lacks(self) -> None:
+        def nothing(report: Any) -> None:
+            report["specs"]["selected"], report["ten_step_specs"] = [], []
+            report["runs"] = []
+            remade(report)
+
+        for name, folder in {
+            "as it was": self.good,
+            "with no spec": self.edited(self.good, nothing),
+        }.items():
+            self.roster = self.roster.model_copy(update={"specs": {}})
+            with self.subTest(name):
+                self.refuses(folder, "specs")
+
+    def test_designated_specs_that_are_not_the_rosters(self) -> None:
+        def untimed(report: Any) -> None:
+            left = report["ten_step_specs"].pop()["spec"]
+            report["runs"] = [
+                each
+                for each in report["runs"]
+                if (each["kind"], each["spec"])
+                not in {("cold", left), ("back_to_back", left)}
+            ]
+            remade(report)
+
+        self.edit(untimed, "ten_step_specs")
+
+        def backwards(report: Any) -> None:
+            report["ten_step_specs"].reverse()
+            remade(report)
+
+        self.edit(backwards, "ten_step_specs")
+
+    def test_a_receipt_that_its_digest_does_not_match(self) -> None:
+        place = number("conduit", "flake", 7, "beta") - 1
+
+        def forgiven(report: Any) -> None:
+            self.assertEqual(report["runs"][place]["outcome"], "inconclusive")
+            report["runs"][place]["outcome"] = "passed"
+            recounted(report)
+
+        self.assertEqual(
+            self.edit(forgiven, f"runs.{place}"), "digest: not its receipt's"
+        )
+
+    def test_a_run_of_another_size(self) -> None:
+        def short(report: Any) -> None:
+            report["repeat"] = 19
+            report["runs"] = [each for each in report["runs"] if each["round"] < 20]
+            remade(report)
+
+        self.edit(short, "repeat")
+
+        def fewer(report: Any) -> None:
+            report["timing_samples"] = 4
+            report["runs"] = [
+                each
+                for each in report["runs"]
+                if each["kind"] == "flake" or each["round"] < 5
+            ]
+            remade(report)
+
+        self.edit(fewer, "timing_samples")
+
+    def test_a_round_that_is_missing_or_given_twice(self) -> None:
+        """A copy of a good receipt has a digest that is its own."""
+        place = number("conduit", "flake", 7, "beta") - 1
+
+        def hidden(report: Any) -> None:
+            runs = report["runs"]
+            runs[place] = dict(runs[number("conduit", "flake", 8, "beta") - 1])
+            self.assertTrue(all(map(results.intact, runs)))
+            recounted(report)
+            self.assertEqual(report["figures"]["flake"]["pooled"]["count"], 1)
+
+        self.edit(hidden, "runs")
+
+        def renumbered(report: Any) -> None:
+            report["runs"][place]["round"] = 21
+            remade(report)
+
+        self.edit(renumbered, "runs")
+
+    def test_a_receipt_that_no_replay_gives(self) -> None:
+        faults: tuple[tuple[str, object, str], ...] = (
+            ("clients_built", 1, "clients_built: "),
+            ("clients_built", False, "clients_built: "),
+            ("clients_built", 0.0, "clients_built: "),
+            ("seconds", -0.5, "seconds: "),
+            ("wall_seconds", -0.5, "wall_seconds: "),
+            ("outcome", "fake-ending", UNFIT),
+        )
+        for name, value, said in faults:
+            with self.subTest(name, value=value):
+
+                def changed(
+                    report: Any, name: str = name, value: object = value
+                ) -> None:
+                    report["runs"][30][name] = value
+                    remade(report)
+
+                self.assertEqual(self.edit(changed, "runs")[: len(said)], said)
+
+    def test_figures_that_are_not_what_the_receipts_give(self) -> None:
+        def fewer(report: Any) -> None:
+            report["figures"]["flake"]["pooled"]["count"] = 0
+
+        def none(report: Any) -> None:
+            report["figures"] = None
+
+        for change in (fewer, none):
+            self.edit(change, "figures")
+        self.bench.script["steps"] = [SEND | {"seq": n} for n in range(1, 10)]
+        self.bench.freeze()
+        self.split, nine = self.finish(), self.flaked()
+
+        def ten(report: Any) -> None:
+            self.assertEqual(report["ten_step_specs"][0]["steps"], 9)
+            report["ten_step_specs"][0]["steps"] = 10
+
+        self.refuses(self.edited(nine, ten), "figures")
+        timed = self.written(self.split, flakes=[nine])["figures"]["replay_time"]
+        self.assertEqual({each["steps"] for each in timed["specs"]}, {9})
+
+    def test_a_split_runs_own_refusal_comes_first(self) -> None:
+        folder = self.edited(self.split, lambda report: report.update(spent_usd="0.58"))
+        said = self.refusal(self.root / "nowhere", splits=[folder])
+        self.assertRegex(said, r"report\.json: spent_usd: ")
+
+
 class StoppedTests(ResultsTestCase):
     """A run that stopped twice and then completed (#430)."""
 
@@ -710,6 +1351,21 @@ class StoppedTests(ResultsTestCase):
         median = found["figures"]["total"]["median_heal_cost"]
         self.assertEqual((median["median"], median["heals"]), ("0.03", 3))
 
+    def test_flake_reports_change_nothing_else_in_the_file(self) -> None:
+        folder, repeated = self.stopped_twice(), self.flaked()
+        without = self.written(folder)
+        found = self.written(folder, flakes=[repeated])
+        self.assertEqual(found.pop("flake_runs").keys(), {"conduit"})
+        for name in ("flake", "replay_time", "strict_replay_cost"):
+            self.assertTrue(found["figures"].pop(name)["measured"])
+            without["figures"].pop(name)
+        self.assertEqual(found, without)
+        self.assertEqual(len(found["runs"]["conduit"]["stops"]), 2)
+        self.assertEqual(len(found["runs"]["conduit"]["stopped_runs"]), 1)
+        text = self.files()[1].read_text()
+        self.assertEqual(text.count("- Stopped after run 4: "), 2)
+        self.assertIn("### Replay times\n", text)
+
     def test_when_only_a_run_cut_short_called_a_model_no_attempt_was_measured(
         self,
     ) -> None:
@@ -748,10 +1404,13 @@ class StoppedTests(ResultsTestCase):
         notes.unlink()
         self.docker.on_up = lambda _flags: None
         self.until(3, "--resume")
+        repeated = self.flaked()
         found = self.written(self.out)
         run = found["runs"]["conduit"]
         self.assertFalse(run["source_unchanged"])
         self.assertEqual(run["stops"], [{"after_run": 4, "why": "source_changed"}])
+        beside = self.written(self.out, flakes=[repeated])
+        self.assertEqual(beside["runs"], found["runs"])
         text = self.files()[1].read_text()
         self.assertIn("**The source changed while conduit was running,**", text)
 
@@ -833,6 +1492,14 @@ class TestSplitTests(ResultsTestCase):
         )
         starts = {app: run["start"] for app, run in found["runs"].items()}
         self.assertEqual(starts, {"conduit": 1, "shop": 1})
+
+    def test_flake_runs_beside_the_start_records_that_no_commit_has_yet(self) -> None:
+        untracked = self.repo.git("status", "--porcelain", "-uall").splitlines()
+        self.assertEqual(len(untracked), 2)
+        flakes = self.flaked(), self.flaked("shop")
+        found = self.written(self.ours, self.theirs, flakes=flakes)
+        self.assertEqual(found["split"], "test")
+        self.assertEqual(found["figures"]["flake"]["incidence"]["total"], 4)
 
     def test_an_app_with_test_cases_that_is_not_given(self) -> None:
         self.assertIn("shop: ", self.refuses(self.ours))
