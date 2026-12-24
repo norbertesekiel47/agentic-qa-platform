@@ -96,12 +96,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.partition("?")[0]
         self.server.asked.append((self.headers["host"], path))
+        self.server.cookies.append((path, self.headers["cookie"]))
         if path == "/never":
             self.server.closing.wait()
             return
         if path == "/slow":
             time.sleep(1.5)
-        if path == "/gone":
+        if path in self.server.api:
+            self.answer_api(path)
+        elif path == "/gone":
             self.answer(404, "No such page")
         elif path == "/stale":
             self.answer(200, "fresh", cached="max-age=1, stale-while-revalidate=60")
@@ -111,10 +114,17 @@ class Handler(BaseHTTPRequestHandler):
             pages = {"/dk/store": STORE, "/dk/products/t-shirt": PRODUCT}
             self.answer(200, (pages | self.server.pages).get(path, ""))
 
+    def answer_api(self, path: str) -> None:
+        status, body = self.server.api[path]
+        self.answer(status, json.dumps(body), "application/json")
+
     def do_POST(self) -> None:
-        self.rfile.read(int(self.headers["content-length"] or 0))
+        body = self.rfile.read(int(self.headers["content-length"] or 0))
         self.server.keys.append(self.headers["x-publishable-api-key"])
-        if self.path == "/store/search":
+        self.server.posted.append((self.path, json.loads(body or "null")))
+        if self.path in self.server.api:
+            self.answer_api(self.path)
+        elif self.path == "/store/search":
             self.answer(200, json.dumps(self.server.titles), "application/json")
         elif self.path == "/api/users/login":
             self.answer(401, "{}", "application/json", late=True)
@@ -134,6 +144,10 @@ class Store(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.asked: list[tuple[str, str]] = []
         self.keys: list[str | None] = []
+        self.cookies: list[tuple[str, str | None]] = []
+        self.posted: list[tuple[str, Any]] = []
+        # The answers of the store's API, by path.
+        self.api: dict[str, tuple[int, object]] = {}
         self.closing = threading.Event()
         self.reset_status = 204
         self.titles = [f"Medusa {n}" for n in ("Shorts", "Sweatpants", "Sweatshirt")]
@@ -418,6 +432,82 @@ class MedusaSessionTest(ChecksTestCase):
         (line,) = self.run_checks("medusa", unreached=unreached)
         error = "StoreError: reset returned 500"
         self.assertEqual(line, {"case": "unreached", "error": error})
+
+
+class FillCartTest(ChecksTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        products = [
+            {"handle": name, "variants": [{"id": f"{name}_s"}, {"id": f"{name}_m"}]}
+            for name in ("shorts", "sweatshirt")
+        ]
+        self.lines = "/store/carts/cart_1/line-items"
+        self.store.api = {
+            "/store/regions": (200, {"regions": [{"id": "reg_1"}]}),
+            "/store/products": (200, {"products": products}),
+            "/store/carts": (200, {"cart": {"id": "cart_1"}}),
+            self.lines: (200, {}),
+            "/store/carts/cart_1": (200, {}),
+        }
+
+    def filled(self, session: MedusaSession) -> Observation:
+        with session.page() as page:
+            cart = session.fill_cart(page, {"sweatshirt": 3, "shorts": 1}, "BENCH20")
+        return Observation("clean", cart)
+
+    def test_the_store_gets_each_line_in_order_and_then_the_code(self) -> None:
+        def without_a_code(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                return Observation("clean", session.fill_cart(page, {"shorts": 2}))
+
+        lines = self.run_checks(
+            "medusa", filled=self.filled, without_a_code=without_a_code
+        )
+        self.assertEqual([line.get("detail") for line in lines], ["cart_1"] * 2, lines)
+        reset = ("/test-api/reset?fixture=seed", None)
+        cart = ("/store/carts", {"region_id": "reg_1"})
+        self.assertEqual(
+            self.store.posted,
+            [
+                reset,
+                cart,
+                (self.lines, {"variant_id": "sweatshirt_s", "quantity": 3}),
+                (self.lines, {"variant_id": "shorts_s", "quantity": 1}),
+                ("/store/carts/cart_1", {"promo_codes": ["BENCH20"]}),
+                reset,
+                cart,
+                (self.lines, {"variant_id": "shorts_s", "quantity": 2}),
+            ],
+        )
+
+    def test_the_pages_first_request_carries_the_cart(self) -> None:
+        def opened(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.fill_cart(page, {"shorts": 1})
+                page.goto("/dk/cart")
+            return Observation("clean", "")
+
+        self.run_checks("medusa", opened=opened)
+        first = next(asked for asked in self.store.cookies if asked[0] == "/dk/cart")
+        self.assertEqual(first, ("/dk/cart", "_medusa_cart_id=cart_1"))
+
+    def test_a_refused_request_is_an_error_not_a_state(self) -> None:
+        def refused(path: str, status: int) -> Callable[[MedusaSession], Observation]:
+            def check(session: MedusaSession) -> Observation:
+                with patch.dict(self.store.api, {path: (status, {})}):
+                    return self.filled(session)
+
+            return check
+
+        checks, errors = {}, []
+        for path in self.store.api:
+            method = "GET" if path in ("/store/regions", "/store/products") else "POST"
+            for status in (202, 500):
+                name = f"{method} {path} {status}"
+                checks[name] = refused(path, status)
+                error = f"StoreError: {method} {path} returned {status}"
+                errors.append({"case": name, "error": error})
+        self.assertEqual(self.run_checks("medusa", **checks), errors)
 
 
 class SmokeTest(ChecksTestCase):
