@@ -769,3 +769,65 @@ The choices below are #409's spec writer's and the orchestrator's, accepted by t
   | The label's checks: before the listener again (#440) | `test_the_label_is_checked_once_the_page_has_seen_the_proof_start`, both kinds |
   | The label's handle, or the listener's: kept (#440) | `test_a_click_lets_go_of_the_label_and_the_listener`, for each |
 - **Consequences.** No change to the compiled format, the heal-patch validator, a prompt, a tool, the snapshot, an existing refusal's words or a cassette. The healer can answer an `uncover` pick with one more fixed refusal, and so a `rebind` pick, whose step the gate can fail with the same words. No dependency, model call, paid resource or tenant surface. Tests: `packages/runner/tests/test_label_clicks.py` (resolving, clicking and proving) and `test_label_click_runs.py` (explore, replay and heal), on `tests/fixtures/pages/labels/options.html`.
+
+## Amendment (2026-12-24): a `name` with dots, and React's `useId` (#456)
+
+This extends "Locator grammar" and the 2026-10-02 amendment's "What counts as stable", which stay as written there. DATA_MODEL §7, *Stable*, holds the rule. The choices below are #456's spec writer's, accepted by the factory's orchestrator on 2026-12-24; **the maintainer is told of them and hasn't reviewed them.**
+
+- **What failed.** Both were found on Medusa's unchanged storefront, with the runner's own generator.
+  - The checkout's billing City is `<input placeholder=" " name="billing_address.city">`. It has no id and no test ID, its label points to an id no element has, and every other field shares its classes. `stable` accepts one plain identifier, so the runner ended with "the billing city: no locator of the grammar finds the input element alone for an action". Any nested form has such names.
+  - The credit card option got `#headlessui-radio-_r_f_`. `useId` counts, so the id stayed the same along one path through the shop and differed along another. A script could compile with it, pass its confirmation, and drift later with no change in the app.
+- **Choices.**
+  1. *A `name` with dots.* (1) Write it in quotes, from a closed set of characters. (2) Write it as an escaped identifier, `input[name=billing_address\.city]`. (3) Leave it refused. **Chosen: 1.** Under 3, a field that only its `name` tells apart can't be compiled. Under 2, our code would have to escape a value the page chose, and be right about it for CSS and for Playwright's splitter. Under 1 it escapes nothing: inside a double-quoted CSS string only a quote, a backslash, a line break and a NUL end or change the string, Playwright's splitter adds `'`, a backtick and `>>`, and none of these is in the set, nor is any character JavaScript's `trim()` removes. The reader took this form already, as it does `a[href="/editor"]`.
+     - *The set.* ASCII letters, digits, `_`, `-` and `.`, a letter first, no empty segment: `[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+`, matched whole. A `name` that is `stable` is still written without quotes, so no locator of a plain name changes. Anything else is left out, never escaped or cut. An id, a class, a `type` and a tag stay one plain identifier.
+     - *A generated segment* is refused by the rule a link's path has: a hash-like part, eight or more hex digits, five or more digits, or an ID `useId` made. So a segment may be all digits, up to four, as a form names its rows (`items.0.name`), and `lines.48213.qty` is refused as a record's number. The prefix and state-class rules don't apply: `user.active` is a field.
+     - *Length.* No cap but the facts' 1,024 characters, as for a plain name. A heal still never tries a css value over 100.
+  2. *Which tokens hold an ID `useId` made.* (1) Any that holds React's form, whatever stands around it. (2) Those that also start with a known library's prefix, such as `headlessui-` or `radix-`. **Chosen: 1.** A false match costs one candidate: the element keeps its other locators, or the runner refuses it by name. A miss costs a script that drifts later. A list of libraries would miss an app's own component.
+     - *The pattern* is `[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_`, searched for anywhere in an id, a class, a `name`, a `type`, a tag, a path's segment or a dotted name's. The hyphen may come first because an app's `identifierPrefix`, such as React's documented `my-first-app-`, goes inside the delimiters: `_my-first-app-r_1_`. The colon and guillemet forms need no pattern, since no plain identifier has either.
+     - *One pattern, two readers.* `aqa_runner.binding.USE_ID` is the one copy. The generator compiles it, and the binding engine's JavaScript `stable`, which tells copies apart by their classes, takes it as it takes `$ROLES`.
+- **What `useId` writes**, read in React's own published files, because the issue's version numbers were one release off. *n* and *tree* are base 32 (`toString(32)`), and *P* is the app's `identifierPrefix`, unchecked, empty by default.
+
+  | `react-dom` | On the client | On the server, and on the client while it hydrates |
+  |---|---|---|
+  | 18.0.0, 18.2.0, 18.3.1, 19.0.0, 19.0.9 | `:` *P* `r` *n* `:` | `:` *P* `R` *tree* [`H` *n*] `:` |
+  | 19.1.0, 19.1.10 | `«` *P* `r` *n* `»` | `«` *P* `R` *tree* [`H` *n*] `»` |
+  | 19.2.0, 19.2.9, 19.3.1 | `_` *P* `r_` *n* `_` | `_` *P* `R_` *tree* [`H` *n*] `_` |
+
+  Sources, in the npm tarballs. Client and hydrating, `mountId`: `cjs/react-dom.development.js` (18.3.1, line 16569) and `cjs/react-dom-client.development.js` (19.0.0, 7060; 19.1.0, 6847; 19.2.0, 9045; 19.3.1, 9431). Server, `makeId` or `useId`: `cjs/react-dom-server.node.development.js` (18.3.1, 1922; 19.0.0, 8660; 19.1.0, 9113; 19.2.0, 10219; 19.3.1, 1155).
+- **A script compiled before.** `stable` is the generator's rule: the reader, the loader and replay never ask it. A script that holds `#headlessui-radio-_r_f_` still loads and replays, and `schema_version` stays 1. When that id moves, its target drifts as any does, and a heal writes new locators, none from such an id. No committed script holds one, and every `name` and `type` locator in them is what the generator still writes.
+- **Limits.**
+  - A person's token can read the same, such as `cell_r_2_c_3`. It costs that candidate only.
+  - An `identifierPrefix` that ends in a letter or a digit hides the form inside a longer ID: `radix-_appr_1_` is still taken for stable. Without the leading `[-_]`, the pattern would refuse ordinary tokens such as `order_number_2`.
+  - Nor is an ID seen whose delimiters a library stripped, such as `radix-r1`.
+  - `items.0.name` names a row by its index in the app's own data, as `items_0_name` already does. If the rows change order, it finds another row's field.
+  - Two copies that differ only by a class in this form now count as alike to the binding engine, as they do for a hash class.
+- **Red.** With the tests alone, on `d20e469c`: `uv run pytest packages/runner/tests/test_dotted_names.py` failed 4 of its 7 tests, explore's on "fill did not run: the billing city: no locator of the grammar finds the input element alone for an action", and `uv run pytest packages/runner/tests/test_use_ids.py` failed 7 of its 10, explore's on "step 1 ran, and the page settled", since the click went through `#headlessui-radio-_r_f_`. The other 3 of each are pins of what stays the same: the names and tokens refused already, the tokens near React's form that stay stable, the committed scripts' locators, and the older script that replays. So are the four tokens added to `test_copy_class_filter_agrees_with_generator_grammar`, and the tests that each reader takes a quoted value whole (`test_heal_patch.py`, `test_parse_compiled.py`, `test_redaction.py`, `test_heal_bind.py`).
+- **Green.** With the change, the same commands passed 7 of 7 and 10 of 10.
+- **Planted faults.** Each was planted alone on a copy of the branch. Without a fault, the copy passes.
+
+  | Fault | What turned red |
+  |---|---|
+  | The quoted form gone from `_structures` | the 4 red tests of `test_dotted_names.py`: explored and replayed, healed, as a scope, and every name of the set |
+  | The set matched with `match` and `$` | `test_a_name_outside_the_closed_set_is_never_written`, on the name that ends in `\n` |
+  | `[^.]` for a later segment's set | the same test; asked one at a time, all 19 names that hold a character outside the set there are written, or make the format's reader raise |
+  | `[^.]` for the first segment's set | the same test; asked one at a time, `a"b.c` and `a[b].c` |
+  | `\w` for the set | the same test, on `é` and the Arabic digit |
+  | A segment's `+` made `*` | the same test, on `a..b` and `a.` |
+  | A segment's generated parts not asked about | the same test, on the hash first and last, the record's number, the hex digits and the `useId` form |
+  | Four digits refused, a state word refused in a segment, or a cap of 100 characters | `test_a_name_in_the_closed_set_is_written_quoted`, on `items.1234.name`, `user.active` and the name of 1,024 characters |
+  | A dotted `type` written in quotes too | `test_a_dot_is_for_a_name_only` |
+  | The pattern gone from the generator | the 7 red tests of `test_use_ids.py`; `f-_r_1_.city` in the closed set's test; and `test_copy_class_filter_agrees_with_generator_grammar` on its first three new tokens |
+  | The pattern gone from the engine's JavaScript | the same three cases of that test |
+  | `r` for `[rR]` | `test_an_id_react_made_inside_a_longer_one_finds_nothing`, on the three `_R_` tokens |
+  | No `H` part | the same test, on `radix-_R_2H1_` alone |
+  | `_` for the leading `[-_]` | the same test, on `radix-_my-app-r_1_` |
+  | `[0-9]` for `[0-9a-v]` | the same test, on `_r_f_`, `_r_1a_` and `_R_1lcq_`, and explore's two |
+  | The leading `[-_]`, or the closing `_`, dropped | `test_a_token_near_reacts_form_stays_stable`, on `r_1_x`, `order_number_2` and `radix-_appr_1_`, and on `row_r_text_x` |
+  | Every `name` written in quotes | `test_the_committed_scripts_attribute_locators_are_still_what_it_writes` |
+  | The pattern refused by the reader (`_one_selector`) | `test_a_script_compiled_with_such_an_id_still_loads_and_replays` |
+  | `css_strings` gives no quoted string | `test_a_heal_finds_no_assertion_target_by_a_string_spelling_its_claim`, on "a dotted name's segment" and the older cases |
+  | `_positional` searches the css as written | `test_a_positional_pseudo_class_named_in_a_quoted_value_passes` |
+  | The loader's `_held` skips scopes | `test_a_scope_found_by_a_dotted_name_holds_only_a_value_its_step_fills`, and the older cases |
+  | `Redactor.spells` leaves out a scope, or a css value | `test_spells_finds_a_bound_value_in_a_dotted_name_a_locator_or_its_scope_holds`, and the older test |
+  | A heal's cap of 100 characters gone | `test_a_locator_string_over_100_characters_is_never_written`, on "a_dotted_name" and the older cases |
+- **Consequences.** No change to the compiled format, its reader, the loader, the heal-patch validator, an error's words, a prompt, a tool or a cassette, and none under `packages/core/src`. A part's description shows the model only stable classes, so a class in this form is no longer shown there. No dependency, request, model call, paid resource or tenant surface.
