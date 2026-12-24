@@ -41,22 +41,23 @@ TRANSFORMED = """(owner) => {
     return false;
 }"""
 
-# The kinds of <input> `FILL` sets the value of, and those it types into.
-_KINDS = """
+# How `FILL` fills an element, by its kind: its value is "set", text is "typed"
+# over what it holds, or its content is "edited". Null for any other kind.
+_FILLED_BY = """
     const set = ["color", "date", "time", "datetime-local", "month", "range", "week"];
     const typed = ["", "email", "number", "password", "search", "tel", "text", "url"];
+    const filledBy = (element) => {
+        const type = element instanceof HTMLInputElement ? element.type : null;
+        if (set.includes(type)) return "set";
+        if (typed.includes(type) || element instanceof HTMLTextAreaElement) {
+            return "typed";
+        }
+        return element.isContentEditable ? "edited" : null;
+    };
 """
 
 # Whether `FILL` fills an element of this kind.
-FILLABLE = (
-    "(element) => {"
-    + _KINDS
-    + """
-    const input = element instanceof HTMLInputElement;
-    return (input && (set.includes(element.type) || typed.includes(element.type))) ||
-        element instanceof HTMLTextAreaElement || element.isContentEditable;
-}"""
-)
+FILLABLE = "(element) => {" + _FILLED_BY + "    return filledBy(element) !== null;\n}"
 
 # Fills a field with a value inside its own document, never through the
 # page's keyboard, and says whether it then holds the value. Like
@@ -68,29 +69,24 @@ FILLABLE = (
 # reads back otherwise, and counts as not filled.
 FILL = (
     "(element, value) => {"
-    + _KINDS
+    + _FILLED_BY
     + """
-    if (element instanceof HTMLInputElement && set.includes(element.type)) {
-        element.focus();
+    const kind = filledBy(element);
+    if (kind === null) return false;
+    element.focus();
+    if (kind === "set") {
         element.value = value;
         element.dispatchEvent(new Event("input", {bubbles: true, composed: true}));
         element.dispatchEvent(new Event("change", {bubbles: true}));
         return element.value === value;
     }
-    if (element instanceof HTMLInputElement && typed.includes(element.type)) {
-        element.focus();
+    if (kind === "typed") {
         element.select();
-    } else if (element instanceof HTMLTextAreaElement) {
-        element.focus();
-        element.select();
-    } else if (element.isContentEditable) {
-        element.focus();
+    } else {
         const all = document.createRange();
         all.selectNodeContents(element);
         getSelection().removeAllRanges();
         getSelection().addRange(all);
-    } else {
-        return false;
     }
     if (value === "") document.execCommand("delete");
     else document.execCommand("insertText", false, value);
