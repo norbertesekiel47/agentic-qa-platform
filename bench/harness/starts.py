@@ -299,30 +299,40 @@ def _stashed(root: Path) -> None:
 
     An entry is a commit of the tracked files, whose second parent is the index. A
     third holds the untracked files, when they were stashed too."""
-    for number, entry in enumerate(_stashes(root)):
-        commit, *parents = entry.split()
+    for number, (commit, *parents) in enumerate(_stashes(root)):
         for tree in (commit, *parents[1:]):
             if lost := _lost(root, tree):
                 raise ValueError(
                     f"stash@{{{number}}}: its start record {lost[0]} isn't on disk here, "
-                    "byte for byte, so bring it back first (git stash apply)"
+                    "byte for byte, so bring it back first "
+                    f"(git stash apply stash@{{{number}}})"
                 )
 
 
-def _stashes(root: Path) -> list[str]:
-    """Each stash entry's commit and parents, in the order of `git stash list`."""
+def _stashes(root: Path) -> list[list[str]]:
+    """Each stash entry's commit and parents, in the order of `git stash list`.
+
+    Without a word, Git leaves out an entry whose commit or line in the log is lost,
+    and every entry when the ref is. So the list must have an entry for each line of
+    the log, and start with the ref's."""
     ref = "refs/stash"
-    newest = _git(root, "for-each-ref", "--format=%(objectname) %(parent)", ref)
-    if not newest:
-        return []
-    listed = _git(root, "rev-list", "-g", "--parents", ref).decode().splitlines()
-    # Git leaves an entry whose commit is missing out of its list, without a word.
+    newest = _commits(root, "for-each-ref", "--format=%(objectname) %(parent)", ref)
+    listed = _commits(root, "rev-list", "-g", "--parents", ref) if newest else []
+    whole = not listed or listed[0] == newest[0]
     log = os.fsdecode(_git(root, "rev-parse", "--git-path", f"logs/{ref}"))
+    # There is no such file without a stash, or when the refs aren't kept as files.
     with suppress(FileNotFoundError):
-        if (root / log.rstrip("\n")).read_bytes().count(b"\n") != len(listed):
-            raise ValueError(f"{ref}: Git can't read all of its entries")
+        lines = (root / log.rstrip("\n")).read_bytes().count(b"\n")
+        whole = whole and lines == len(listed)
+    if not whole:
+        raise ValueError(f"{ref}: Git can't read all of its entries")
     # The ref outlives an emptied log, and still leads to its newest entry.
-    return listed or [newest.decode()]
+    return listed or newest
+
+
+def _commits(root: Path, *args: str) -> list[list[str]]:
+    """The commits on each line that a Git command prints."""
+    return [line.split() for line in _git(root, *args).decode().splitlines()]
 
 
 def _lost(root: Path, tree: str) -> list[str]:
