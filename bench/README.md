@@ -277,7 +277,7 @@ It works on both splits, as often as needed, after a Ctrl-C, an error, the spend
 - Receipts deleted by hand from the end, with their start marks and the stopped report, are run again. A copy of `--out` can be resumed beside the original, which gives two reports for one start. Neither leaves a trace in the results file.
 - Deleting `report.json` by hand hides why the run stopped, a changed source included. After a kill, a source that changed since the last switch and was changed back isn't seen either.
 - A Ctrl-C during the last read of the source, while the report is being made, reads as a changed source although nothing changed, and that ends a test run. So don't press Ctrl-C again once the command is stopping.
-- A file that a power cut tore ends the run. So does an update of the operating system or of Chromium between the stop and the resume.
+- A file that a power cut or a kill tore ends the run. So does an update of the operating system or of Chromium between the stop and the resume.
 - Each kill can hide the cost of one response, one that wasn't written down yet.
 - A spec that was cut short twice on the clean app ends the run. On the test split the way on is then a new start with a reason.
 - The images are built again, and nothing compares them with the earlier ones. The stack is new after the switch.

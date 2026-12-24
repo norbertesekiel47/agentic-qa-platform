@@ -422,7 +422,7 @@ def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
 def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     """Every input admitted before anything changes, or a refusal: one of our
     ValueErrors, or an error whose type alone is shown. An unusable test secret
-    comes last, since it has an exit code of its own."""
+    comes last of what every run refuses, since it has an exit code of its own."""
     root, out, app = args.root, args.out, args.app
     start, earlier = _guarded(args, tools)
     stopped = _stopped(args) if args.resume else None

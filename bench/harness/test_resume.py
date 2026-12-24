@@ -357,6 +357,15 @@ class PlaceTests(ResumeTestCase):
                 )
                 self.assertTrue(self.scored()[BUG, "alpha"]["detected"])
 
+    def test_a_repeat_after_the_stop_is_the_pairs_last_run(self) -> None:
+        self.runs.ends["bug1", "alpha"] = [LOST, LOST, FOUND]
+        self.runs.at, self.runs.early = 6, Killed()
+        self.assertIsNone(self.until())
+        self.runs.at = 0
+        self.resumed()
+        self.assertEqual(self.runs.seen, ORDER[5:])
+        self.assertEqual(self.scored()[BUG, "alpha"], MISSED)
+
     def test_in_a_repeat_which_was_then_the_pairs_last_run(self) -> None:
         """Rule B: a row is a miss, and a pair with no row is listed apart."""
         unanswered = {"kind": "unanswered"}

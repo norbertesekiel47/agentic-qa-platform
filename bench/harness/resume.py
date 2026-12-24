@@ -393,11 +393,11 @@ def _newest(out: Path, plan: Document, files: _Files) -> tuple[Json, Path | None
     if not given.source_unchanged:
         stops[-1]["why"] = "source_changed"
     wanted = plan | files.reported(number)
+    # An earlier command's report is one that a killed resume hadn't put aside, and
+    # then the newest command has none.
     if number == newest:
         wanted["stops"] = [*files.stops, ended | {"why": stops[-1]["why"]}]
         ended = stops[-1]
-    # An earlier command's report is one that a killed resume hadn't put aside, so
-    # the newest command has none.
     found = {name: report[name] for name in ("runs", "unfinished", "commands")}
     found |= run_report.plan_of(report) | {"stops": stops}
     if found != wanted:
