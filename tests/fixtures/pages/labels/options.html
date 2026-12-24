@@ -1,0 +1,43 @@
+<style>
+    .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); }
+    .option { position: relative; margin: 8px 0; }
+    .choice { display: block; position: relative; box-sizing: border-box; width: 320px; padding: 16px; border: 1px solid gray; background: white; }
+</style>
+<main id="options">
+    <h1>Delivery options</h1>
+    <fieldset>
+        <legend>Delivery</legend>
+        <div class="option"><input class="visually-hidden" type="radio" name="delivery" id="standard" value="Standard delivery"><label class="choice" for="standard">Standard delivery</label></div>
+        <div class="option"><input class="visually-hidden" type="radio" name="delivery" id="express" value="Express delivery"><label class="choice" for="express">Express delivery</label></div>
+        <div class="option"><label class="choice"><input class="visually-hidden" type="radio" name="delivery" id="collect" value="Collect in store">Collect in store</label></div>
+    </fieldset>
+    <div class="option"><input class="visually-hidden" type="checkbox" id="gift" value="Gift wrap"><label class="choice" for="gift">Gift wrap</label></div>
+    <div role="radiogroup" aria-label="Payment">
+        <div class="option"><button class="visually-hidden" type="button" role="radio" aria-checked="false" id="by-card" value="Pay by card"></button><label class="choice" for="by-card">Pay by card</label></div>
+        <div class="option"><button class="visually-hidden" type="button" role="radio" aria-checked="false" id="in-cash" value="Pay in cash"></button><label class="choice" for="in-cash">Pay in cash</label></div>
+    </div>
+    <div class="option"><button class="visually-hidden" type="button" role="checkbox" aria-checked="false" id="updates" value="Send me updates"></button><label class="choice" for="updates">Send me updates</label></div>
+    <p id="chosen">Nothing chosen</p>
+</main>
+<script>
+    const chose = (control) => {
+        document.querySelector("#chosen").textContent = `${control.value} chosen`;
+        fetch(`/did/${control.id}`);
+    };
+    for (const input of document.querySelectorAll("#options input")) {
+        input.addEventListener("change", () => chose(input));
+    }
+    for (const button of document.querySelectorAll("#options button")) {
+        button.addEventListener("click", () => {
+            const checked = button.getAttribute("aria-checked") === "true";
+            if (button.role === "radio") {
+                if (checked) return;
+                for (const other of document.querySelectorAll("#options button[role=radio]")) {
+                    other.setAttribute("aria-checked", "false");
+                }
+            }
+            button.setAttribute("aria-checked", String(!checked));
+            chose(button);
+        });
+    }
+</script>

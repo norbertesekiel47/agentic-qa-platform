@@ -15,12 +15,14 @@ A covered target, one every locator finds and none can act on, such as a
 button under a dialog (`repairs.covered`), gets turns of another kind
 (ADR-0024's #335 amendment): `healer.uncover_request`, with its own
 instructions and its one tool, takes back the ref of an element to click
-first. Our code refuses one any target of the script finds
+first. Our code refuses one any target of the script finds, or a label, or
+an element in one, whose control such a target finds
 (`repairs.found_by_the_script`), writes its locators, adds a target for it
 and inserts a replay-safe click on it right before the drifted step, which the
-seam and replay judge as any repair's. No vision turn follows such a turn, a
-`vision_only` heal takes none, and no model is asked once the session has a
-tunnel open, since replay would refuse the step.
+seam and replay judge as any repair's. That click never goes through a label
+(`locators.use_of`), so a control hidden under its own is no pick. No vision
+turn follows such a turn, a `vision_only` heal takes none, and no model is
+asked once the session has a tunnel open, since replay would refuse the step.
 
 The project's `heal.perception` decides how a heal sees the page (ADR-0002's
 #252 and #315 amendments). Under `hybrid`, a tree turn whose reply calls no tool
@@ -81,6 +83,7 @@ from aqa_runner.locator_generation import (
     TargetUses,
     seen_element,
 )
+from aqa_runner.locators import use_of
 from aqa_runner.model_router import ModelCallError, ModelRouter, Routed
 from aqa_runner.model_turns import (
     OVER,
@@ -94,6 +97,7 @@ from aqa_runner.model_turns import (
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor, one_line
 from aqa_runner.repairs import (
+    Acting,
     Basis,
     Drift,
     ModelReported,
@@ -176,6 +180,10 @@ _NOT_RUN: Final = "uncover did not run: "
 _FOUND_ALREADY: Final = (
     f"{_NOT_RUN}a target of the script already finds this element, and a heal "
     "adds a target only for an element none finds"
+)
+_LABELS_A_TARGET: Final = (
+    f"{_NOT_RUN}this element is a label, or in one, whose control a target of "
+    "the script already finds"
 )
 _UNCOVERS: Final = "the element a heal clicks to uncover "
 
@@ -580,17 +588,21 @@ async def _bound(
     session, seconds = context.session, context.healing.seconds
     at = context.drift.at
     target = context.drift.script.targets[at.target]
+    acting = None
+    if isinstance(at, StepAt):
+        use = use_of(at.step, inserted=context.drift.inserted)
+        acting = Acting(at.step, use, context.drift.others)
     try:
-        refused = await rebind_refusal(
+        judged = await rebind_refusal(
             session,
-            at.step if isinstance(at, StepAt) else None,
+            acting,
             seen.element,
             target,
             secret=None,
             budget=seconds,
         )
-        if refused is not None:
-            return f"rebind did not run: {refused}"
+        if judged.refused is not None:
+            return f"rebind did not run: {judged.refused}"
         locators = await _generated(context, seen)
     except BindingRefusedError as error:
         return _contract_refused(context, error)
@@ -778,10 +790,11 @@ async def _uncovering(
     before `at`'s step (`_inserting`); what ends the turns, a run interrupted
     by now or a page that won't answer or is off the allowed origins; or, for
     the next turn's request, why not it: no snapshot gave the ref, a target of
-    the script already finds the element (`repairs.found_by_the_script`), or
-    no locator of the grammar finds it alone. The added target's locators come
-    from the generator, for an action, with no contract, never spelling a
-    bound value. Every read is bounded. Only defects and cancellation raise."""
+    the script already finds the element, or the control of the label it is, or
+    sits in (`repairs.found_by_the_script`), or no locator of the grammar finds
+    it alone. The added target's locators come from the generator, for an
+    action, with no contract, never spelling a bound value. Every read is
+    bounded. Only defects and cancellation raise."""
     if context.drift.interrupted():
         return _Stop(_INTERRUPTED)
     session, seconds = context.session, context.healing.seconds
@@ -793,8 +806,8 @@ async def _uncovering(
             found = await cut_off(
                 found_by_the_script(page, seen.element, context.drift.script), seconds
             )
-        if found:
-            return _FOUND_ALREADY
+        if found is not None:
+            return _FOUND_ALREADY if found == "element" else _LABELS_A_TARGET
         locators = await _generating(
             context,
             seen,
@@ -846,7 +859,8 @@ async def _generated(context: _Heal, seen: Seen) -> tuple[Locator, ...]:
     """The locators the generator writes for `seen`, inside the target's
     contract, of the kinds the validator holds the target's uses to, each found
     alone (`_dropping` says which it never tries)."""
-    script, name = context.drift.script, context.drift.at.target
+    script, at = context.drift.script, context.drift.at
+    name = at.target
     target = script.targets[name]
     claims = text_claims(script).get(target.semantic, [])
     dropped = _dropping(context.redactor, claims)
@@ -854,10 +868,13 @@ async def _generated(context: _Heal, seen: Seen) -> tuple[Locator, ...]:
         isinstance(check, TargetCheck) and check.target == name
         for check in script.assertions
     )
+    use: GeneratedUse = "assertion"
+    if isinstance(at, StepAt) and not asserted:
+        use = use_of(at.step, inserted=context.drift.inserted)
     return await _generating(
         context,
         seen,
-        "assertion" if asserted else "action",
+        use,
         lambda: TargetUses(
             target.semantic,
             checks_text=bool(claims),

@@ -37,6 +37,7 @@ from aqa_runner.locator_generation import (
     LocatorError,
     NegativeCheckError,
 )
+from aqa_runner.locators import acts
 from aqa_runner.pixel_diff import PixelDiffRefusedError
 from aqa_runner.redaction import Redacted, Redactor, error_text
 from aqa_runner.run_record import RefusedWriteError
@@ -193,6 +194,6 @@ def _refused_binding(error: BindingRefusedError) -> str:
     text = _BINDINGS[error.reason]
     if error.contract is not None:
         text = text.format(region=error.contract.region, part=error.contract.part)
-    if error.reason == "unlisted_copies" and error.use == "action":
+    if error.reason == "unlisted_copies" and acts(error.use):
         text += _ACTION_ON_COPIES
     return text
