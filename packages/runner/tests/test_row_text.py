@@ -901,6 +901,8 @@ def test_ancestors_text_is_read_whole_or_not_at_all() -> None:
     # does: nothing is written, though the row alone would find the button.
     refused(page(noted(BASIL, 600_000), row(THYME)), 0)
     refused(page(row(BASIL), noted(THYME, 600_000)), 0)
+    # The bound is on them all together: here neither passes it alone.
+    refused(page(noted(BASIL, 300_000), row(THYME)), 0)
 
 
 def test_no_run_is_left_out_for_a_dropped_scope() -> None:
