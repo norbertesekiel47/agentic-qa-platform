@@ -228,3 +228,73 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 **Acceptance.** The factory's orchestrator accepted the nine rules on 2026-12-23, before any flake run, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The further choices come from #375's spec, which it accepted the same day. The rules and the choices are listed to the maintainer, who hasn't reviewed them.
 
 **Consequences.** #454 reads each app's report into the results file, over both apps' specs together, and until then the file says "not measured" for all three. #392 and #397 make the measured runs once #390 and #391 have committed the scripts. No number here is a measurement. *Cost impact:* none: the command makes no model call and needs no provider key.
+
+## Amendment (2026-12-24): how a run that was stopped and resumed counts (#430)
+
+`run.py --resume` goes on with a run that stopped, and makes only the runs that have no receipt. Until now a Ctrl-C, a closed terminal or the spending limit cost every run that had finished. bench/README.md, *Resuming a stopped run*, has the checks and the limits. This amendment has the rules that decide how such a run counts. ADR-0022's #430 amendment has rule D, on the test split's guard.
+
+**The rules**
+
+- **A. A run that was under way when its command stopped gave no answer,** whatever its own record holds. Its pair gets the one repeat of the #259 amendment, and both runs are listed. The number of stops has no limit, and each one is published.
+  - It is neutral but for one lenient case: a run that had answered just before the kill is made again. The repeat is the only second chance that a pair ever gets.
+  - Turned down: not counting it as a run, which would give a new try for every Ctrl-C.
+  - Turned down: reading the answer from its record. Since #428, a run that ends as the interrupt lands is no result, because it may have ended because of it.
+- **B. A repeat that was under way at a stop was the pair's last run.** A row under a case is then a miss, and a pair with no row is unanswered and listed apart. On the clean app the run can't complete or be resumed, and needs a fresh start. This can only lower our figures.
+  - Turned down: a third run after two interrupts, which brings back the free tries.
+- **C. What such a run spent counts in the total and towards `--max-usd`, and not in the median cost of a heal.**
+  - The amount isn't the cost of a whole attempt, so it can't be compared with one.
+  - Leaving it out can raise the median or lower it. The results file gives the number of such runs and what each spent (`stopped_runs`), so a reader can work out the other reading.
+  - Reading 3 of the #374 amendment counts as a heal "any run with at least one priced model response, whatever the run ended as, repeats and clean-app runs included". It now has this one exception.
+  - Turned down: counting it, which reading 3's words could be taken to ask.
+- **E. A run that stopped on evidence that the scorer refused can't be resumed.** The fault is ours and its fix is a new commit, so the way on is a new run. On the test split that is a second run with a reason.
+  - Turned down: making that run again, which pays twice and may repeat a run that had answered.
+  - Turned down: counting it as a miss, which the #428 amendment turned down too.
+- **F. After a stop because the source changed, a test run can't be resumed.** `results.py` refuses such a report on the test split, so finishing the run would only spend money. A dev run can go on. Its `source_unchanged` stays false, and the results file says in words that the source changed.
+  - A command can stop for another reason and find the change in its last read of the source. That counts as the same stop.
+  - Turned down: clearing the flag at the resume. The runs made before the change was noticed can't be tied to the commit.
+
+**What else this decides**
+
+- **`--max-usd` is the limit for the whole run,** over every command. What earlier commands spent counts: each receipt's calls and, for a run that was cut short, the `costs.jsonl` in its run record.
+- **A receipt that a power cut tore is refused,** and never read as a run under way, which could make an answered run a second time. A torn `costs.jsonl` is refused too, since counting part of it would let the run spend past its limit.
+- **The run cut short gets an ordinary receipt,** with the outcome `stopped_while_running`, and the resumed command writes it. A killed command can't write one, and one way for every stop is less to test. It isn't one of the tool's endings, so the scorer never reads it from a run.
+- **What can be equal.** A resumed run equals one that never stopped in its plan, its earlier receipts and its order and, with a scripted healer, in its scores. A pair that needed its repeat anyway can differ. Money, times, later run numbers and a real model's answers aren't equal.
+
+**Acceptance.** The factory's orchestrator accepted the rules on 2026-12-24, before any paid run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** `results.py` takes a completed report with stops, lists each run cut short, and refuses a report whose commands, stops, receipts and total don't add up. `schema_version` stays 1. Flake runs still don't resume (the #375 amendment's rule 2). *Cost impact:* none for this change, whose tests call no provider.
+
+## Amendment (2026-12-24): how flake reports enter the results file (#454)
+
+`results.py write --flake DIR`, given once for each app, reads the reports of `flake.py` beside the split runs' and fills in flake, the replay times and the strict replay cost. bench/README.md, *Results files*, has the keys and every refusal. One rule decides what a published figure covers, and the rest are choices about how.
+
+**The rule: no flake report, or exactly one for each app that the file holds.** The three figures then cover the same apps as every other total in the file. A dev file with one app still says at its top that the other is missing.
+- Turned down: a figure over whichever apps have a report. It would read as the 30-spec figure.
+
+**The other choices**
+
+- **The file's date and name stay the split runs',** even when a flake run ended on a later day. `write` never replaces or adds to a file, so the flake reports have to be given at the one `write`, and the refusal of a name that exists says so.
+  - Turned down: the latest end of any run, flake runs included. The same split runs could then have two files, one with flake figures and one without.
+- **Every figure is computed again from the plans and the receipts, and none is copied.** Flake is one call of `metrics.flake` over every app's specs together. A report whose own `figures` differ is refused.
+  - Turned down: copying each app's `figures`. A count edited there would be published, and two apps' rates don't add up to one with its interval.
+- **What is refused.** A flake report has to say that it is a full run that completed, of the same source as the app's split run. That catches an accident, such as the folder of an earlier commit, and a careless edit. It doesn't prove that nobody edited the report by hand (*What isn't seen*, below).
+  - `flake_report.figures` now refuses by itself a `repeat` or a `timing_samples` other than a full run's, rounds that aren't each there once and in order, a `clients_built` that isn't the integer 0, and a time that is negative or not finite. Until now it only counted the receipts of each kind and spec, so a copy of a good receipt could stand in for a failed one.
+  - `specs` and `ten_step_specs` have to be exactly the roster's for the app. Without the first, a diagnostic of one spec, with `diagnostic` edited to false, gives a figure over 20 replays. Without the second, a designated spec that never passed could be left out of the times.
+  - `hashes` has to equal the split run's, besides `commit` and `tree`. A compiled script edited under `skip-worktree` leaves those two as they were, and only its hash tells. Turned down: comparing the commit and the tree alone.
+- **What isn't seen.** Nothing here proves that a report wasn't edited by hand. bench/README.md, *Results files*, lists the false reports that were tried on this code and got past.
+  - A digest covers one receipt, and neither the report around it nor the run that it came from. So every field outside the receipts is the report's own word, those that the refusals read included: `commit`, `tree`, `hashes`, `diagnostic`, `completed`, `stops`, `source_unchanged`, `exit` and `clients_built`, as well as `steps`, `machine`, `commands` and `ended_at`.
+  - Several of those false reports need no digest computed again. One is of an earlier commit, with the split run's `commit`, `tree` and `hashes` copied in, and its `figures` don't even change. Another has a failed replay's receipt replaced by that of the same spec and round from another flake run, with `figures` to match.
+  - Someone who does compute the digests and `figures` again can write any ending that a replay can have, and any time that isn't negative.
+  - No start record holds a flake report. On the test split, one holds a split run's `commit`, `tree` and `hashes`, since its hash is of the whole plan but for the spending limit.
+  - Nobody counts how often a flake run was made, and the Markdown says so.
+  - Turned down: checking `steps` against the checkout's compiled scripts, which would tie `write` to those as well.
+- **Without flake reports the reason is `No flake report was given`,** in all three places, and it cites no ticket. It is printed in every such file, long after a ticket is closed.
+  - Turned down: the old words with a new number. That the figures "aren't measured yet" stops being true once this lands.
+- **A time that no sample gave says "not measured" and why,** and so does a rate when no spec ever passed. The #374 amendment says that a figure in the results file is never null, and `flake_report.figures` has null for such a time.
+  - Turned down: null, or the time of a sample that didn't pass.
+
+**What moved.** The #375 amendment gives #454 one more task: to let `starts.admit` take the started script's name, and to call it in `flake.py`. #470 has that now, with the other points about how `flake.py` itself runs. Both tickets land before #392 and #397 make the measured runs.
+
+**Acceptance.** The factory's orchestrator accepted the rule on 2026-12-24, before any flake run, under the maintainer's permission of 2026-12-23 (*Similar rules in the rest of M3*, in the #373 amendment above). It accepted the other choices under the maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** `schema_version` stays 1. A file written without flake reports differs from an earlier one in the three reasons alone, and one written with them also has `flake_runs`, each flake run's command, machine and end. No number here is a measurement, since no flake run has been made. *Cost impact:* none: `write` starts nothing and calls no model.

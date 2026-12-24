@@ -5,8 +5,8 @@ It is pure: it starts nothing and reads no clock and no variable. A document hol
 outcomes, times, counts, IDs and hashes. None holds a URL, error text, a reason or
 page text, because each field is copied by name and none of those is named."""
 
+import math
 import statistics
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Final, Literal, NamedTuple
@@ -122,21 +122,19 @@ def receipt(
 
 def figures(plan: Mapping[str, Any], receipts: Receipts) -> Json:
     """One app's flake, replay times and strict replay cost, from its plan and its
-    receipts alone. A ValueError unless they are every replay of a full run and none
-    of them asked for a model client: anything less isn't a measurement."""
-    selected, timed = plan["specs"]["selected"], plan["ten_step_specs"]
-    wanted = Counter({("flake", spec): plan["repeat"] for spec in selected})
-    for kind in TIMED:
-        wanted.update({(kind, each["spec"]): plan["timing_samples"] for each in timed})
-    if plan["diagnostic"] or wanted != Counter(
-        (each["kind"], each["spec"]) for each in receipts
-    ):
-        raise ValueError("not every replay of a full run")
-    if any(each["clients_built"] for each in receipts):
-        raise ValueError("a replay asked for a model client, so its cost isn't known")
+    receipts alone. Anything less than a full run isn't a measurement, so a
+    ValueError, which names a field and no value, unless
+    - the plan isn't a diagnostic's, and its `repeat` and `timing_samples` are
+      FULL_REPEAT and TIMING_SAMPLES;
+    - the receipts are those of each planned round, once and in order for each kind
+      and spec, and no other;
+    - each `clients_built` is the integer 0, and each time is finite and not negative.
+    It can't tell that the plan has all of the app's specs, that a receipt's digest is
+    its own, or that the plan and the receipts are all of one run."""
+    _refuse_partial(plan, receipts)
     return {
-        "flake": _flake(plan["app"], selected, receipts),
-        "replay_time": [_timed(each, receipts) for each in timed],
+        "flake": _flake(spec_replays(plan, receipts)),
+        "replay_time": [_timed(each, receipts) for each in plan["ten_step_specs"]],
         # Every receipt's count is 0: this is what the watch saw, not a sum of costs.
         "strict_replay_cost": {
             "usd": "0",
@@ -144,6 +142,42 @@ def figures(plan: Mapping[str, Any], receipts: Receipts) -> Json:
             "replays": len(receipts),
         },
     }
+
+
+def _refuse_partial(plan: Mapping[str, Any], receipts: Receipts) -> None:
+    """The refusals of `figures`."""
+    timed = [each["spec"] for each in plan["ten_step_specs"]]
+    planned = {("flake", spec): FULL_REPEAT for spec in plan["specs"]["selected"]}
+    planned |= {(kind, spec): TIMING_SAMPLES for kind in TIMED for spec in timed}
+    # Counting the receipts would let a copy of a good one stand in for a failed one.
+    rounds: dict[tuple[str, str], list[int]] = {}
+    for each in receipts:
+        rounds.setdefault((each["kind"], each["spec"]), []).append(each["round"])
+    every = {key: list(range(1, last + 1)) for key, last in planned.items()}
+    # `false` and 0.0 equal 0 as well.
+    clients = [each["clients_built"] for each in receipts]
+    counted = all(type(count) is int and count == 0 for count in clients)
+    seconds, wall_seconds = (
+        all(0 <= each[name] < math.inf for each in receipts)
+        for name in ("seconds", "wall_seconds")
+    )
+    for right, what in (
+        (not plan["diagnostic"], "diagnostic: true, so not every replay of a full run"),
+        (plan["repeat"] == FULL_REPEAT, "repeat: not a full run's"),
+        (plan["timing_samples"] == TIMING_SAMPLES, "timing_samples: not a full run's"),
+        (
+            rounds == every,
+            "runs: not every replay of a full run, each round once and in order",
+        ),
+        (
+            counted,
+            "runs: clients_built: not the 0 that a replay without a model client has",
+        ),
+        (seconds, "runs: seconds: negative or not finite in a receipt"),
+        (wall_seconds, "runs: wall_seconds: negative or not finite in a receipt"),
+    ):
+        if not right:
+            raise ValueError(what)
 
 
 def _passed(replay: Mapping[str, Any]) -> bool:
@@ -155,13 +189,19 @@ def _of(receipts: Receipts, kind: Kind, spec: str) -> Receipts:
     return [each for each in receipts if (each["kind"], each["spec"]) == (kind, spec)]
 
 
-def _flake(app: str, selected: Sequence[str], receipts: Receipts) -> Json:
+def spec_replays(plan: Mapping[str, Any], receipts: Receipts) -> list[SpecReplays]:
+    """What `metrics.flake` takes of the flake pass: each selected spec's replays."""
+    return [
+        SpecReplays(
+            plan["app"], spec, tuple(map(_passed, _of(receipts, "flake", spec)))
+        )
+        for spec in plan["specs"]["selected"]
+    ]
+
+
+def _flake(specs: Sequence[SpecReplays]) -> Json:
     """What `metrics.flake` gives for the flake pass, and `flaky`, the specs that both
     passed and didn't."""
-    specs = [
-        SpecReplays(app, spec, tuple(map(_passed, _of(receipts, "flake", spec))))
-        for spec in selected
-    ]
     flaky = [each.spec_id for each in specs if len(set(each.passed)) == 2]
     return asdict(metrics.flake(specs)) | {"flaky": flaky}
 

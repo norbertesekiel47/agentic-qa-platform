@@ -1,6 +1,8 @@
-"""Tests for results_table.py: a results file's Markdown, from its JSON alone (#374).
+"""Tests for results_table.py: a results file's Markdown, from its JSON alone (#374,
+#454).
 
-`document` is a made-up results file. Its numbers measure nothing.
+`document` is a made-up results file, and `repeated` the same with flake figures. Their
+numbers measure nothing.
 
 Run: uv run pytest bench/harness/test_results_table.py
 """
@@ -9,11 +11,12 @@ import json
 import re
 import string
 import unittest
-from typing import Any
+from typing import Any, get_args
 
 import manifest
 import results_table
 from results_table import escaped, render
+from run_report import Why
 
 COMMIT = "c" * 40
 RATE = {
@@ -74,6 +77,7 @@ def run(start: int | None) -> dict[str, Any]:
         "ended_at": "2026-12-23T10:00:00Z",
         "cases": {"bugs": 3, "benign": 1},
         "specs": 2,
+        "stopped_runs": [],
         "start": start,
     }
 
@@ -232,7 +236,7 @@ An interval shows how far the true rate could plausibly be from the measured one
 - **General page check:** an error the page raised, a failed server request or a broken image, not something the spec's text expects.
 - **Repaired:** in every spec listed for the change, the tool noticed it, found the element again, and every expectation then passed. Passing without a repair counts as a miss.
 - **Problems reported by other specs:** reports by specs that the change wasn't listed under. They may be real effects that nobody listed.
-- **Repair attempt:** any run that called a paid model, whether or not the repair worked.
+- **Repair attempt:** any run that called a paid model, whether or not the repair worked. A run cut short when its command stopped is left out, because what it spent isn't the cost of a whole attempt.
 
 [bench/README.md](../README.md#what-the-results-must-say) lists the limits to read with these numbers.
 
@@ -326,6 +330,7 @@ These are in no figure above. They count only in a table of their own: not measu
 | `inconclusive` | The tool couldn't tell |
 | `non_resumable` | The run stopped at an action it couldn't safely repeat |
 | `no_sandbox`, `reset_unsafe`, `unreachable`, `record_error`, `no_response`, `egress_blocked` | No answer: the run couldn't be started or finished |
+| `stopped_while_running` | Not an answer: the command was stopped while the run was under way. It counts as a run that gave no answer |
 """
 
 
@@ -444,7 +449,7 @@ class RenderTests(unittest.TestCase):
     def test_each_command_model_and_stop_of_a_run_is_shown(self) -> None:
         found = document()
         shop = found["runs"]["shop"]
-        shop["commands"].append("again")
+        shop["commands"] += ["again", "and again"]
         shop["models"]["vision"] = {
             "provider": "openai",
             "model": "other",
@@ -456,15 +461,286 @@ class RenderTests(unittest.TestCase):
             {"after_run": 5, "why": "spend_limit"},
         ]
         lines = render(found).splitlines()
-        self.assertIn("- Command: again", lines)
         self.assertIn(
-            "- Stops: after run 3: interrupted, after run 5: spend_limit", lines
+            "- Stopped after run 3: someone interrupted it. Resumed with: again", lines
+        )
+        self.assertIn(
+            "- Stopped after run 5: the next run might not have fitted in the spending "
+            "limit. Resumed with: and again",
+            lines,
         )
         self.assertIn(
             "- Models: healer: claude\\-x (anthropic), effort none, fallback none; "
             "vision: other (openai), effort low, fallback third",
             lines,
         )
+
+
+class StopTests(unittest.TestCase):
+    """What *How it was run* says of a run that stopped and was resumed (#430)."""
+
+    def lines(self, stops: list[tuple[int, str]], cut: list[Any]) -> list[str]:
+        """The lines that a run's commands and stops have. The second command and
+        those after it are `again 1`, `again 2` and so on."""
+        found = document()
+        shop = found["runs"]["shop"]
+        shop["commands"] += [f"again {n}" for n, _ in enumerate(stops, 1)]
+        shop["stops"] = [{"after_run": n, "why": why} for n, why in stops]
+        shop["stopped_runs"] = cut
+        section = render(found).split("### shop\n")[1].split("\n\n")[0]
+        lines = section.splitlines()
+        plain = render(document()).split("### shop\n")[1].split("\n\n")[0].splitlines()
+        # The command, and all that has nothing to do with a stop, is as it was.
+        self.assertEqual(lines[: len(plain) - 1], plain[:-1])
+        return lines[len(plain) - 1 :]
+
+    def cut(self, number: int, case: str | None, spec: str, usd: str) -> Any:
+        return {"run": number, "case": case, "spec": spec, "spent_usd": usd}
+
+    def test_each_reason_has_its_own_words(self) -> None:
+        for why, words in {
+            "interrupted": "someone interrupted it",
+            "spend_limit": "the next run might not have fitted in the spending limit",
+            "switch_failed": "the app couldn't be built or switched",
+            "source_changed": "the source had changed, or couldn't be read",
+            "unexpected": "an unexpected error",
+            "no_report": (
+                "the command ended without a report, as after a kill, a closed terminal "
+                "or a power cut"
+            ),
+            "clean_unanswered": "a spec gave no answer twice on the clean app",
+        }.items():
+            with self.subTest(why):
+                self.assertEqual(
+                    self.lines([(4, why)], []),
+                    [
+                        f"- Stopped after run 4: {words}. Resumed with: again 1",
+                        "- Runs cut short by a stop: none",
+                    ],
+                )
+
+    def test_every_reason_a_command_can_stop_for_has_words(self) -> None:
+        self.assertEqual(results_table.STOPS.keys(), {*get_args(Why.__value__)})
+
+    def test_a_stop_before_the_first_run(self) -> None:
+        self.assertEqual(
+            self.lines([(0, "switch_failed"), (0, "interrupted")], []),
+            [
+                (
+                    "- Stopped before run 1: the app couldn't be built or switched. "
+                    "Resumed with: again 1"
+                ),
+                "- Stopped before run 1: someone interrupted it. Resumed with: again 2",
+                "- Runs cut short by a stop: none",
+            ],
+        )
+
+    def test_one_run_cut_short_and_two(self) -> None:
+        money = (
+            "This money is in the total and not in the median cost of a repair attempt"
+        )
+        one = self.cut(5, "conduit-bug-001", "alpha", "0.04")
+        stops = [(4, "interrupted"), (8, "no_report")]
+        self.assertEqual(
+            self.lines(stops, [one])[-1],
+            "- Runs cut short by a stop: 1. Run 5 (conduit-bug-001: alpha) spent 0.04 "
+            f"USD. {money}",
+        )
+        self.assertEqual(
+            self.lines(stops, [one, self.cut(9, None, "beta", "0")])[-1],
+            "- Runs cut short by a stop: 2. Run 5 (conduit-bug-001: alpha) spent 0.04 "
+            f"USD. Run 9 (clean app: beta) spent 0 USD. {money}",
+        )
+
+    def test_a_command_with_markdown_in_it_is_escaped(self) -> None:
+        found = document()
+        shop = found["runs"]["shop"]
+        shop["commands"].append("[x](y)|\n<z> --resume")
+        shop["stops"] = [{"after_run": 1, "why": "interrupted"}]
+        self.assertIn(
+            "- Stopped after run 1: someone interrupted it. Resumed with: "
+            "\\[x\\]\\(y\\)\\|\\u000a\\<z\\> \\-\\-resume\n",
+            render(found),
+        )
+
+    def test_a_stop_that_no_command_followed_is_no_results_file(self) -> None:
+        found = document()
+        found["runs"]["shop"]["stops"] = [{"after_run": 1, "why": "interrupted"}]
+        with self.assertRaises(ValueError):
+            render(found)
+
+
+def upper(count: int, total: int, bound: float) -> dict[str, Any]:
+    return {
+        "measured": True,
+        "count": count,
+        "total": total,
+        "point": count / total,
+        "lower": None,
+        "upper": bound,
+        "method": "exact (Clopper-Pearson)",
+        "sidedness": "one-sided upper",
+        "level": "95%",
+        "assumption": None,
+    }
+
+
+def samples(*outcomes: str) -> dict[str, Any]:
+    passed = outcomes.count("passed")
+    return {
+        "samples": len(outcomes),
+        "passed": passed,
+        "outcomes": list(outcomes),
+        "seconds": {"measured": True, "median": 3.04, "slowest": 5.0},
+        "wall_seconds": {"measured": True, "median": 4.06, "slowest": 6},
+    }
+
+
+def repeated() -> Any:
+    """`document`, with what flake reports fill in."""
+    found = document()
+    good = ("passed",) * 5
+    lost = ("passed", "passed", "unreachable", "passed", "inconclusive")
+    pooled = upper(3, 60, 0.1238)
+    pooled["assumption"] = "replays are conditionally independent"
+    found["figures"] |= {
+        "flake": {
+            "measured": True,
+            "pooled": pooled,
+            "incidence": upper(1, 3, 0.8647),
+            "broken": [{"app": "shop", "spec": "gamma"}],
+            "flaky": [{"app": "shop", "spec": "alpha"}],
+        },
+        "replay_time": {
+            "measured": True,
+            "specs": [
+                {
+                    "app": "shop",
+                    "spec": spec,
+                    "steps": steps,
+                    "ten_steps": steps >= 10,
+                    "cold": samples(*good),
+                    "back_to_back": samples(*back),
+                }
+                for spec, steps, back in (("alpha", 12, lost), ("beta", 9, good))
+            ],
+        },
+        "strict_replay_cost": {
+            "measured": True,
+            "usd": "0",
+            "clients_built": 0,
+            "replays": 100,
+        },
+    }
+    found["flake_runs"] = {
+        "shop": {
+            "commands": ["bench/harness/flake.py shop --out .scratch/x"],
+            "machine": found["runs"]["shop"]["machine"],
+            "ended_at": "2026-12-24T10:00:00Z",
+        }
+    }
+    return json.loads(json.dumps(found))
+
+
+SPREAD = "median 3.0 s, slowest 5.0 s | median 4.1 s, slowest 6.0 s"
+REPLAYS = f"""## Repeated replays
+
+A flake run replays an app's specs over and over on the clean app. An unreliable replay is one that didn't pass, whatever it ended as, of a spec that passed at least once. Nothing limits how often such a run may be made, so this one may have been made again after an earlier one, and only the report that was given shows.
+
+### Specs that never passed
+Each has a broken script, not an unreliable one, and is in neither rate above.
+
+- shop: gamma
+
+### Specs that both passed and failed
+- shop: alpha
+
+### Replay times
+| App | Spec | Steps | Replay | Passed | Time | Wider time | Samples that didn't pass |
+|---|---|---|---|---|---|---|---|
+| shop | alpha | 12 | cold | 5 of 5 | {SPREAD} | none |
+| shop | alpha | 12 | back to back | 3 of 5 | {SPREAD} | sample 3: unreachable; sample 5: inconclusive |
+| shop | beta | 9, so not a 10-step time | cold | 5 of 5 | {SPREAD} | none |
+| shop | beta | 9, so not a 10-step time | back to back | 5 of 5 | {SPREAD} | none |
+
+- **Time:** the replay's own, as the tool prints it, with the spec's reset. It leaves out starting Python, admitting the spec, starting and stopping Playwright's driver, and writing the run's two documents.
+- **Wider time:** adds the driver's start and stop and those two documents. It still isn't the whole process.
+- **Cold:** a spec's first replay after the app's containers were recreated, in a new browser. It isn't a cold machine: the disk cache and Docker may be warm.
+- **Back to back:** the same spec replayed again at once.
+- **A sample that didn't pass** gives no time, and isn't counted as an unreliable replay. None is replaced.
+
+### Flake runs
+| App | Command | Machine | Ended |
+|---|---|---|---|
+| shop | bench\\/harness\\/flake\\.py shop \\-\\-out \\.scratch\\/x | Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2 | 2026-12-24T10:00:00Z |
+
+"""
+EXACT = "exact (Clopper-Pearson), one-sided upper, 95%"
+REPEATED_ROWS = f"""| Unreliable replays | All apps | 3 of 60 (5.0%) | at most 12.4% | {EXACT}; assumes replays are conditionally independent |
+| Specs with an unreliable replay | All apps | 1 of 3 (33.3%) | at most 86.5% | {EXACT} |
+| Time for a 10-step replay | All apps | see *Replay times*, below | none | There is no single time over several specs |
+| Model cost of a plain replay | All apps | 0 USD over 100 replays | none | No replay asked for a model client. It isn't a sum of costs |
+"""
+
+
+class RepeatedTests(unittest.TestCase):
+    """What a file with flake figures shows (#454)."""
+
+    def test_the_file_is_the_same_but_for_its_rows_and_its_section(self) -> None:
+        self.maxDiff = None
+        today = "".join(
+            f"| {what} | All apps | not measured | none | No {name} yet |\n"
+            for what, name in (
+                ("Unreliable replays", "flake"),
+                ("Time for a 10-step replay", "time"),
+                ("Model cost of a plain replay", "cost"),
+            )
+        )
+        after = "## Bugs by category\n"
+        self.assertEqual((WHOLE.count(today), WHOLE.count(after)), (1, 1))
+        expected = WHOLE.replace(today, REPEATED_ROWS)
+        self.assertEqual(render(repeated()), expected.replace(after, REPLAYS + after))
+
+    def test_a_list_with_no_spec_says_none(self) -> None:
+        found = repeated()
+        found["figures"]["flake"] |= {"broken": [], "flaky": []}
+        text = render(found)
+        self.assertIn("is in neither rate above.\n\nNone.\n", text)
+        self.assertIn("### Specs that both passed and failed\nNone.\n", text)
+        found["figures"]["replay_time"]["specs"] = []
+        self.assertIn("### Replay times\nNone.\n", render(found))
+
+    def test_a_rate_or_a_time_that_nothing_passed_for_says_why(self) -> None:
+        found = repeated()
+        none = unmeasured("No spec passed")
+        found["figures"]["flake"] |= {"pooled": none, "incidence": none}
+        cold = found["figures"]["replay_time"]["specs"][0]["cold"]
+        cold |= samples(*("no_sandbox",) * 5)
+        cold |= dict.fromkeys(("seconds", "wall_seconds"), unmeasured("None passed"))
+        text = render(found)
+        for title in ("Unreliable replays", "Specs with an unreliable replay"):
+            self.assertEqual(
+                rows(text, title),
+                [[title, "All apps", "not measured", "none", "No spec passed"]],
+            )
+        (cells,) = (
+            row for row in rows(text, "shop") if row[1:4] == ["alpha", "12", "cold"]
+        )
+        self.assertEqual(
+            cells[4:7],
+            ["0 of 5", "not measured: None passed", "not measured: None passed"],
+        )
+        self.assertEqual(cells[7].count("no_sandbox"), 5)
+
+    def test_a_command_and_a_machine_with_markdown_in_them_are_escaped(self) -> None:
+        typed = "[x](y)|\n<z>"
+        found = repeated()
+        ours = found["flake_runs"]["shop"]
+        ours["commands"] = [typed]
+        ours["machine"] = dict.fromkeys(ours["machine"], typed)
+        text = render(found)
+        self.assertEqual(text.count("\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"), 1 + 3)
+        self.assertNotIn(typed, text)
 
 
 class EscapeTests(unittest.TestCase):
