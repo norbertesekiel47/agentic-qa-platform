@@ -38,7 +38,7 @@ ROLES: Final[Mapping[Perception, tuple[ModelRoleName, ...]]] = {
 }
 
 # All that an overlay may set: the config's own dotted keys, and the config's own types.
-# `Values` is what one for a heal may, the only kind that a results file holds.
+# `Values` is what one for a heal may, and `VerifierValues` one for a verified run.
 _Heals = TypedDict(
     "_Heals",
     {
@@ -56,6 +56,7 @@ class _Listed(_Heals, _Verifies, total=False):
 
 
 type Values = Annotated[_Heals, AtLeastOne]
+type VerifierValues = Annotated[_Verifies, AtLeastOne]
 type _Every = Annotated[_Listed, AtLeastOne]
 KEYS: Final = tuple(_Listed.__annotations__)
 _SHAPE: Final = TypeAdapter[_Every](_Every)

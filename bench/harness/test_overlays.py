@@ -994,10 +994,10 @@ class PublishedTests(AblationTestCase):
         self.assertNotIn(typed, text)
         self.assertIn(f"sets {shown} to {shown} and heal\\.perception to hybrid.", text)
 
-    def test_the_verified_table_waits_for_its_own_ticket(self) -> None:
+    def test_the_verified_table_waits_for_a_report_of_its_own(self) -> None:
         self.assertEqual(
             results.NO_VERIFIED,
-            "The checks that a model makes aren't measured yet (#486)",
+            "No verified report was given",
         )
 
 

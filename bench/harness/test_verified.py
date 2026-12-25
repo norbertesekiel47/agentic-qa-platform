@@ -1479,8 +1479,8 @@ class SourceTests(RefusalTestCase):
         return super().tools()._replace(source=starts.read_source)
 
     def test_a_completed_run_is_no_start_and_no_result(self) -> None:
-        """A run of the test split alone writes a start record, and the results file
-        has no verified figure until #486."""
+        """A run of the test split alone writes a start record, and `results.py write`
+        takes the report by `--verified` alone."""
         head = self.repo.git("rev-parse", "HEAD").strip()
         folder = self.root / starts.STARTS
         folder.mkdir(parents=True)

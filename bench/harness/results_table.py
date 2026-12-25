@@ -1,4 +1,4 @@
-"""The Markdown of a results file (#374, #454; bench/README.md, *Results files*).
+"""The Markdown of a results file (#374, #454, #486; bench/README.md, *Results files*).
 
 `render` is pure: it reads the JSON alone, as it was read back from disk, and nothing
 else, so the same file always gives the same text. It computes no figure and retypes
@@ -120,6 +120,13 @@ UNANSWERED: Final = """### Specs that gave no answer twice, where none was expec
 These are in no figure."""
 MODEL_CHECKED: Final = """### Checks that a model makes
 These are in no figure above. They count only in a table of their own:"""
+SEE_VERIFIED: Final = "see *The verified tables*, below"
+
+VERIFIED: Final = """## The verified tables
+
+A verified run replays an app's twins: copies of its specs, each with an expectation about how a page looks that a paid model judges. Each table is one run with one such model. Nothing here is in a figure or an amount above."""
+# Its rows, each named as in *Results*.
+VERIFIED_FIGURES: Final = ("detected", "exact_match", "false_positives")
 
 ANSWERS: Final = """## What the tool's answers mean
 | Answer | Meaning |
@@ -169,6 +176,7 @@ def render(results: Any) -> str:
     ValueError, a LookupError or a TypeError."""
     if results["schema_version"] != SCHEMA_VERSION:
         raise ValueError("another schema version")
+    _refuse_strict_cost(results)
     blocks = [
         *_opening(results),
         MEASURED,
@@ -181,9 +189,20 @@ def render(results: Any) -> str:
         *_misses(results),
         *_apart(results),
         *_made(results),
+        *_verified(results["verified"]),
         ANSWERS,
     ]
     return "\n\n".join(blocks) + "\n"
+
+
+def _refuse_strict_cost(results: Any) -> None:
+    """Refuse a verified table beside a plain replay that cost money or built a client.
+    A plain replay does neither, so a verified one's was put in its place (#486)."""
+    cost = results["figures"]["strict_replay_cost"]
+    if not (results["verified"]["measured"] and cost["measured"]):
+        return
+    if (cost["usd"], cost["clients_built"]) != ("0", 0):
+        raise ValueError("a plain replay's cost isn't 0")
 
 
 def _table(header: Sequence[str], rows: Iterable[Sequence[object]]) -> str:
@@ -454,13 +473,15 @@ def _apart(results: Any) -> list[str]:
         ("Case", "Spec", "First run", "Repeat"),
         [(*_place(each), *each["outcomes"]) for each in results["repeated"]],
     )
-    reason = results["verified"]["reason"]
+    verified = results["verified"]
+    where = SEE_VERIFIED
+    if not verified["measured"]:
+        where = f"{NOT_MEASURED}: {verified['reason']}"
     return [
         "## Listed apart",
         f"{REPEATED}\n\n{repeated}",
         f"{UNANSWERED}\n\n{_pairs(results['unanswered'])}",
-        f"{MODEL_CHECKED} {NOT_MEASURED}: {reason}.\n\n"
-        + _pairs(results["model_checked"]),
+        f"{MODEL_CHECKED} {where}.\n\n{_pairs(results['model_checked'])}",
     ]
 
 
@@ -537,6 +558,39 @@ def _model(role: str, model: Any) -> str:
     name, provider = escaped(model["model"]), escaped(model["provider"])
     effort, fallback = (escaped(model[key] or "none") for key in ("effort", "fallback"))
     return f"{escaped(role)}: {name} ({provider}), effort {effort}, fallback {fallback}"
+
+
+def _verified(verified: Any) -> list[str]:
+    """What the verified runs measured, each apart. Nothing when none was given."""
+    if not verified["measured"]:
+        return []
+    return [VERIFIED, *(part for each in verified["tables"] for part in _judged(each))]
+
+
+def _judged(run: Any) -> list[str]:
+    """One verified run: its figures, its runs, how it was made, and its limits."""
+    titles = {key: what for what, key in PER_APP}
+    figures = [(titles[key], *_cells(run[key])) for key in VERIFIED_FIGURES]
+    header = ("What", "Result", "Interval", "How the interval was computed")
+    runs = [
+        (each["run"], *_place(each), each["outcome"], f"{each['cost_usd']} USD")
+        for each in run["runs"]
+    ]
+    made = (
+        f"Model: {_model('verifier', run['model'])}",
+        _overlay(run["overlay"]),
+        f"Command: {escaped(run['command'])}",
+        f"Machine: {_machine(run['machine'])}",
+        f"Ended: {run['ended_at']}",
+        f"Spent on the model: {run['cost_usd']} USD",
+    )
+    return [
+        f"### {run['app']}, judged by {escaped(run['model']['model'])}",
+        _table(header, figures),
+        _table(("Run", "Case", "Spec", "The tool said", "Model cost"), runs),
+        _list(made),
+        f"What to read with these numbers:\n{_list(map(escaped, run['notes']))}",
+    ]
 
 
 def _starts(results: Any) -> str:
