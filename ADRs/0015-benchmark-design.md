@@ -430,3 +430,39 @@ The spec settled the names: `--verified`, the keys of `verified`, `unpriced`, an
 **Acceptance.** The factory's orchestrator accepted these choices on 2026-12-25: 1 to 5 under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted, and the rest under the general go-ahead of 2026-12-22 for M3. The maintainer is told of them and hasn't reviewed them. The same go-ahead covers #485's spending limit and its refusals, which the #485 amendment above doesn't say: the factory chose them, and the maintainer hasn't reviewed them.
 
 **Consequences.** No results file is committed yet, so `schema_version` stays 1 and no reader has to know an older `verified` key. A file written without a verified report differs from an earlier one in the reason alone. `run.py`'s heals don't have the count of point 1, and bench/README.md already says what that leaves open. *Cost impact:* none. No model call is added, and the tests call no provider.
+
+## Amendment (2026-12-25): one Markdown document compares the dev baseline with its ablations (#509)
+
+D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and each has a results file of its own. `bench/harness/comparison.py` puts the dev baseline and its ablations into one Markdown document, as two tables with the same rows: what each overlay sets and the seven figures, and below them the perception, the models and the file of each. It prints what the committed files hold and works out nothing. bench/README.md, *The comparison table*, has the command and every refusal.
+
+**The five counting rules**
+
+1. **One commit, not a range.** Every file has the baseline's `commit`, in full, and none has a run whose source changed. One commit fixes the tool, the harness, the price list, the specs, the scripts and the overlays, so a row differs from the baseline by its overlay alone.
+   - Turned down: a range that is checked for changes to the files that a run reads. It needs a list of those files, which would be a rule of its own.
+   - Turned down: any commits, each shown in its row. A difference could then come from the code, and nothing would say so.
+   - What it costs: when the tool changes after a baseline's runs, the ablations need a baseline of their own commit. That is one more paid run of the dev split, and the verified runs again if the table is to show them.
+2. **A row's cost is the median model cost of a repair attempt, with its interval,** as `figures.total.median_heal_cost` holds it. The #374 and #430 amendments say which runs it counts.
+   - Turned down: what the runs spent in all. That grows with every stop and repeat, and no file holds one amount for all of its apps, so the table would have to add them up.
+3. **A row has the file's totals over its apps:** the seven figures of `figures.total`, and nothing by app or by category. Flake, the replay times and the strict replay cost aren't in it, because no overlay can change a strict replay.
+   - Turned down: a row for each app too. The table would be three times as long, and each file's own Markdown has those figures.
+4. **The same cases, specs, scripts and apps in every file:** the same `manifest`, the same `apps`, and for each app the same `hashes`. Totals over other apps or other scripts aren't one comparison.
+   - Turned down: a table for each app, from `by_app`. It would allow an ablation that was run on one app alone.
+5. **One file for each configuration, and exactly one baseline,** which is the file without an overlay. Not every configuration has to be there.
+   - Turned down: taking the newer of two files, or pooling them. Whoever makes the table could then choose the result by running again.
+
+**The verified tables stand apart,** below the rows: one line for each table in the baseline's `verified` key, with its own cost, which is added to nothing. That follows the #485 and #486 amendments and needs no new rule.
+
+**Two tables and not one.** #509 asks for a row with all of it. That is 12 columns, of which the figures alone fit a page, so the perception, the models and the file stand in a second table with the same rows in the same order. Turned down: one table that has to be scrolled.
+
+**Committed means as Git has the file at `HEAD`.** So a table can't cite a file that was never committed.
+- Turned down: reading the disk.
+- Turned down: printing `HEAD`'s ID. The commit that adds the table changes it, and a rebase merge replaces it, so the command in the table could never make the same table again.
+
+**A string has to be one.** `results_table.escaped` escapes a string's characters. Given a JSON list or an object, it returns the strings inside as they are. So the command refuses a file that holds either where it prints a string by itself. `results.py table` doesn't refuse one: #509 changes nothing in `results_table.py`. `write` can't give such a file, so it takes an edit by hand.
+
+**What `write` believes, beside point 6 of the #486 amendment.** A split run's `models` has to name exactly the roles that its `perception` calls (`overlays.ROLES`). Before, a `hybrid` report whose `perception` and `overlay` were edited to `tree-only` or `vision-only` was written under that name, even with a call that such a run can't make, and a row of the table would have had the wrong name.
+- What still passes, beside the #486 amendment's list: the same edit with the unused role deleted from `models` too, when no run called that role.
+
+**Acceptance.** The factory's orchestrator accepted the five rules on 2026-12-25, under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The other choices come from #509's spec and its builder, under the general go-ahead of 2026-12-22 for M3. The maintainer is told of the rules and hasn't reviewed any of this.
+
+**Consequences.** All of #394's runs are made at one commit and on the same apps, the baseline included. The results file and its `schema_version` don't change. *Cost impact:* none. The command and its tests call no provider.

@@ -15,7 +15,7 @@ The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.m
 | `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
 | `roster.v1.split.sha256` | The roster's split assignment, hashed as the manifest's is; `--assign` writes it with the draw | Yes |
 | `manifest.v1.content.sha256` | The content hash over the test split's cases, their specs and the toggle checks (DATA_MODEL.md §8). `freeze.py` prints it and #389 commits it. Until then there is no such file, and `run.py` refuses `--split test` | Yes |
-| `results/` | The results files: a JSON file and its Markdown table (*Results files*, below) | Yes |
+| `results/` | The results files: a JSON file and its Markdown table (*Results files*, below). Also the comparison of a dev baseline with its ablations, a Markdown file alone (*The comparison table*, below) | Yes |
 | `results/starts/` | The start record of each run of the test split, and nothing else (*The test split*, below) | Yes |
 
 ## Commands
@@ -40,6 +40,7 @@ uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratc
 uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--verified .scratch/<verified dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none and, for a dev baseline, the twins' verified runs (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
+uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]   # the committed files of a dev baseline and its ablations, side by side in one Markdown file (The comparison table, below)
 uv run python bench/harness/flake.py <app> --out .scratch/<new dir> [--diagnostic [--repeat N] [--spec <id> ...]]   # flake, replay time and the $0 strict replay cost on the clean app, with no model call (Flake and replay time, below)
 uv run python bench/harness/verified.py <app> --max-usd USD --out .scratch/<new dir> [--overlay NAME]   # the app's twins in verified mode, scored, under a limit of their own; it makes paid model calls (The twins, in verified mode, below)
 
@@ -275,7 +276,7 @@ uv run python bench/harness/verified.py conduit --max-usd USD --out .scratch/<ne
 - **What a file may set** is a closed list: the four keys in the table, nested as the config nests them. No overlay sets a provider, a fallback, an effort, a budget, a price or another role. All that a file doesn't name stays as the app's config has it.
 - **The config file is never written,** and it is read once. So the plan and every run's healer, or its verifier, have the same config, whatever happens to the file meanwhile.
 - **The limits don't move.** One run's budget is still the committed `heal_model_usd`, or `verified_model_usd` for `verified.py`, and each command still needs `--max-usd`. Each response is priced at the rates of the model that gave it: those of a `models:` entry in the app's config or, without one, the pinned price map's. Neither app has such an entry and no overlay can add one, so a dearer model reaches both limits in fewer calls.
-- **One configuration** of a heal is one `run.py` command for each app, with the same overlay, and then one `results.py write` over their folders. The baseline is the same without the option. Make every run that you want at one commit before the first `write`, since its two new files make the tree dirty. One configuration of the verifier is one `verified.py` command, and `write` puts its report into the baseline's results file by `--verified` (*Results files*, below). So make that run before the baseline's `write` too.
+- **One configuration** of a heal is one `run.py` command for each app, with the same overlay, and then one `results.py write` over their folders. The baseline is the same without the option. Make every run that you want at one commit before the first `write`, since its two new files make the tree dirty. One configuration of the verifier is one `verified.py` command, and `write` puts its report into the baseline's results file by `--verified` (*Results files*, below). So make that run before the baseline's `write` too. *The comparison table*, below, puts the baseline and its ablations side by side, and takes files of one commit alone.
 - **The name is shown** in the line that the command prints before the first run (`conduit, dev split, overlay healer-haiku, ...` or `conduit, verified, overlay verifier-haiku, ...`), and it is in the plan, the report and the results file. A `run.py` configuration has a file of its own, with the overlay in its name and at its top. A verifier's overlay is in its own table of the baseline's file.
 - **In `run.py` it works with** `--case`, `--spec`, `--root` and `--resume`, and never on the test split, which runs on the committed config alone. `verified.py` has none of these options, and no split to choose.
 
@@ -542,7 +543,7 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 - a receipt that its `digest` doesn't match, or `pairs` or `scores` that aren't what `scoring.py` gives for the receipts;
 - reports that differ in commit, split, manifest hash, freeze hashes or overlay (its name, its values or its hash, or one with an overlay and one without), or an app given twice;
 - a manifest that isn't the one the runs were made with, or a report without all of its app's cases and pairs;
-- once all of the rest is right, a report whose own account doesn't add up: `runs` that aren't numbered from 1 up; `commands` that aren't one more than `stops`; an `after_run` that goes down or is no run's number; a run cut short where no command stopped; `source_unchanged` true beside a `source_changed` stop; a `spent_usd` that isn't the sum of the receipts' calls; or an `overlay` with a value that the report's own `perception` and `models` don't have;
+- once all of the rest is right, a report whose own account doesn't add up: `runs` that aren't numbered from 1 up; `commands` that aren't one more than `stops`; an `after_run` that goes down or is no run's number; a run cut short where no command stopped; `source_unchanged` true beside a `source_changed` stop; a `spent_usd` that isn't the sum of the receipts' calls; an `overlay` with a value that the report's own `perception` and `models` don't have; or `models` whose roles aren't exactly the ones that its `perception` calls;
 - after that, a call in a receipt that the report's `models` don't make: one of another mode than `heal`, of a role that isn't among them, or of another provider or model than that role's. A call by the role's fallback passes only right after a refusal by the role's own model in the same receipt, since the tool makes one in no other way;
 - and an `overlay` that isn't its committed file. Its name has to be one of the eight, and its values and its hash those of `overlays/<name>.yaml` as Git has it at the report's commit. A commit that this repository doesn't have is refused here too. That catches a name typed over another overlay's values, and a run made with an edited file that Git was told not to show (`skip-worktree`);
 - on the test split, also: an `overlay` that isn't null, `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report;
@@ -573,7 +574,7 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 **What it can't see in a split run's report, or in a verified one.** These checks catch an accident or a careless edit as well, and nothing here proves that a report wasn't edited by hand.
 - **A digest covers one receipt,** and not the report around it.
 - **An ablation's report that was edited so that `overlay` is null is published as a baseline.** Its *Models* and *Command* lines still show the truth. The same edit to a verified report puts its table where the config's own verifier goes, still with the model and the command that it had. Git isn't asked about the commit of a report without an overlay.
-- **`models` is held to the calls alone.** A role that no run called can have any model there, a fallback that no run called can be any model too, and no call says which `effort` it had.
+- **`models` is held to the calls, and in a split run's report to `perception` too.** A role that no run called can have any model there, a fallback that no run called can be any model too, and no call says which `effort` it had. A split run's report whose `perception` and `overlay` were edited to another configuration also passes when the role that this one doesn't call was deleted from `models` too, and no run called it.
 - **`machine`, `commands` and `ended_at` are the report's own word.** Any value of the right shape will do.
 - **Of a verified report's `hashes`, only the manifest's is compared.** No other report has the twins' specs and scripts, so an edited twin script that Git was told not to show isn't seen here. `verified.py` refuses to start on one.
 - **With the digests computed again,** a receipt can hold any ending that a run can have, any model and any cost, as long as the rest of the report follows from it.
@@ -593,6 +594,44 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 - **Nobody counts how often a flake run was made,** and the Markdown says so.
 
 Exit 0 means that both files are written.
+
+### The comparison table
+
+`comparison.py` puts a dev baseline and its ablations side by side in one Markdown file, `results/comparison-<sha>.md`, where `<sha>` is the first 12 digits of the runs' commit (#509; ADR-0015's #509 amendment has the counting rules and what was turned down):
+
+```bash
+uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]
+```
+
+- **It reads** the results files that you name, as Git has them at `HEAD` and never from the disk, so commit them first. Type each as its place from the repository's root, `bench/results/<name>.json`, with a name of the shape that `write` gives. The order doesn't matter. It starts no Docker, no browser and no model, and the one program that it runs is `git`.
+- **It works out nothing.** Every figure is one that a file holds in `figures.total`, printed as that file's own Markdown prints it, or "not measured" with the file's reason. There is no difference between two rows, no ranking, no best row and no default.
+- **It writes** the Markdown alone, over one that is there. The same files always give the same bytes. At the top it says that these are development numbers, and it has the command and the runs' commit.
+- **Two tables have the same rows,** the baseline first and then the ablations by name. The first has what each overlay sets and the seven figures, the median model cost of a repair attempt among them. The second has the perception, the models and the file of each. Below them is how the intervals were computed.
+- **The verified tables stand apart,** below: one line for each table in the baseline's `verified`, with its own cost, which is added to nothing.
+
+**In what order to work.** Every file has to be of one commit, and a file that `write` leaves is a change that Git sees. So make the runs of the baseline and of every ablation first, all at one commit, before the first `write` in that checkout, or make them in a second worktree of that commit. Then `write` each file, commit them all, and compare. When the tool changes after the baseline's runs, the ablations need a baseline of their own commit.
+
+**Refusals.** Exit 2, with nothing written, and a message that names a file or a key and never what was typed or held. In this order:
+1. a place of another shape: another folder, a `./` or a `..` in it, an absolute path or another suffix. The message has only its number among the files;
+2. a file whose name says `test`. Nothing of it is read;
+3. a file that Git doesn't have at `HEAD`;
+4. one that isn't a results file of this `schema_version`, or that has a list or an object where one string is printed;
+5. one whose name isn't the one that its `date`, `commit`, `split` and overlay give, such as a test-split file that was renamed;
+6. one with a run whose `source_unchanged` is false;
+7. files without a baseline among them;
+8. two files of one configuration, or one file given twice;
+9. a `commit` other than the baseline's, in full;
+10. a `manifest`, `apps` or an app's `hashes` other than the baseline's.
+
+The files are read in the order typed, and the first that one of 1 to 6 refuses ends the command.
+
+**What it can't see.**
+- **A results file that was edited by hand and then committed.** Nothing is judged against the reports again: `write` did that once.
+- **The machine of each row.** The file has it for each app's run, and the table doesn't show it.
+- **How often a configuration was run.** Nothing counts the runs of the dev split, and the Markdown says so.
+- **Which `HEAD` it read.** The Markdown has the runs' commit and the files' names, and not the commit that the files were read at.
+
+Exit 0 means that the file is written, and its path is the one line on stdout.
 
 ## Flake and replay time
 
