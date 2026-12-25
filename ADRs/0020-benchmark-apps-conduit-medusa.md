@@ -335,10 +335,10 @@ The gateway container still reaches that machine through `edge`, which it needs 
 
 **In the Dockerfiles, the test looks for the lines with `install` or the script's name.** They have to be the frozen install, the script's copy and its run, in that order. Another command that fetches a package, such as `pnpm add`, isn't found, and review has to see it. A list of every allowed `RUN` line would find it, but would also fail on each harmless change to an image.
 
-**The test fails on a layout that it can't read.** It reads the lockfile's text, so it expects one document with one `packages:` block, and in that block only what pnpm 10.11.1 writes there for a package from the registry. A change in pnpm's layout therefore can't blind it unnoticed. It isn't made to stop someone who forges a lockfile.
+**The test fails on a layout that it can't read.** It reads the lockfile's text, so it expects one document with one `packages:` block, whose lines are names with a version, fields, and what a field holds. It doesn't check that every field is one that pnpm writes. This is against a change in pnpm's layout that would blind the test. It isn't made to stop someone who forges a lockfile.
 
 The list is the lockfile as it stands. No license was read again for it: the README's counts are from #379 and #417.
 
 **Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
 
-**Evidence:** at ef71d306, `.venv/bin/pytest bench/harness/test_medusa_stack.py` gives 24 passed, eight of them new. Of 18 forms planted as pnpm writes them, 14 fail. The other four are the patch and three packages from outside `@medusajs/*`. All 10 layouts that pnpm doesn't write fail. How pnpm writes each form, and that it installs `configDependencies` without the lockfile, is from its source at 10.11.1, the version both images pin; pnpm itself wasn't run. #513's pull request has the planted copies and their results.
+**Evidence:** at ea3874f3, `.venv/bin/pytest bench/harness/test_medusa_stack.py` gives 24 passed, eight more than on `main`. Of 18 forms planted as pnpm writes them, 14 fail. The other four are the patch and three packages from outside `@medusajs/*`. The 10 planted layouts that pnpm doesn't write fail too. How pnpm writes each form, and that it installs `configDependencies` without the lockfile, is from its source at 10.11.1, the version both images pin; pnpm itself wasn't run. #513's pull request has the planted copies and their results.
