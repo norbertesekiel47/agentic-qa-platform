@@ -437,6 +437,25 @@ async def red_filled(
     await session.fill_secret(await element(session, "#f"), secret(sites, "RED"))
 
 
+def refresh_after(seconds: int) -> str:
+    """Markup that has a render of the page load itself again `seconds` after
+    it has loaded, and again after that. The live page cancels its own refresh
+    and keeps the element, which its archive then holds."""
+    return (
+        f'<meta http-equiv="refresh" content="{seconds}">'
+        "<script>addEventListener('load', () => stop())</script>"
+    )
+
+
+async def refreshed(render: Page) -> None:
+    """Wait until `render`'s own refresh has loaded it again, and cancel its
+    next one, which would race the picture."""
+    async with render.expect_event("framenavigated"):
+        pass
+    await render.wait_for_load_state()
+    await render.evaluate("stop()")
+
+
 def armed(script: str, value: str) -> str:
     """`script` with `VALUE` as a JavaScript string of `value`."""
     return script.replace("VALUE", json.dumps(value))
