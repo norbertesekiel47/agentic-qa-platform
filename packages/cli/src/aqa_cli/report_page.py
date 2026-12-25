@@ -607,31 +607,31 @@ def _reasoning_block(record: Record, verdict: Verdict) -> str:
     return f"<p>{bound}</p><p>Confidence: {_confidence(heal.confidence)}</p>{rationale}"
 
 
-def _image(seq: int | None, image: Image, said: str, about: str) -> str:
-    """`image`, at the path `report_record` validated: its alt text is fixed
-    words and the step's seq, and the element `about` names describes the step
-    in the record's words."""
+def _image(image: Image, alt: str, about: str) -> str:
+    """`image`, at the path `report_record` validated: its alt text `alt` is fixed
+    words, with a step's seq, and the element `about` names describes the step or
+    the check in the record's words."""
     return (
-        f'<img src="{html.escape(image.path)}" alt="Step {seq}: {said}" '
-        f'aria-describedby="{about}">'
+        f'<img src="{html.escape(image.path)}" alt="{alt}" aria-describedby="{about}">'
     )
 
 
+def _shot(shot: Image | Withheld | Gap, alt: str, about: str) -> str:
+    """`shot`'s image and a link to it, why it was withheld, or that it is not
+    recorded."""
+    if isinstance(shot, Withheld):
+        return f"<p>Withheld: {_e(shot.reason)}.</p>"
+    if isinstance(shot, Gap):
+        return f"<p>{_gap(shot)}</p>"
+    return f'{_image(shot, alt, about)}<p class="links">{_links((shot.path,))}</p>'
+
+
 def _side(seq: int | None, shot: Screenshot, said: str, about: str) -> str:
-    """One side of a step's screenshots, which shows `said`: its image and a
-    link to it, why it was withheld, or that it is not recorded; nothing when the
+    """One side of a step's screenshots, which shows `said`; nothing when the
     record cites none."""
     if shot is None:
         return ""
-    if isinstance(shot, Withheld):
-        shown = f"<p>Withheld: {_e(shot.reason)}.</p>"
-    elif isinstance(shot, Gap):
-        shown = f"<p>{_gap(shot)}</p>"
-    else:
-        shown = (
-            f"{_image(seq, shot, said, about)}"
-            f'<p class="links">{_links((shot.path,))}</p>'
-        )
+    shown = _shot(shot, f"Step {seq}: {said}", about)
     return f"<figure><figcaption>{said.capitalize()}</figcaption>{shown}</figure>"
 
 
@@ -644,8 +644,9 @@ def _swipe(
     return (
         '<figure class="swipe"><div class="ends"><span>Heal\'s first look</span> '
         "<span>As the step left it</span></div>"
-        f'<div class="frame">{_image(seq, first_look, _FIRST_LOOK, about)}'
-        f"{_image(seq, left_it, _LEFT_IT, about)}</div>"
+        '<div class="frame">'
+        f"{_image(first_look, f'Step {seq}: {_FIRST_LOOK}', about)}"
+        f"{_image(left_it, f'Step {seq}: {_LEFT_IT}', about)}</div>"
         f'<label for="swipe-{n}">Swipe between the heal\'s first look and the page '
         "as the step left it</label>"
         f'<input type="range" id="swipe-{n}" min="0" max="100" step="1" value="50" '
@@ -904,8 +905,22 @@ _FOR_THE_VERIFIER: Final = (
 _NO_CHECK: Final = "This run recorded no verdict on a check for the verifier."
 
 
+# What a check's picture shows, as its caption and alt text say it: not that the
+# verifier was sent it, since a check stopped after its look has one that wasn't.
+_CAPTURED: Final = "The page as aqa captured it for this check"
+
+
+def _picture(shot: Screenshot, check: Check, about: str) -> str:
+    """The picture aqa captured for `check`, and never a step's."""
+    if not check.looked:
+        return f"<p>{_gap('No look at the page is recorded for this check.')}</p>"
+    shown = _shot(Gap.ABSENT if shot is None else shot, _CAPTURED, about)
+    return f"<figure><figcaption>{_CAPTURED}</figcaption>{shown}</figure>"
+
+
 def _card(record: Record, verdict: Verdict, check: Check) -> str:
-    """One check for the verifier: aqa's verdict and reason first."""
+    """One check for the verifier: aqa's verdict and reason first, then the
+    picture."""
     title = f"check-{check.number}-title"
     why = "" if verdict.reason is None else f"<p>Why: {_e(verdict.reason)}</p>"
     return (
@@ -913,7 +928,9 @@ def _card(record: Record, verdict: Verdict, check: Check) -> str:
         f'aria-labelledby="{title}">'
         f'<h3 id="{title}"><code>{_e(verdict.name or "")}</code> '
         f"{_expectation(record, verdict.name or '')}</h3>"
-        f"<p>aqa decided: {_chip(_verdict_look(verdict))}</p>{why}</div>"
+        f"<p>aqa decided: {_chip(_verdict_look(verdict))}</p>{why}"
+        f'<div class="both">{_picture(verdict.screenshot_ref, check, title)}</div>'
+        f"<p>{_evidence_links(verdict)}</p></div>"
     )
 
 

@@ -55,6 +55,8 @@ _GAPS: Final = {Unread.ABSENT: Gap.ABSENT, Unread.BROKEN: Gap.BROKEN}
 _EVIDENCE: Final = re.compile(r"evidence/[0-9]+")
 # The folder of a look at the page for the verifier, in a verified replay (#256).
 _LOOK: Final = re.compile(r"verified/assertion-[0-9]+")
+# What an assertion's verdict in a verified replay may cite: either.
+_LOOK_OR_EVIDENCE: Final = re.compile(f"{_LOOK.pattern}|{_EVIDENCE.pattern}")
 _REPAIR: Final = re.compile(r"repairs/(?:assertion-)?[0-9]+\.json")
 _HEAL: Final = re.compile(r"heals/(?:assertion-)?[0-9]+")
 _EVIDENCE_FILES: Final = ("a11y_snapshot.yaml", "console_log.json", "network_log.json")
@@ -122,10 +124,10 @@ path that isn't one of the record's, which shows as "evidence not found"; or
 None when it cites nothing."""
 
 
-def _evidence(run: Path, path: object) -> Cited:
+def _evidence(run: Path, path: object, shape: re.Pattern[str]) -> Cited:
     if path is None:
         return None
-    if not isinstance(path, str) or _EVIDENCE.fullmatch(path) is None:
+    if not isinstance(path, str) or shape.fullmatch(path) is None:
         return ()
     return tuple(
         f"{path}/{name}" for name in _EVIDENCE_FILES if _regular(run, f"{path}/{name}")
@@ -252,9 +254,12 @@ class Heal:
 @dataclass(frozen=True)
 class Check:
     """What a verified replay records of a check for the verifier beside aqa's
-    verdict on it (#395): its place among the run's, from 1."""
+    verdict on it (#395): its place among the run's, from 1, and whether that
+    verdict cites the folder of a look at the page. One stopped before its look
+    cites the last step's evidence, whose screenshot, if any, isn't the check's."""
 
     number: int
+    looked: bool
 
 
 @dataclass(frozen=True)
@@ -319,9 +324,10 @@ def _heal(run: Path, value: object) -> Heal | None:
     )
 
 
-def _verdict(run: Path, entry: object) -> Verdict:
+def _verdict(run: Path, entry: object, *, verified: bool = False) -> Verdict:
     """The verdict `entry` gives, each field type-checked on its own, so one that
-    is malformed leaves the rest."""
+    is malformed leaves the rest. Only an assertion's in a `verified` replay may
+    cite the folder of a look at the page."""
     if not isinstance(entry, dict) or (subject := _subject(entry)) is None:
         return _UNREADABLE
     kind, name, seq = subject
@@ -329,7 +335,9 @@ def _verdict(run: Path, entry: object) -> Verdict:
     evidence = entry.get("evidence")
     path = _cited(entry)
     shot = evidence.get("screenshot") if isinstance(evidence, dict) else None
-    cited = _evidence(run, path)
+    looks = verified and kind == "assertion"
+    shape = _LOOK_OR_EVIDENCE if looks else _EVIDENCE
+    cited = _evidence(run, path, shape)
     return Verdict(
         kind,
         name,
@@ -340,7 +348,7 @@ def _verdict(run: Path, entry: object) -> Verdict:
         _integer(entry.get("locator_index")),
         path if isinstance(path, str) and cited else None,
         cited,
-        _screenshot(run, shot, path, _EVIDENCE),
+        _screenshot(run, shot, path, shape),
         _finding(entry.get("finding")),
         _heal(run, entry.get("heal")),
     )
@@ -362,17 +370,12 @@ def _verified(
     script (ADR-0024's #395 amendment)."""
     numbers = count(1)
     for entry in entries:
-        verdict = _verdict(run, entry)
-        if (
-            isinstance(entry, dict)
-            and verdict.kind == "assertion"
-            and (
-                verdict.name in asked
-                or entry.get("verifier") is not None
-                or _LOOK.fullmatch(str(_cited(entry)))
-            )
-        ):
-            verdict = replace(verdict, check=Check(next(numbers)))
+        verdict = _verdict(run, entry, verified=True)
+        if isinstance(entry, dict) and verdict.kind == "assertion":
+            looked = _LOOK.fullmatch(str(_cited(entry))) is not None
+            said = entry.get("verifier") is not None
+            if verdict.name in asked or said or looked:
+                verdict = replace(verdict, check=Check(next(numbers), looked))
         yield verdict
 
 
