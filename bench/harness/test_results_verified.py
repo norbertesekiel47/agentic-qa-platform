@@ -36,7 +36,14 @@ from test_overlays import (
 from test_results import BUG, OTHER, resigned
 from test_run import HEALED, MACHINE, KeyedDocker, raising
 from test_run_inputs import MODEL
-from test_verified import FOUND, UNSURE, End, FakeReplays, twin_script
+from test_verified import (
+    FOUND,
+    UNSURE,
+    End,
+    FakeReplays,
+    RefusingClient,
+    twin_script,
+)
 from test_verified import LOST as UNREACHED
 
 # The twins in ID order, and the one case of each.
@@ -85,12 +92,17 @@ class VerifiedResultsTestCase(AblationTestCase):
         self.roster = self.roster.model_copy(update={"twin_specs": twins})
 
     def judged(
-        self, overlay: str | None = None, ends: Ends | None = None, *, code: int = 0
+        self,
+        overlay: str | None = None,
+        ends: Ends | None = None,
+        *,
+        code: int = 0,
+        client: NotingClient | None = None,
     ) -> Path:
         """The folder of a verified run of Conduit's twins, which exits `code`."""
         self.count += 1
         out = self.root / ".scratch" / f"verified-{self.count}"
-        docker, client = KeyedDocker(), NotingClient()
+        docker, client = KeyedDocker(), client or NotingClient()
         replays = FakeReplays(docker, client, out)
         replays.ends = {key: list(value) for key, value in (ends or {}).items()}
         tools = verified.Tools(
@@ -522,11 +534,42 @@ class RefusalTests(VerifiedResultsTestCase):
         }.items():
             with self.subTest(name):
                 self.declines(calling(**{name: value}), said)
-        # A refusal is answered by the fallback.
-        code, shown = self.write(
-            self.ours, judged=[verifier(model=OPUS, fallback=SONNET)]
-        )
+        # The real model as the fallback, which nothing here was refused for.
+        self.declines(verifier(model=OPUS, fallback=SONNET), said)
+
+        def renamed(report: Any) -> None:
+            report["overlay"] = recorded(self.root, "verifier-opus")
+            report["models"]["verifier"] |= {"model": OPUS, "fallback": HAIKU}
+
+        self.declines(self.edited(self.judged("verifier-haiku"), renamed), said)
+        code, shown = self.write(self.ours, judged=[verifier(fallback=OPUS)])
         self.assertEqual(code, 0, shown)
+
+    def test_a_fallbacks_call_comes_right_after_a_refusal(self) -> None:
+        """The one way that `ModelRouter.call` makes one."""
+        config = self.bench.config | {"roles": {"verifier": {"fallback": OPUS}}}
+        (self.bench.qa() / "config.yaml").write_text(json.dumps(config))
+        self.repo.commit()
+        self.ours = self.finish()
+        good = self.judged(client=RefusingClient())
+        calls = self.report(good)["runs"][0]["calls"]
+        made = [(call["model"], call["status"]) for call in calls]
+        self.assertEqual(made, [(SONNET, "refusal"), (OPUS, "ok")])
+        for status in ("ok", "invalid"):
+
+            def answered(report: Any, status: str = status) -> None:
+                first, second = report["runs"][0]["calls"]
+                calls = [first | {"status": status}, second]
+                resigned(report["runs"][0], calls=calls)
+
+            with self.subTest(status):
+                self.declines(
+                    self.edited(good, answered),
+                    "runs.0: calls, models: they don't agree",
+                )
+        (table,) = self.written(self.ours, judged=[good])["verified"]["tables"]
+        self.assertEqual(table["model"]["fallback"], OPUS)
+        self.assertEqual(table["cost_usd"], self.report(good)["table"]["cost_usd"])
 
     def test_an_overlay_that_is_not_the_verifiers_own_file(self) -> None:
         good = self.judged("verifier-haiku")

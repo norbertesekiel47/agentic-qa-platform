@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
@@ -63,6 +64,7 @@ from test_run import (
     picks,
 )
 from test_run_test_split import GuardTestCase, StoppedTestCase
+from test_starts import Repo
 
 FOLDER = Path("bench/overlays")
 # Each overlay's one value (ADR-0007's 2026-12-10 amendment, D4).
@@ -977,6 +979,13 @@ class PublishedTests(AblationTestCase):
             self.assertEqual(code, 0, shown)
         self.assertEqual(len(self.files()), 6)
 
+    def test_an_inherited_git_dir_is_ignored(self) -> None:
+        """It would outrank the root, and the overlay come from another repository."""
+        folders, other = self.both("healer-haiku"), Repo(self)
+        with patch.dict(os.environ, {"GIT_DIR": str(other.root / ".git")}):
+            found = self.written(*folders)
+        self.assertEqual(found["overlay"], recorded(self.root, "healer-haiku"))
+
     def test_flake_reports_go_into_an_ablation_as_into_a_baseline(self) -> None:
         folders = self.both("vision-only")
         found = self.written(*folders, flakes=[self.flaked(), self.flaked("shop")])
@@ -1150,8 +1159,14 @@ class PublishedRefusalTests(AblationTestCase):
             report["overlay"] = recorded(self.root, "healer-opus")
             report["models"]["healer"]["model"] = OPUS
 
+        def answered(report: Any) -> None:
+            swapped(report)
+            report["models"]["healer"]["fallback"] = HAIKU
+
         said = "runs.2: calls, models: they don't agree"
         self.refuses(said, self.edited(self.ours, swapped))
+        # The real model as the fallback, which nothing here was refused for.
+        self.refuses(said, self.edited(self.ours, answered))
 
         def calling(**changes: str) -> Path:
             def change(report: Any) -> None:
@@ -1182,9 +1197,39 @@ class PublishedRefusalTests(AblationTestCase):
 
         said = "runs.2: calls, models: they don't agree"
         self.refuses(said, modelled(model=OPUS))
-        # A role's fallback answers for it. Git isn't read for a baseline.
+        self.refuses(said, modelled(model=OPUS, fallback=SONNET))
+        # Git isn't read for a baseline.
         with patch("subprocess.run", side_effect=AssertionError):
-            code, shown = self.write(modelled(model=OPUS, fallback=SONNET))
+            code, shown = self.write(modelled(fallback=OPUS))
+        self.assertEqual(code, 0, shown)
+
+    def test_a_fallbacks_call_comes_right_after_its_own_roles_refusal(self) -> None:
+        """The one way that `ModelRouter.call` makes one."""
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def called(*changes: dict[str, str]) -> Path:
+            def change(report: Any) -> None:
+                report["models"]["healer"]["fallback"] = OPUS
+                (call,) = report["runs"][2]["calls"]
+                resigned(report["runs"][2], calls=[call | each for each in changes])
+                cost = Decimal(call["cost_usd"]) * len(changes)
+                report["spent_usd"] = str(cost)
+
+            return self.edited(plain, change)
+
+        refusal, answer = {"status": "refusal"}, {"model": OPUS}
+        for name, calls in {
+            "the first call": (answer,),
+            "after an answer": ({}, answer),
+            "after half an answer": ({"status": "invalid"}, answer),
+            "after another role's": (refusal | {"role": "vision_fallback"}, answer),
+            "after the fallback's": (refusal, answer | refusal, answer),
+            "by a third model": (refusal, {"model": HAIKU}),
+        }.items():
+            with self.subTest(name):
+                self.refuses("runs.2: calls, models: they don't agree", called(*calls))
+        code, shown = self.write(called(refusal, answer, {}, refusal, answer))
         self.assertEqual(code, 0, shown)
 
 

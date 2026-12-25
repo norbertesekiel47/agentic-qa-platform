@@ -34,6 +34,7 @@ import run_report
 import starts
 import verified_report
 from aqa_core.config import Perception
+from aqa_core.model_costs import Status
 from aqa_core.spec import InvariantName, canonical_hash
 from aqa_runner.replay_result import Outcome
 from manifest import Case
@@ -97,6 +98,7 @@ class Call(_Read):
     mode: str
     provider: str
     model: str
+    status: Status
     cost_usd: Usd
 
 
@@ -798,19 +800,32 @@ def _refuse_calls(
     path: Path, runs: Iterable[Receipt], models: Mapping[str, Model], mode: str
 ) -> None:
     """Refuse a call in `runs` that a run in `mode` with `models` doesn't make. The
-    digests cover the calls, so a report whose `models` were edited is refused, unless
-    none of its runs called one of them (#486)."""
+    digests cover the calls, so a report whose model for a role was edited is refused
+    once a run called that role, even when the real one is given as the fallback (#486).
+    An edited model of a role that no run called still passes, and so does an edited
+    fallback that no run called."""
     for place, receipt in enumerate(runs):
-        for call in receipt.calls:
+        calls = receipt.calls
+        for before, call in zip((None, *calls), calls, strict=False):
             of = models.get(call.role)
             if (
                 of is None
                 or (call.mode, call.provider) != (mode, of.provider)
-                or call.model not in (of.model, of.fallback)
+                or not (call.model == of.model or _answers(call, before, of))
             ):
                 raise ValueError(
                     f"{path}: runs.{place}: calls, models: they don't agree"
                 )
+
+
+def _answers(call: Call, before: Call | None, of: Model) -> bool:
+    """Whether `call` is by the fallback of its role, which is `of`, right after that
+    role's own model refused. `ModelRouter.call` makes a fallback's call in no other
+    way, and lets no other call come between the two."""
+    if before is None or call.model != of.fallback:
+        return False
+    asked = (before.role, before.model, before.status)
+    return asked == (call.role, of.model, "refusal")
 
 
 def _refuse_overlay(root: Path, path: Path, commit: str, overlay: _Laid | None) -> None:
