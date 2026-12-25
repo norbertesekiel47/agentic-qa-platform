@@ -69,9 +69,10 @@ jobs:
       # A runner's nearest package mirror can slow to a trickle, and apt has no
       # minimum speed, so it never moves on (#472). This only downloads the
       # largest package the install below needs. If that fails or takes over
-      # 10 seconds, apt skips that mirror from here on (ADR-0029).
+      # 10 seconds, apt skips that mirror from here on (ADR-0029). gencaches
+      # reads the package lists first: on a cold disk that alone can take 10.
       - name: Skip the nearest package mirror when it is slow
-        run: sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }
+        run: sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }
       - name: What the first step left
         if: always()
         run: |
