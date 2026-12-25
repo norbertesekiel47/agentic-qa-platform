@@ -16,6 +16,7 @@ import asyncio
 import os
 import shlex
 import shutil
+import signal
 import sys
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
@@ -33,9 +34,9 @@ import manifest
 import roster
 import run_inputs
 import starts
+from anthropic._base_client import AsyncAPIClient, SyncAPIClient
 from aqa_core.project import SpecError
 from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
-from aqa_runner.locator_generation import register_identity_engine
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.redaction import Redactor
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
@@ -45,22 +46,24 @@ from machine import ReadMachine, read_machine
 from pilot import FAILURES, ReadSource, Source
 from pilot_inputs import UnusableSecretError
 from pilot_report import write_once
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
 from roster import Roster
-from run import StoppedError, _stopping, _typed
+from run import StoppedError, _interrupted, _kept, _stopping, _typed, own_driver
 from run_inputs import Selection
 from run_report import Json, stamp
 
 type Single = Callable[[StrictRun, Redactor], Awaitable[Replayed]]
 
-# Every class that a model client of ours is built through.
+# Every class that a model client of ours is built through, then the two that every
+# client of the Anthropic SDK inherits from. They are private there, so the import has
+# no fallback, and test_flake.py finds a client that no longer has either.
 CLIENTS: Final[tuple[type, ...]] = (
     ModelRouter,
     AnthropicClient,
     ChatAnthropic,
     anthropic.Anthropic,
     anthropic.AsyncAnthropic,
+    SyncAPIClient,
+    AsyncAPIClient,
 )
 
 
@@ -78,7 +81,8 @@ class Watch:
 @contextmanager
 def no_client() -> Iterator[Watch]:
     """Refuse and count every model client, so that none exists and nothing can be
-    spent. It can't see another process, or a provider called without CLIENTS."""
+    spent. One client counts once: the first constructor it reaches raises. It can't
+    see another process, or a provider called without CLIENTS."""
     watch = Watch()
 
     def refuse(*_: object, **__: object) -> NoReturn:
@@ -95,14 +99,9 @@ def no_client() -> Iterator[Watch]:
 
 async def replay_once(run: StrictRun, scan: Redactor) -> Replayed:
     """One strict replay of one spec, with no healer and no verifier, on a Playwright
-    driver of its own: failing to stop it changes nothing."""
-    playwright = await async_playwright().start()
-    try:
-        await register_identity_engine(playwright)
+    driver of its own."""
+    async with own_driver() as playwright:
         return await strict_replay(run, playwright, scan)
-    finally:
-        with suppress(OSError, PlaywrightError):
-            await playwright.stop()
 
 
 class Tools(NamedTuple):
@@ -209,7 +208,11 @@ class Run:
         self.progress.stop("client_built" if client else why)
 
     def finish(self) -> int:
-        """Read the source again, then write the report, once."""
+        """Read the source again, then write the report, once.
+
+        A Ctrl-C counts until the command stops listening to it, which is just before
+        it looks for one (ADR-0015's #470 amendment). So none can land between that
+        look, the report and the exit code, or make the last two differ."""
         if self.code is not None:
             return self.code
         progress = self.progress
@@ -219,15 +222,32 @@ class Run:
                 progress.source_unchanged = self._source() == self.start and not moved
         except StoppedError as stopped:
             progress.interrupted = progress.interrupted or stopped.why == "interrupted"
-        progress.clients_built = self.watch.built
         progress.ended_at = stamp(datetime.now(UTC))
         path = self.out / "report.json"
-        write_once(path, flake_report.report_document(self.plan, progress))
-        self.code = flake_report.exit_code(progress)
+        # This runs the handler of any that is still waiting, and drops each later one.
+        heard = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            progress.interrupted = progress.interrupted or _interrupted()
+            self._count_clients()
+            _kept(path, flake_report.report_document(self.plan, progress))
+            self.code = flake_report.exit_code(progress)
+        finally:
+            # The loop can still hang as it closes, and a Ctrl-C has to end that.
+            signal.signal(signal.SIGINT, heard)
         why = ", ".join(str(stop["why"]) for stop in progress.stops)
         ending = "completed" if progress.completed else f"stopped ({why})"
         print(f"{ending}, exit {self.code}: {path}")
         return self.code
+
+    def _count_clients(self) -> None:
+        """Note the count, and why the command ends here when it is above 0 and no
+        stop says so yet: the last read of the source can ask for a client too."""
+        progress = self.progress
+        progress.clients_built = self.watch.built
+        noted = any(stop["why"] == "client_built" for stop in progress.stops)
+        if progress.clients_built and not noted:
+            progress.completed = False
+            progress.stop("client_built")
 
 
 def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
@@ -235,11 +255,15 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     ValueErrors, or an error whose type alone is shown. An unusable test secret
     comes last, since it has an exit code of its own."""
     root, out, app = args.root, args.out, args.app
+    typed = {"flake.py": Path(sys.argv[0]), "--out": out}
+    starts.admit(root, "flake.py", typed)
     if not args.diagnostic:
         _undiagnosed(args)
     start = tools.source(root, out)
     if start.dirty:
         raise ValueError(f"{root}: uncommitted changes, so no report could cite it")
+    # The guard asks for both hash files too, but a flake run reads no split.
+    starts.nothing_hidden(root, out)
     if out.exists():
         raise ValueError(f"{out}: exists")
     if app not in flags.STACKS:

@@ -1,0 +1,24 @@
+<style>
+    .plant { display: flex; align-items: center; gap: 16px; padding: 8px; }
+    .icon { width: 40px; height: 32px; padding: 4px; }
+</style>
+<main id="shed">
+    <h1>Plants to water</h1>
+    <button onclick="document.querySelector('#tip').hidden = false">Show the tip</button>
+    <p id="tip" hidden>Water in the morning</p>
+    <ul class="plants"><li class="plant"><b>Sweet Basil</b><span>Due today</span><button class="icon"><svg width="16" height="16"><path d="M8 1C5 5 3 7 3 10a5 5 0 0 0 10 0c0-3-2-5-5-9z"/></svg></button></li><li class="plant"><b>Lemon Thyme</b><span>Due today</span><button class="icon"><svg width="16" height="16"><path d="M8 1C5 5 3 7 3 10a5 5 0 0 0 10 0c0-3-2-5-5-9z"/></svg></button></li><li class="plant"><b>Thai Basil</b><span>Due today</span><button class="icon"><svg width="16" height="16"><path d="M8 1C5 5 3 7 3 10a5 5 0 0 0 10 0c0-3-2-5-5-9z"/></svg></button></li></ul>
+    <p id="watered">No plant watered yet</p>
+</main>
+<script>
+    // A press on a row's button waters its plant: the row goes, and the app
+    // hears the plant's name, the first text in the row.
+    document.querySelector("#shed").addEventListener("click", (event) => {
+        const row = event.target.closest("li, tr, div");
+        if (row === null || event.target.closest("button") === null) return;
+        const texts = [...row.childNodes].map((node) => node.textContent.trim());
+        const name = texts.find((text) => text !== "");
+        row.remove();
+        document.querySelector("#watered").textContent = `${name} watered`;
+        fetch(`/did/${name.toLowerCase().replaceAll(" ", "-")}`);
+    });
+</script>

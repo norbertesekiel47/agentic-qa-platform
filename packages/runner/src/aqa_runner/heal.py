@@ -31,7 +31,9 @@ which names a point, and the element there, read without a click, goes through
 the same checks and generator. A canvas can't be confirmed, and the heal ends
 after that turn. Under `tree_only` there is no vision turn, and under
 `vision_only` no tree turn: the first look is evidence only, and that vision
-turn, with every guard, is the drift's first and last.
+turn, with every guard, is the drift's first and last. A target found by its
+row's text gets no turn at all, under any perception (ADR-0025's #434
+amendment): the first look is evidence only, and the heal ends.
 
 Each priced response is on disk in `costs.jsonl` before the next call, and each
 request sent leaves `heals/<key>/<n>.json`, or `vision.json`, whatever came
@@ -47,7 +49,14 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Final, Literal, TypedDict, assert_never
 
-from aqa_core.compiled import Click, Locator, Target, TargetCheck, TextInTarget
+from aqa_core.compiled import (
+    Click,
+    Locator,
+    Target,
+    TargetCheck,
+    TextInTarget,
+    by_row_text,
+)
 from aqa_core.config import ModelRoleName, Perception
 from aqa_core.heal_patch import literal_claim_spelled, text_claims
 from langchain_core.messages import BaseMessage
@@ -175,6 +184,10 @@ _TREE_ONLY: Final = (
 _TUNNELLED: Final = (
     "the target is covered, and an encrypted or WebSocket connection is open, so "
     "replay would refuse a step a heal inserts, and no model was asked"
+)
+_BY_ITS_ROW: Final = (
+    "the target is found by its row's text, which a heal neither writes nor "
+    "replaces, so no model was asked"
 )
 _NOT_RUN: Final = "uncover did not run: "
 _FOUND_ALREADY: Final = (
@@ -347,12 +360,16 @@ async def _turn(state: _Turns, runtime: Runtime[_Heal]) -> _Turns:
 async def _taken(context: _Heal, state: _Turns) -> _Turns | Offer | _Stop:
     """The turn's new state, or what ends the turns. A `vision_only` heal's
     first look sends no model its snapshot: its vision turn is the drift's
-    first."""
+    first. A target found by its row's text gets no turn, covered or not
+    (ADR-0025's #434 amendment): with its row gone, the element a model finds
+    most like it is another row's."""
     if (stop := _spent(context)) is not None:
         return stop
     snapshot = await _observed(context)
     if isinstance(snapshot, _Stop):
         return snapshot
+    if any(by_row_text(each) for each in context.target.locators):
+        return _Stop(_BY_ITS_ROW)
     if (at := covered(context.drift)) is not None:
         return await _uncover_turn(context, state, snapshot, at)
     if "healer" not in context.healing.roles:

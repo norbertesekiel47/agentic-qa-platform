@@ -1,37 +1,57 @@
 """Tests for flake.py: the command that measures flake and replay time on a clean app
-(#375).
+(#375, #470).
 
-Docker, git and, but for `RealReplayTests` and `DriverTests`, the replays are faked.
-`RealReplayTests` replays a loopback page in Chromium.
+Each command is typed at the root of a throwaway Git repository. Docker, the reading of
+the source but in `SourceTests` and, but for `RealReplayTests` and `DriverTests`, the
+replays are faked. `RealReplayTests` replays a loopback page in Chromium.
 
 Run: uv run pytest bench/harness/test_flake.py
 """
 
 import asyncio
+import ctypes
 import gc
 import json
+import operator
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
 import unittest
-from collections.abc import Callable, Mapping
-from contextlib import chdir, redirect_stderr, redirect_stdout, suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import (
+    AbstractContextManager,
+    chdir,
+    contextmanager,
+    nullcontext,
+    redirect_stderr,
+    redirect_stdout,
+    suppress,
+)
 from dataclasses import dataclass
+from datetime import datetime
+from functools import partial
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anthropic
 import flags
 import flake
+import freeze
 import manifest
 import pilot_report
 import roster
+import run_report
 import starts
-from aqa_runner.anthropic_client import KEY_VARIABLE
+from anthropic._base_client import AsyncAPIClient, SyncAPIClient
+from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
+from aqa_runner.model_router import ModelRouter
 from aqa_runner.redaction import NO_SECRETS, Redactor
 from aqa_runner.sandbox import SandboxUnavailableError
 from aqa_runner.strict_replay import Replayed, StrictRun
@@ -71,7 +91,41 @@ class WatchTests(unittest.TestCase):
                     self.assertEqual(watch.built, number)
             settings = {"model": "claude-sonnet-5-5", "api_key": "fake-key"}
             self.assertRaises(ClientBuiltError, ChatAnthropic.model_validate, settings)
-            self.assertEqual(watch.built, 6)
+            self.assertEqual(watch.built, 8)
+
+    def test_every_client_of_the_sdk_is_refused_and_counted_once(self) -> None:
+        """Bedrock's and Vertex's come from the SDK's two base clients alone. Any other
+        has a constructor of its own, which is refused before it reaches its base's."""
+        region = "fake-region"
+        builds: tuple[tuple[type, dict[str, str]], ...] = (
+            (anthropic.AnthropicBedrock, {"aws_region": region}),
+            (anthropic.AsyncAnthropicBedrock, {"aws_region": region}),
+            (anthropic.AnthropicVertex, {"region": region}),
+            (anthropic.AsyncAnthropicVertex, {"region": region}),
+            *((ModelRouter, {}), (AnthropicClient, {}), (ChatAnthropic, {})),
+            *((anthropic.Anthropic, {}), (anthropic.AsyncAnthropic, {})),
+        )
+        for client, given in builds:
+            with self.subTest(client.__name__), flake.no_client() as watch:
+                self.assertRaises(ClientBuiltError, client, **given)
+                self.assertEqual(watch.built, 1)
+
+    def test_every_client_the_sdk_exports_has_a_watched_base(self) -> None:
+        exported = {
+            each
+            for each in vars(anthropic).values()
+            if isinstance(each, type) and hasattr(each, "with_options")
+        }
+        self.assertLessEqual(
+            {
+                *(anthropic.AnthropicBedrock, anthropic.AsyncAnthropicBedrock),
+                *(anthropic.AnthropicVertex, anthropic.AsyncAnthropicVertex),
+            },
+            exported,
+        )
+        for each in exported:
+            with self.subTest(each.__name__):
+                self.assertTrue(issubclass(each, (SyncAPIClient, AsyncAPIClient)))
 
     def test_each_class_is_as_it_was_however_the_watch_ends(self) -> None:
         self.assertEqual(UNTOUCHED["ChatAnthropic"], INHERITED)
@@ -91,11 +145,13 @@ class WatchTests(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
             "import anthropic\n"
+            "from anthropic._base_client import AsyncAPIClient, SyncAPIClient\n"
             "from aqa_runner.anthropic_client import AnthropicClient\n"
             "from aqa_runner.model_router import ModelRouter\n"
             "from langchain_anthropic import ChatAnthropic\n"
             "found = [ModelRouter, AnthropicClient, ChatAnthropic]\n"
             "found += [anthropic.Anthropic, anthropic.AsyncAnthropic]\n"
+            "found += [SyncAPIClient, AsyncAPIClient]\n"
             "before = [dict(vars(each)).get('__init__') for each in found]\n"
             "import flake\n"
             "assert list(flake.CLIENTS) == found\n"
@@ -165,9 +221,24 @@ def planned(
 
 
 class FlakeTestCase(unittest.TestCase):
+    """Commands typed at the root of `repo`, which has neither freeze hash. `code` and
+    `modules` stand in for where their code was loaded from, which here is really this
+    repository."""
+
     def setUp(self) -> None:
-        self.bench = Bench(self)
+        self.bench, self.repo = Bench(self), Repo(self)
+        self.root = self.bench.root = self.repo.root
         os.environ[KEY_VARIABLE] = KEY
+        self.code = {place: self.root / place for place in starts.running()}
+        self.enterContext(patch("starts.running", lambda: self.code))
+        self.modules: dict[Path, Path | None] = {
+            place: self.root / place for place in starts.modules()
+        }
+        self.enterContext(patch("starts.modules", lambda: self.modules))
+        self.enterContext(patch("sys.argv", ["bench/harness/flake.py"]))
+        # Nothing here has to outlive a power cut, and asking the drive takes a while.
+        self.enterContext(patch("starts.fcntl", SimpleNamespace()))
+        self.enterContext(chdir(self.root))
         # What each read of the source finds, or a function that finds it or raises.
         self.sources: list[Source | Callable[[], Source]] = []
         self.source_keyed: list[bool] = []
@@ -197,21 +268,23 @@ class FlakeTestCase(unittest.TestCase):
         )
 
     def command(self, *extra: str) -> tuple[int, str]:
-        """The exit code and what was printed. However it ends, no class and no
-        variable is changed by it."""
+        """The exit code and what was printed. However it ends, no class, no variable
+        and no signal's handler is changed by it."""
         self.bench.save()
-        before = dict(os.environ)
+        before = dict(os.environ), signal.getsignal(signal.SIGINT)
+        out = str(self.out.relative_to(self.root))
         shown = StringIO()
         with redirect_stdout(shown), redirect_stderr(shown):
             try:
                 code = flake.main(
-                    [self.app, "--out", str(self.out), *extra],
-                    self.bench.root,
-                    self.tools(),
+                    [self.app, "--out", out, *extra], self.root, self.tools()
                 )
             except SystemExit as error:  # argparse refuses this way
                 code = cast(int, error.code)
-        self.assertEqual((inits(), dict(os.environ)), (UNTOUCHED, before))
+        after = dict(os.environ), signal.getsignal(signal.SIGINT)
+        self.assertEqual((inits(), after), (UNTOUCHED, before))
+        # What flake.py refuses isn't the test split's.
+        self.assertNotIn("--split test", shown.getvalue())
         return code, shown.getvalue()
 
     def ended(self, *extra: str) -> tuple[int, Any]:
@@ -462,9 +535,67 @@ class ClientTests(FlakeTestCase):
         self.assertEqual((code, stops), (3, [(2, "client_built")]))
         self.fresh("late")
         self.sources = [*[SOURCE] * 26, late]
-        code, _, report = self.stopped()
+        code, stops, report = self.stopped()
         self.assertEqual((code, report["clients_built"]), (3, 1))
-        self.assertTrue(report["completed"] and report["source_unchanged"])
+        self.assertEqual(stops, [(50, "client_built")])
+        self.assertFalse(report["completed"])
+        self.assertTrue(report["source_unchanged"])
+
+    def asks(
+        self, *, swallows: bool = True, interrupted: bool = False
+    ) -> Callable[[], Source]:
+        """A read of the source that asks for a client, with a Ctrl-C or without."""
+
+        def read() -> Source:
+            with suppress(*[ClientBuiltError] * swallows):
+                anthropic.Anthropic()
+            if interrupted:
+                signal.raise_signal(signal.SIGINT)
+            return SOURCE
+
+        return read
+
+    def test_a_client_in_the_last_read_of_the_source_is_a_stop(self) -> None:
+        for swallows in (True, False):
+            with self.subTest(swallows=swallows):
+                self.fresh(f"late-{swallows}")
+                self.sources = [*[SOURCE] * 26, self.asks(swallows=swallows)]
+                code, shown = self.command()
+                self.assertEqual(code, 3)
+                path = f"late-{swallows}/report.json"
+                self.assertEqual(
+                    shown.splitlines()[-1], f"stopped (client_built), exit 3: {path}"
+                )
+                report = self.document("report.json")
+                self.assertEqual(
+                    report["stops"], [{"after_run": 50, "why": "client_built"}]
+                )
+                self.assertEqual(
+                    (report["figures"], report["completed"], report["clients_built"]),
+                    (None, False, 1),
+                )
+                # An error in place of an answer doesn't say that nothing changed.
+                self.assertEqual(report["source_unchanged"], swallows)
+                self.assertEqual(report["exit"], 3)
+
+    def test_a_late_client_beside_another_ending(self) -> None:
+        self.sources = [*[SOURCE] * 26, self.asks(interrupted=True)]
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (130, [(50, "client_built")]))
+        self.assertFalse(report["completed"])
+
+        self.fresh("moved")
+        self.sources = [*[SOURCE] * 7, MOVED, self.asks()]
+        code, stops, _ = self.stopped()
+        both = [(12, "source_changed"), (12, "client_built")]
+        self.assertEqual((code, stops), (3, both))
+
+        self.fresh("twice")
+        self.replays.ends = {50: End(builds=ChatAnthropic, swallows=True)}
+        self.sources = [*[SOURCE] * 26, self.asks()]
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (3, [(50, "client_built")]))
+        self.assertEqual(report["clients_built"], 2)
 
     def test_a_client_decides_over_the_process_ending(self) -> None:
         exits = SystemExit(PRIVATE)
@@ -549,6 +680,113 @@ class EndingTests(FlakeTestCase):
         self.assertEqual((code, stops), (130, []))
         self.assertEqual((report["completed"], len(report["runs"])), (True, 50))
 
+    @contextmanager
+    def at_the_moment(
+        self, before: tuple[Callable[[], object], ...] = (), after: int = 0
+    ) -> Iterator[None]:
+        """`before` runs just before the command stops listening to Ctrl-C, and
+        `after` Ctrl-Cs land just after. No Python code runs between `before` and the
+        call of the real `signal.signal`, so a signal that `before` leaves waiting
+        still waits as that call starts.
+
+        That one is a Python function around a C one, so the handler can run as it is
+        entered. A test then shows that a Ctrl-C which still waits at the call isn't
+        lost, and not that the C function itself would run its handler."""
+        real = signal.signal
+
+        def wrapped(number: int, handler: Any) -> Any:
+            if (number, handler) != (signal.SIGINT, signal.SIG_IGN):
+                return real(number, handler)
+            steps: tuple[Any, ...] = (*before, partial(real, number, handler))
+            heard = list(map(operator.call, steps))[-1]
+            for _ in range(after):
+                signal.raise_signal(signal.SIGINT)
+            return heard
+
+        with patch("signal.signal", wrapped):
+            yield
+
+    def test_a_ctrl_c_up_to_the_moment_gives_no_figure(self) -> None:
+        def noted(when: datetime) -> str:
+            signal.raise_signal(signal.SIGINT)
+            return run_report.stamp(when)
+
+        # A second one raises at once, and the command finishes the run again.
+        raised = [KeyboardInterrupt(), "2026-12-24T10:00:00Z"]
+        # The C library's own leaves the handler waiting, where Python's runs it.
+        waiting = partial(getattr(ctypes.CDLL(None), "raise"), signal.SIGINT)
+        handled = partial(signal.raise_signal, signal.SIGINT)
+        landings: dict[str, AbstractContextManager[object]] = {
+            "noted": patch("flake.stamp", noted),
+            "raised": patch("flake.stamp", side_effect=raised),
+            "handled": self.at_the_moment(before=(handled,)),
+            "waiting": self.at_the_moment(before=(waiting,)),
+        }
+        for name, landing in landings.items():
+            with self.subTest(name):
+                self.fresh(name)
+                with landing:
+                    code, shown = self.command()
+                report = self.document("report.json")
+                self.assertEqual((code, report["exit"]), (130, 130))
+                self.assertEqual(
+                    shown.splitlines()[-1],
+                    f"completed, exit 130: {name}/report.json",
+                )
+                self.assertIsNone(report["figures"])
+                self.assertEqual((report["completed"], report["stops"]), (True, []))
+
+    def test_a_ctrl_c_after_the_moment_is_too_late(self) -> None:
+        """Two at once: the first only asks a task to end, and the second raises."""
+        left = [signal.SIGINT] * 2
+
+        def written(path: Path, document: Mapping[str, object]) -> None:
+            pilot_report.write_once(path, document)
+            while path.name == "report.json" and left:
+                signal.raise_signal(left.pop())
+
+        for name, landing in {
+            "not heard": self.at_the_moment(after=2),
+            "written": self.writes(written),
+        }.items():
+            with self.subTest(name):
+                self.fresh(name)
+                with landing:
+                    code, shown = self.command()
+                self.assertEqual(
+                    (code, shown.splitlines()[-1]),
+                    (0, f"completed, exit 0: {name}/report.json"),
+                )
+                report = self.document("report.json")
+                self.assertEqual((report["exit"], report["completed"]), (0, True))
+                self.assertIsNotNone(report["figures"])
+
+    def test_ctrl_c_is_heard_again_once_the_run_has_finished(self) -> None:
+        """While the loop still closes, when a hang has to be ended."""
+        real, heard = flake.Run.finish, list[object]()
+
+        def finish(run: flake.Run) -> int:
+            heard.append(signal.getsignal(signal.SIGINT))
+            try:
+                return real(run)
+            finally:
+                heard.append(signal.getsignal(signal.SIGINT))
+
+        landings: dict[str, AbstractContextManager[None]] = {
+            "written": nullcontext(),
+            "unwritten": self.broken("report.json"),
+        }
+        for name, landing in landings.items():
+            with self.subTest(name), patch.object(flake.Run, "finish", finish):
+                self.fresh(name)
+                heard.clear()
+                with landing:
+                    code, _ = self.command()
+                self.assertEqual(code, 0 if name == "written" else 3)
+                before, after = heard
+                self.assertTrue(callable(before))
+                self.assertIs(before, after)
+
     def test_an_error_in_place_of_an_outcome_stops_the_run(self) -> None:
         for error in (RuntimeError(PRIVATE), SystemExit(PRIVATE)):
             with self.subTest(type(error).__name__):
@@ -572,16 +810,26 @@ class EndingTests(FlakeTestCase):
             code, stops, _ = self.stopped()
         self.assertEqual((code, stops), (3, [(0, "switch_failed")]))
 
-    def broken(self, name: str) -> Any:
-        """Writing the file `name` fails, as a full disk makes it."""
-        real = pilot_report.write_once
+    @contextmanager
+    def writes(
+        self, write: Callable[[Path, Mapping[str, object]], None]
+    ) -> Iterator[None]:
+        """`write` in the place of `write_once`, for the report's writer too."""
+        with patch("flake.write_once", write), patch("run.write_once", write):
+            yield
+
+    def broken(self, name: str, *, half: bool = False) -> AbstractContextManager[None]:
+        """Writing the file `name` fails, as a full disk makes it: at once, or with
+        `half` of it written."""
 
         def write(path: Path, document: Mapping[str, object]) -> None:
-            if path.name == name:
-                raise OSError(PRIVATE)
-            real(path, document)
+            if path.name != name:
+                return pilot_report.write_once(path, document)
+            if half:
+                path.write_text(json.dumps(document, sort_keys=True)[:-2])
+            raise OSError(PRIVATE)
 
-        return patch("flake.write_once", write)
+        return self.writes(write)
 
     def test_a_receipt_that_cannot_be_written_stops_the_run(self) -> None:
         with self.broken("0002.json"):
@@ -600,8 +848,32 @@ class EndingTests(FlakeTestCase):
             code, shown = self.command()
             self.assertEqual((code, shown.endswith(line)), (130, True), shown)
 
+    def test_a_report_that_fails_halfway_leaves_no_file(self) -> None:
+        """Its keys are sorted, so half of one can hold the figures."""
+        cancelled = End(error=asyncio.CancelledError())
+        for name, ends, want in (
+            ("completed", {}, 3),
+            ("interrupted", {3: cancelled}, 130),
+        ):
+            with self.subTest(name):
+                self.fresh(name)
+                self.replays.ends = ends
+                with self.broken("report.json", half=True):
+                    code, shown = self.command()
+                self.assertEqual(
+                    (code, shown.splitlines()[-1]),
+                    (want, "error: report.json couldn't be written"),
+                )
+                self.assertFalse((self.out / "report.json").exists())
+                documents = [self.document("plan.json"), *self.receipts()]
+                self.assertEqual(len(documents), 51 if want == 3 else 3)
+                for each in documents:
+                    self.assertNotIn("figures", set(keys(each)))
 
-class RefusalTests(FlakeTestCase):
+
+class RefusalTestCase(FlakeTestCase):
+    count = 0
+
     def refused(self, *extra: str, want: int = 2) -> str:
         """The one line a refusal prints, once nothing was touched."""
         existed = self.out.exists()
@@ -613,6 +885,82 @@ class RefusalTests(FlakeTestCase):
         self.assertNotIn("fake-", shown)
         return shown.splitlines()[-1]
 
+    def refuses(self, line: str, *extra: str, out: str | None = None) -> None:
+        """Neither a full run nor a diagnostic does anything but print `line`."""
+        for kind in ((), ("--diagnostic",)):
+            self.count += 1
+            self.fresh(out or f".scratch/refused{self.count}")
+            with self.subTest(line, kind=kind):
+                code, shown = self.command(*extra, *kind)
+                self.assertEqual((code, shown), (2, f"error: {line}\n"))
+                self.assertEqual((self.docker.calls, self.replays.seen), ([], []))
+                self.assertFalse(self.out.exists())
+
+    def runs(self) -> None:
+        """The same two commands run, with no hash file to be found."""
+        for path in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            self.assertFalse((self.root / path).exists())
+        for kind in ((), ("--diagnostic",)):
+            with self.subTest("without the fault", kind=kind):
+                self.fresh(f".scratch/runs{len(kind)}")
+                code, shown = self.command(*kind)
+                self.assertEqual(code, 0, shown)
+
+
+class AdmissionTests(RefusalTestCase):
+    """Whose code runs, which comes before anything of the checkout is read."""
+
+    def foreign(self, place: Path, *extra: str) -> None:
+        self.refuses(
+            f"{place}: the code that runs isn't this checkout's, so the commit in the "
+            "report wouldn't be the one that made the numbers",
+            *extra,
+        )
+
+    def test_code_of_another_checkout_comes_before_the_tree(self) -> None:
+        self.sources = [SOURCE._replace(dirty=True)] * 6
+        for place in tuple(self.code):
+            with patch.dict(self.code, {place: Path("/nowhere") / place}):
+                self.foreign(place)
+        self.assertEqual(self.source_keyed, [])
+        # Before what a full run refuses of its options, too.
+        with patch.dict(self.code, dict.fromkeys(self.code, Path("/nowhere"))):
+            self.assertIn("isn't this checkout's", self.refused("--repeat", "19"))
+        self.sources = []
+        self.runs()
+
+    def test_a_copied_harness_module(self) -> None:
+        place = Path("bench/harness/metrics.py")
+        for file in (Path("/nowhere") / place, self.root / "metrics.py", None):
+            with patch.dict(self.modules, {place: file}):
+                self.foreign(place)
+        self.runs()
+
+    def test_a_started_script_that_is_another(self) -> None:
+        link = self.root / ".scratch" / "flake.py"
+        link.parent.mkdir()
+        link.symlink_to("/nowhere/bench/harness/flake.py")
+        for script in (
+            *("../flake.py", "bench/flake.py", ".scratch/flake.py"),
+            *("bench/harness/run.py", "-c"),
+        ):
+            with self.subTest(script), patch("sys.argv", [script]):
+                self.foreign(Path("bench/harness/flake.py"))
+        # The same file, however its path is spelled.
+        with patch("sys.argv", ["bench/../bench/harness/flake.py"]):
+            self.runs()
+
+    def test_an_absolute_path_in_the_command(self) -> None:
+        said = "must be a relative path, since the command is published as typed"
+        with patch("sys.argv", [str(self.root / "bench/harness/flake.py")]):
+            self.refuses(f"flake.py: {said}")
+        given = self.root / "given"
+        self.refuses(f"--out: {said}", "--out", str(given))
+        self.assertFalse(given.exists())
+        self.runs()
+
+
+class RefusalTests(RefusalTestCase):
     def test_other_repeats_and_named_specs_need_a_diagnostic(self) -> None:
         for option, value in (
             ("--repeat", "19"),
@@ -642,7 +990,7 @@ class RefusalTests(FlakeTestCase):
 
     def test_an_out_that_exists(self) -> None:
         self.out.mkdir()
-        self.assertEqual(self.refused(), f"error: {self.out}: exists")
+        self.assertEqual(self.refused(), "error: out: exists")
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_an_app_with_no_stack_and_an_invalid_stack_variable(self) -> None:
@@ -715,13 +1063,11 @@ class RefusalTests(FlakeTestCase):
             self.assertEqual(self.refused(), "error: OSError")
 
 
-class SourceTests(FlakeTestCase):
+class SourceTests(RefusalTestCase):
     """The real tree check, in a throwaway repository."""
 
     def setUp(self) -> None:
         super().setUp()
-        self.repo = Repo(self)
-        self.bench.root = self.repo.root
         self.bench.save()
         self.repo.commit()
         self.fresh(".scratch/out")
@@ -753,6 +1099,42 @@ class SourceTests(FlakeTestCase):
         code, shown = self.small()
         self.assertEqual((code, self.docker.calls), (2, []))
         self.assertIn("--out: it can't hold", shown)
+
+    def test_a_change_that_git_was_told_not_to_show(self) -> None:
+        config = (self.bench.qa() / "config.yaml").relative_to(self.root).as_posix()
+        for told in ("skip-worktree", "assume-unchanged"):
+            with self.subTest(told):
+                self.repo.git("update-index", f"--{told}", "--", config)
+                self.bench.config["budgets"] = {"resolve_seconds": 5}
+                self.bench.save()
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                self.assertNotEqual(
+                    self.repo.git("show", f"HEAD:{config}"), Path(config).read_text()
+                )
+                self.refuses(
+                    f"{config}: Git was told not to show its changes (skip-worktree or "
+                    "assume-unchanged)"
+                )
+                # It comes before an `--out` that exists.
+                self.out.mkdir(parents=True)
+                self.assertIn(f"{config}: Git was told", self.refused())
+                del self.bench.config["budgets"]
+                self.repo.git("update-index", f"--no-{told}", "--", config)
+        self.runs()
+
+    def test_an_output_in_place_of_a_tracked_path(self) -> None:
+        """The tree check leaves `--out` out, so what it replaced wouldn't show."""
+        page = self.root / "docs" / "guide" / "page.txt"
+        page.parent.mkdir(parents=True)
+        page.write_text("fake-page")
+        self.repo.commit()
+        shutil.rmtree(self.root / "docs")
+        for out in ("docs/guide/page.txt", "docs/guide", "docs"):
+            self.refuses(
+                "--out: a path that Git tracks, or a folder with such a file", out=out
+            )
+        self.repo.git("checkout", "--", "docs")
+        self.runs()
 
 
 class PrivacyTests(FlakeTestCase):
@@ -822,8 +1204,8 @@ class DriverTests(FlakeTestCase):
                 registered, replayed = AsyncMock(), AsyncMock(return_value="ended")
                 strict = MagicMock()
                 with (
-                    patch("flake.async_playwright", lambda started=started: started),
-                    patch("flake.register_identity_engine", registered),
+                    patch("run.async_playwright", lambda started=started: started),
+                    patch("run.register_identity_engine", registered),
                     patch("flake.strict_replay", replayed),
                 ):
                     ended = asyncio.run(flake.replay_once(strict, NO_SECRETS))
@@ -839,8 +1221,8 @@ class DriverTests(FlakeTestCase):
 
         replayed = AsyncMock(return_value=Replayed("passed", {}, None, 0.01))
         with (
-            patch("flake.async_playwright", lambda: MagicMock(start=slowly)),
-            patch("flake.register_identity_engine", AsyncMock()),
+            patch("run.async_playwright", lambda: MagicMock(start=slowly)),
+            patch("run.register_identity_engine", AsyncMock()),
             patch("flake.strict_replay", replayed),
             patch.object(self, "replays", flake.replay_once),
         ):

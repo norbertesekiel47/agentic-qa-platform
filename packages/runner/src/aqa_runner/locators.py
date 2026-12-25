@@ -7,7 +7,7 @@ which the executor and the assertions' evaluation share."""
 
 import re
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, overload
 
@@ -36,6 +36,7 @@ from aqa_runner.binding import (
     HeldRegion,
     held_region,
     label_for_click,
+    nearest,
     same_element,
 )
 from aqa_runner.page_scripts import FILLABLE
@@ -217,11 +218,40 @@ def css_query(root: Page | PlaywrightLocator, locator: ByCss) -> PlaywrightLocat
     (`holding`), as Playwright's text selectors read an element's text: its
     text nodes and its descendants', hidden ones included. The regex goes
     through `internal:has-text`, as `Locator.filter(has_text=...)` sends
-    one, since a Python pattern can't carry the u flag."""
+    one, since a Python pattern can't carry the u flag.
+
+    When it holds a row's text, only those that hold every run of it, each in
+    their own text or in that of one element inside them, by the same match
+    (ADR-0025's #434 amendment). Playwright joins the text of elements that
+    touch with nothing between, so across the whole row a name's last word and
+    the next element's first would be one word."""
     found = root.locator(f"css={locator.css}")
-    if locator.holds_value is None:
+    if locator.holds_value is not None:
+        found = found.locator(f"internal:has-text={holding(locator.holds_value.value)}")
+    return _holding_each(found, locator.holds_text or ())
+
+
+def _holding_each(found: PlaywrightLocator, texts: Sequence[str]) -> PlaywrightLocator:
+    """Those of `found` that hold every one of `texts` (`css_query`)."""
+    for words in texts:
+        inside = found.page.locator("css=:scope, *")
+        found = found.filter(has=inside.locator(f"internal:has-text={holding(words)}"))
+    return found
+
+
+def in_its_row(found: PlaywrightLocator, locator: Locator) -> PlaywrightLocator:
+    """The one element `locator` `found`, when its scope holds a row's text,
+    only if it is in no row inside that one (ADR-0025's #434 amendment): the
+    nearest element around it that the scope's css matches holds every run too.
+    The scope being the one element there that does, it is the scope, and not a
+    row of the same css inside it, such as a reply in a comment. Ask it of an
+    element found alone: of one in the row and one in a row inside it, nothing
+    says which is meant."""
+    scope = locator.scope
+    if not isinstance(scope, ByCss) or scope.holds_text is None:
         return found
-    return found.locator(f"internal:has-text={holding(locator.holds_value.value)}")
+    around = found.page.locator(nearest(scope.css))
+    return found.filter(has=_holding_each(around, scope.holds_text))
 
 
 def _query(
@@ -259,7 +289,9 @@ async def _scoped(
 ) -> PlaywrightLocator | Literal["no scope", "outside region"]:
     """`locator`'s query inside its scope under `root`, or `"no scope"` when
     the scope doesn't resolve to exactly one element there. A scope is judged
-    as an assertion's target is, so it never sees hidden elements by role.
+    as an assertion's target is, so it never sees hidden elements by role, and
+    counted before it is asked whether it is in its own row (`in_its_row`), so
+    that a row inside it that holds the same runs makes two.
     Inside a held region, each scope's element must be in it too: a `:scope`
     sibling selector can reach past the region root."""
     if locator.scope is None:
@@ -279,7 +311,7 @@ async def _scoped(
         finally:
             for element in found:
                 await element.dispose()
-    return _query(scope, locator, hidden=hidden)
+    return _query(in_its_row(scope, locator.scope), locator, hidden=hidden)
 
 
 # A wrapped link's bounding-box center can fall between its pieces, and
@@ -422,9 +454,9 @@ async def _match(
     count = await query.count()
     if count != 1:
         return _miss(count)
-    found = await query.element_handles()
+    found = await in_its_row(query, locator).element_handles()
     if len(found) != 1:
-        # The page changed between the two calls.
+        # The page changed between the two calls, or the one is in another row.
         for element in found:
             await element.dispose()
         return _miss(len(found))

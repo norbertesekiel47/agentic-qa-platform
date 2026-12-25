@@ -181,7 +181,7 @@ An expectation that no check can prove stops its whole spec from compiling, so t
   - *medusa-bug-028:* `order-history` reads the order's items and the look of its status, and the customer ends on a page that says the order doesn't exist. So those two checks end neither passed nor failed.
   - *medusa-bug-031:* `search-products` reads the drawer's list of results and the look of one of them, and the drawer never gets a list. So both checks end neither passed nor failed, and only the uncaught error tells.
   - *The ceilings:* the exact-match rate can reach 33 of 40 on the test split, 21 of 26 for Medusa and 12 of 14 for Conduit, at most. Detection doesn't change, because under each of the seven another check fails or an invariant is violated.
-- **Three controls our runner can't click today** stay in the flows, all Medusa's: the store's sort list, the button that removes an item from the cart, and a country in the menu's list. The sort list's radios are `display: none`, and a click on such a radio stays refused (ADR-0025's #409 amendment): #463 tracks it. The remove buttons have no name and are the same in every row: #434 tracks them. A country sits 17 levels deep in the page, and the runner refuses anything deeper than 16 as if the page repeated it: #464 tracks that. The results say whether the runner could click them by then. The product options were one too, until #409 let a click go through a hidden radio's own label. No agent has run on Medusa yet: this comes from its markup, tried with the runner's own code on a copy, or for the countries on the running app.
+- **Three controls our runner couldn't click when the flows were written** stay in them, all Medusa's: the store's sort list, the button that removes an item from the cart, and a country in the menu's list. The sort list's radios are `display: none`, and a click on such a radio stays refused (ADR-0025's #409 amendment): #463 tracks it. The remove buttons have no name and are the same in every row, so until #434 explore had no way to say which row's it meant. Now it can find one by the row that holds the spec's own words, and a strict replay presses the same one or drifts, but for the cases that SECURITY.md §4 lists (ADR-0025's #434 amendment). That was tested on pages of our own, and not on Medusa's cart. A country sits 17 levels deep in the page, and until #464 the runner refused anything deeper than 16 as if the page repeated it. That limit is gone, and one on the work of the check took its place (ADR-0025's #464 amendment). Nobody has run it on Medusa's own menu yet. The results say whether the runner could click them by then. The product options were one too, until #409 let a click go through a hidden radio's own label. No agent has run on Medusa yet: this comes from its markup, tried with the runner's own code on a copy, or for the countries on the running app.
 - **One field our runner couldn't fill** until #458 stays in `manage-addresses`: the empty Postal code field of Medusa's Add address dialog, whose floating label covers its center. A fill now needs four free points of eight around the center, and this label leaves seven (ADR-0025's #458 amendment). That was tested on a page of our own with the same layout, and not on Medusa.
 
 ### Flows left out
@@ -270,7 +270,7 @@ uv run python bench/harness/run.py conduit --split dev --max-usd USD --out .scra
 
 - **What a file may set** is a closed list: the three keys in the table, nested as the config nests them. No overlay sets a provider, a fallback, an effort, a budget, a price or another role. All that a file doesn't name stays as the app's config has it.
 - **The config file is never written,** and it is read once. So the plan and every run's healer have the same config, whatever happens to the file meanwhile.
-- **The limits don't move.** One run's budget is still the committed `heal_model_usd`, and the command still needs `--max-usd`. Each response is priced at the rates that the pinned price map has for the model that gave it, so a dearer model reaches both limits in fewer calls.
+- **The limits don't move.** One run's budget is still the committed `heal_model_usd`, and the command still needs `--max-usd`. Each response is priced at the rates of the model that gave it: those of a `models:` entry in the app's config or, without one, the pinned price map's. Neither app has such an entry and no overlay can add one, so a dearer model reaches both limits in fewer calls.
 - **One configuration** is one `run.py` command for each app, with the same overlay, and then one `results.py write` over their folders. The baseline is the same without the option. Make every run that you want at one commit before the first `write`, since its two new files make the tree dirty.
 - **The name is shown** in the line that the command prints before the first run (`conduit, dev split, overlay healer-haiku, ...`), and it is in the plan, the report and the results file.
 - **It works with** `--case`, `--spec`, `--root` and `--resume`, and never on the test split, which runs on the committed config alone.
@@ -455,7 +455,7 @@ From then on, give `git stash apply` a commit from that first list, and never us
 
 **Steps.**
 1. Run `git fetch`, so that the guard sees the records on GitHub. In the checkout of the frozen commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
-2. Commit nothing, stash nothing, and write nothing else in the tree, until both have ended. Resume a run that stopped (*Resuming a stopped run*, above) first, before anything is committed or stashed: after a commit, even of the start records alone, it can't go on. A new commit makes an uncommitted record one of another commit, which makes the tree dirty. `git stash -u` takes the first app's record off the disk, which stops the second app.
+2. Until step 4 has committed the records, commit nothing, stash nothing, and let nothing into the tree but what these steps write. That holds during the flake runs of step 3 too. Resume a run that stopped (*Resuming a stopped run*, above) first, before anything is committed or stashed: after a commit, even of the start records alone, it can't go on. A new commit makes an uncommitted record one of another commit, which makes the tree dirty. `git stash -u` takes the first app's record off the disk, which stops the second app.
 3. Make each app's flake run at the same commit first, one after the other (*Flake and replay time*, below). Then run `results.py write` with both folders and both `--flake` folders.
 4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the frozen commit can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
 
@@ -525,15 +525,15 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
   - `figures` that aren't what the plan and the receipts give.
 
 **What it can't see in a flake report.** The checks catch an accident: a folder of another commit or another command, one given twice, a run that wasn't a full one, or a careless edit. Nothing here proves that a report wasn't edited by hand.
-- **A digest covers one receipt.** It covers neither the report around it nor the run that it came from. So every field outside the receipts is the report's own word: `commit`, `tree`, `hashes`, `diagnostic`, `completed`, `stops`, `source_unchanged`, `exit` and `clients_built` as much as `steps`, `machine`, `commands` and `ended_at`. The first nine have to say the right thing, and for the last four any value of the right shape will do.
+- **A digest covers one receipt.** It covers neither the report around it nor the run that it came from. So every field outside the receipts is the report's own word: `commit`, `tree`, `hashes`, `diagnostic`, `completed`, `stops`, `source_unchanged`, `exit` and `clients_built` as much as `steps`, `machine`, `commands` and `ended_at`. The first nine have to say the right thing. Any value of the right shape will do for `machine`, `commands` and `ended_at`, while `steps` can be changed only with `figures` to match.
 - **These get past with every receipt's digest as `flake.py` wrote it:**
   - a report of an earlier commit, with the split run's `commit`, `tree` and `hashes` copied in. Its `figures` stay as they were;
-  - a failed replay's receipt replaced by that of the same spec and round from another flake run, with `figures` to match;
+  - a failed replay's receipt replaced by one of the same kind, spec and round from another flake run, with `figures` to match;
   - a run that stopped, with the receipts it lacks taken from another flake run, the fields that say so changed, and `figures` filled in;
   - a full-size diagnostic, a run whose source changed, or one that was interrupted after its last replay, with the fields that say so changed and `figures` filled in.
 - **With the digests and `figures` computed again,** a receipt can hold any ending that a replay can have, and any time that isn't negative.
 - **No start record holds a flake report,** on the test split either. There, a split run's `commit`, `tree` and `hashes` have to be the ones that its start record was made with.
-- **`hashes` covers the manifest, the specs and the compiled scripts alone.** An edit that Git doesn't show, to any other file, isn't seen. #470 is to make `flake.py` refuse one.
+- **`hashes` covers the manifest, the specs and the compiled scripts alone.** An edit that Git doesn't show, to any other file, isn't seen here. `flake.py` refuses such an edit when it starts, and `run.py` does so on the test split alone.
 - **Nobody counts how often a flake run was made,** and the Markdown says so.
 
 Exit 0 means that both files are written.
@@ -547,11 +547,15 @@ uv run python bench/harness/flake.py conduit --out .scratch/<new dir>
 uv run python bench/harness/flake.py conduit --out .scratch/<new dir> --diagnostic --repeat 2 --spec login
 ```
 
-Start it with `uv run` from the checkout's root, with relative paths (*What nothing checks*, below). Run the two apps one after the other: a second stack on the machine would slow the timed replays. Full runs of both leave more than 600 run records under `apps/<app>/qa/.aqa/runs/`, which git ignores. They may hold page text and stay private.
+Start it with `uv run` from the checkout's root, with relative paths (*Refusals*, below). Run the two apps one after the other: a second stack on the machine would slow the timed replays. Full runs of both leave more than 600 run records under `apps/<app>/qa/.aqa/runs/`, which git ignores. They may hold page text and stay private.
 
-- **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID, an option or a variable, and never quotes a file or a variable's value. It refuses:
+- **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID, an option or a variable, and never quotes a file or a variable's value. An error from the roster, the manifest, a spec or the operating system shows its type alone. The checks of the code, the paths and the tree hold with `--diagnostic` too. It refuses:
+  - before anything of the checkout is read, code that isn't this checkout's own. `aqa_runner`, `aqa_core` and each harness module that is loaded have to come from their place in it, and the script you start has to be its `bench/harness/flake.py`;
+  - then an absolute path in the script's own path or in `--out`, because the report publishes the command line as you type it;
   - a `--repeat` other than 20, or any `--spec`, without `--diagnostic`, and a `--repeat` below 1 with or without it;
-  - a dirty source tree, an `--out` that exists, or one that holds `results/starts/` or is inside it. The tree is judged as the test split's guard judges it, so an untracked start record of a run at this commit is no change;
+  - a dirty source tree, or an `--out` that holds `results/starts/` or is inside it. The tree is judged as the test split's guard judges it, but for the two hash files, since a flake run reads no split. So an untracked start record of a run at this commit is no change;
+  - what a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, or an `--out` in place of a path that Git tracks;
+  - an `--out` that exists;
   - an app with no stack, or an invalid stack variable;
   - a `--spec` that isn't one of the app's specs or is a twin, and a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
   - a roster or a manifest that doesn't load;
@@ -565,7 +569,20 @@ Start it with `uv run` from the checkout's root, with relative paths (*What noth
 - **No split.** It never switches a flag on, so it reads neither split, and it leaves no start record.
 - **Stops.** It reads the source again before each round and at the end, and a change stops it. Nothing resumes. A run that stopped or was interrupted is void, and the replay that was under way counts neither way. Start again with a new `--out`. No replay has a time limit, and Ctrl-C ends a run that hangs.
 - **Diagnostic.** `--diagnostic` allows another `--repeat`, which changes the flake pass alone, and `--spec`, repeatable. Its report holds each replay's outcome and times and no figure, even when it replayed every spec 20 times.
-- **No model client.** From before the first Docker call until the end, building a `ModelRouter`, an `AnthropicClient`, a `ChatAnthropic`, an `anthropic.Anthropic` or an `anthropic.AsyncAnthropic` in the command's process is refused and counted. The first one stops the run with exit 3, and the report then states no cost. So `$0` means that the count was 0 over every replay. It is never a sum of costs. The provider key is out of the environment for the whole command.
+- **No model client.** From before the first Docker call until the end, building a `ModelRouter`, an `AnthropicClient`, a `ChatAnthropic` or any client of the Anthropic SDK, such as `AnthropicBedrock`, in the command's process is refused, and each one counts once. The first one stops the run with exit 3, and the report then states no cost. One that is asked for as the source is read for the last time also stops it: the run then didn't complete, and `stops` has a `client_built` entry. So `$0` means that the count was 0 over every replay. It is never a sum of costs. The provider key is out of the environment for the whole command.
+
+**A full run, step by step:**
+1. In the checkout of the commit that the split runs are made at, from its root, run `uv sync --locked`. Beside a test-split run, that was step 1 of *The test split*, above, and this is its step 3: still commit nothing and stash nothing.
+2. See that Git hides nothing:
+   - `git status --short --untracked-files=all` prints nothing but the split runs' own start records, a line for each. Without `--untracked-files=all` it can print one line for their whole folder, whatever else is in it.
+   - `git ls-files -v | grep -v '^H '` prints nothing. Take a mark off with `git update-index --no-skip-worktree <path>` or `git update-index --no-assume-unchanged <path>`, one command for each, and look at what the file then shows.
+   - `git ls-files --others --ignored --exclude-standard -- 'bench/apps/*/qa/*' ':(exclude)bench/apps/*/qa/.aqa/*'` prints nothing. It lists each file that Git ignores in an app's `qa` folder, but for the run records. `flake.py` doesn't look for them, so it would replay a compiled script that Git ignores, though the commit in the report doesn't have it.
+3. Set the test secret of each app (`AQA_SECRET_<NAME>`, as for `run.py`). The provider key isn't needed.
+4. Let no other stack and no other benchmark command run meanwhile.
+5. Start one app, with relative paths: `caffeinate -i uv run python bench/harness/flake.py conduit --out .scratch/<new dir>`. `caffeinate -i` keeps a Mac awake. Leave it out on Linux.
+6. Wait for the last line, `completed, exit 0: .scratch/<new dir>/report.json`. After any other exit the run is void, and so are its times when the machine slept (`pmset -g log` on a Mac): start that app again with a new `--out`. Nothing resumes.
+7. Then do the same for `medusa`.
+8. Keep both folders, and give both to one `results.py write` with `--flake` (*Results files*, above).
 
 **What the figures say, and what they don't:**
 - **They cover one app.** They aren't the 30-spec figures. Those are computed from both apps' reports together, by `results.py write` with a `--flake` for each app (*Results files*, above).
@@ -579,8 +596,9 @@ Start it with `uv run` from the checkout's root, with relative paths (*What noth
 
 **What nothing checks:**
 - **How often a flake run is made.** Nothing counts them. One can be made again, and only the report that is handed on shows. Every report says so.
-- **Where the code came from.** It isn't checked that `aqa_runner` and `aqa_core`, or a copied harness module, are this checkout's, or that the command has no absolute path, which the report publishes as you type it. `--split test` has a check for this, which #470 is to bring here.
-- **Other ways to a model.** The watch can't see another process, or a provider that is reached without those five classes.
+- **A file that is hidden after the start.** Git is asked once, before the first Docker call, which files it was told not to show. Each later look at the source is a `git status`, which a file that is marked and edited meanwhile doesn't change.
+- **Some of the code.** As on the test split (*What the guard can't see*, above): installed packages, a harness module that is loaded later, a single module inside `aqa_runner` or `aqa_core` that came from elsewhere, and a file that Git ignores inside an app's folder.
+- **Other ways to a model.** The watch can't see another process, or a provider that is reached without a client that *No model client* names.
 
 Everything it writes is under `--out`, but for the run records. Each file is JSON with `schema_version: 1`, written once. None of them, and nothing printed, holds a URL, error text, a reason or page text from a replay. Where `run.py`'s report has a field for the same thing, the name and the shape are the same.
 
@@ -595,15 +613,15 @@ Everything it writes is under `--out`, but for the run records. Each file is JSO
 - `replay_time`, for each designated spec its `steps`, `ten_steps`, and `cold` and `back_to_back` apart. Each of these has `samples`, `passed`, `outcomes`, and the `median` and the `slowest` of `seconds` and of `wall_seconds`;
 - `strict_replay_cost`: `usd`, `clients_built` and `replays`, how many ran under the watch.
 
-Each entry in `stops` has `after_run`, the number of the last finished replay (0 for none), and `why`: `interrupted`, `switch_failed` (a failed image build included), `source_changed`, `client_built` or `unexpected`.
+Each entry in `stops` has `after_run`, the number of the last finished replay (0 for none), and `why`: `interrupted`, `switch_failed` (a failed image build included), `source_changed`, `client_built` or `unexpected`. When `clients_built` is above 0, one entry is always `client_built`.
 
 | Exit | Meaning |
 |---|---|
 | 0 | Every planned replay ended, the report is written and the source didn't change. A flaky or a broken spec is a result, so it doesn't change this |
 | 2 | Refused before any Docker call. stderr shows our own message, or only the type of an error that isn't ours (git may print its own message, naming paths, first) |
-| 3 | Stopped short, something asked for a model client, the source changed or couldn't be read at the end, or the report couldn't be written |
+| 3 | Stopped short, something asked for a model client, the source changed or couldn't be read at the end, or the report couldn't be written, which leaves no `report.json`. When only the last line can't be printed, the command says and exits the same, but the whole `report.json` is there (#491) |
 | 12 | A test secret can't be used, and nothing in exit 2's list was wrong. Also found before any Docker call |
-| 130 | Interrupted, after the last replay included. It wins over 3 |
+| 130 | Interrupted, after the last replay included, up to the moment when the command has read the source for the last time and starts on its report. It wins over 3. A Ctrl-C after that moment is too late: the report keeps its figures and its `exit` |
 
 The app is left clean and used: no flag was ever on, and no switch follows the last replay.
 
