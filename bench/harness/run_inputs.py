@@ -20,7 +20,7 @@ from aqa_runner.strict_replay import StrictRun
 from flags import Stack
 from manifest import Case
 from pilot import _sha256
-from pilot_inputs import PilotInput, load_pilots
+from pilot_inputs import PilotInput, admit_pilots
 from scoring import FinishedRun, PairRuns, score
 
 # The splits a command may run: `test` only behind its guard (starts.py).
@@ -92,7 +92,7 @@ def select(
             )
         if spec_id not in specs:
             raise ValueError(f"{spec_id}: not a spec of {app}")
-    # `load_pilots` reads no named spec as every spec, the twins included.
+    # `admit_pilots` reads no named spec as every spec, the twins included.
     if not specs:
         raise ValueError(f"{app}: no spec that aqa run takes")
     chosen_cases, omitted_cases = _divided(cases, case_ids)
@@ -150,11 +150,12 @@ def _pass(spec_id: str) -> FinishedRun:
 
 def strict_runs(selection: Selection, stack: Stack) -> tuple[StrictRun, ...]:
     """The run of each selected spec, admitted as the pilot admits one, on
-    `stack`'s origin alone (`load_pilots`)."""
+    `stack`'s origin alone (`admit_pilots`). Its config is the selection's own, so
+    a plan and its runs can't differ in one (#393)."""
     qa = selection.project.root
     compiled = qa / ".compiled"
-    pilots = load_pilots(
-        qa,
+    pilots = admit_pilots(
+        selection.project,
         compiled,
         selection.specs,
         origin=stack.host_origin,
@@ -164,7 +165,7 @@ def strict_runs(selection: Selection, stack: Stack) -> tuple[StrictRun, ...]:
 
 
 def _strict_run(qa: Path, compiled: Path, pilot: PilotInput) -> StrictRun:
-    """`pilot` with what `load_pilots` leaves out, the test secrets it binds and
+    """`pilot` with what `admit_pilots` leaves out, the test secrets it binds and
     the blob SHA of its script's bytes."""
     spec, config = pilot.spec, pilot.config
     source = compiled / f"{spec.frontmatter.id}.json"
