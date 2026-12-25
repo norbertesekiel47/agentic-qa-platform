@@ -102,10 +102,11 @@ def piece(key: str, value: object) -> Any:
 
 
 def lay(root: Path) -> None:
-    """Every overlay's file below `root`."""
+    """Every overlay's file below `root`, each with text that no refusal may show."""
     (root / FOLDER).mkdir(parents=True)
     for name, (key, value) in MATRIX.items():
-        (root / FOLDER / f"{name}.yaml").write_text(json.dumps(piece(key, value)))
+        text = f"# fake-comment\n{json.dumps(piece(key, value))}\n"
+        (root / FOLDER / f"{name}.yaml").write_text(text)
 
 
 def recorded(root: Path, name: str) -> dict[str, Any]:
@@ -213,7 +214,9 @@ class OverlaidTestCase(RunTestCase):
         self.runs = FakeRuns(self.docker, self.client, self.out)
 
     def write(self, name: str, content: str | bytes) -> None:
-        raw = content.encode() if isinstance(content, str) else content
+        """The file of the overlay `name`: bytes as they are, and text with a comment."""
+        text = f"{content}\n# fake-comment\n" if isinstance(content, str) else ""
+        raw = content if isinstance(content, bytes) else text.encode()
         (self.root / FOLDER / f"{name}.yaml").write_bytes(raw)
 
 
@@ -430,7 +433,7 @@ class RefusalTests(OverlaidTestCase):
             "no YAML": "heal: [fake-value",
             "a list": "[fake-value]",
             "a word": "fake-value",
-            "nothing": "",
+            "nothing": b"",
             "a comment": "# fake-text",
             "an empty mapping": "{}",
             "an empty section": "heal: {}",
@@ -862,8 +865,10 @@ class PublishedTests(AblationTestCase):
         self.assertNotIn("ablation", table.read_text().lower())
 
     def test_a_baseline_and_an_ablation_of_one_commit_are_both_written(self) -> None:
-        for name in (None, "healer-haiku", "tree-only"):
-            code, shown = self.write(*self.both(name))
+        # All of them first: a results file is a change that Git sees.
+        made = [self.both(name) for name in (None, "healer-haiku", "tree-only")]
+        for folders in made:
+            code, shown = self.write(*folders)
             self.assertEqual(code, 0, shown)
         self.assertEqual(len(self.files()), 6)
 
@@ -876,11 +881,13 @@ class PublishedTests(AblationTestCase):
     def test_each_value_of_the_overlay_is_escaped(self) -> None:
         typed, shown = "[x](y)|\n<z>", "\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"
         found = document() | {"split": "dev", "starts": None}
-        found["overlay"] = {"name": "a_b", "values": {typed: typed}, "hash": typed}
+        values = {typed: typed, "heal.perception": "hybrid"}
+        found["overlay"] = {"name": "a_b", "values": values, "hash": typed}
         found["runs"]["shop"]["perception"] = typed
         text = render(found)
         self.assertEqual((text.count(shown), text.count("a\\_b")), (2 + 1 + 1, 2))
         self.assertNotIn(typed, text)
+        self.assertIn(f"sets {shown} to {shown} and heal\\.perception to hybrid.", text)
 
     def test_the_verified_table_waits_for_its_own_ticket(self) -> None:
         self.assertEqual(
