@@ -63,9 +63,10 @@ FRAMED: Final = (
     '<iframe srcdoc="<select><option>1</option><option>3</option></select>"></iframe>'
 )
 # The list's own tip, over the field below it.
-TIP: Final = """<style>#tip { display: none; position: absolute; left: 40px; top: 160px;
-    width: 200px; height: 90px; background: khaki }
-    body:has(#quantity:hover) #tip { display: block }</style><p id="tip">Up to 3</p>"""
+TIP: Final = """<style>#tip { display: none; position: absolute; z-index: 1; left: 0;
+    top: 48px; width: 200px; height: 80px; background: khaki }
+    #quantity:hover + #tip { display: block }</style><script>
+    quantity.insertAdjacentHTML("afterend", '<div id="tip">Up to 3</div>')</script>"""
 
 NOT_ACTIONABLE: Final = Unresolved(("not actionable",))
 WRITTEN: Final = "what the page says of the gift"
