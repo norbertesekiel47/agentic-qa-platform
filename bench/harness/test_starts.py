@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
-from itertools import islice
+from itertools import islice, product, takewhile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, Final, Literal, NamedTuple, cast
@@ -35,6 +35,7 @@ UNREAD = "refs/stash: Git can't read all of its entries"
 # A branch with a start record that HEAD lacks, and what is said of it.
 OTHER = "refs/heads/other"
 UNMERGED = f"{OTHER}: it has a start record that HEAD doesn't, so merge it first"
+TOOL = "refs/tool/keep"
 # What the guard says next, once it has nothing to say about records elsewhere.
 NOTHING = f"{manifest.SPLIT_HASH}: not committed"
 PLAN: dict[str, Any] = {
@@ -85,7 +86,9 @@ TYPED: Final = {
     "what is listed": "git rev-list -g refs/stash",
     "what is in the log": "cut -d ' ' -f 2 .git/logs/refs/stash",
     "find the records": (
-        "git fsck --no-progress --unreachable | awk '$2 == \"blob\" {print $3}' | "
+        "git cat-file --batch-all-objects "
+        "--batch-check='%(objecttype) %(objectsize) %(objectname)' | "
+        "awk '$1 == \"blob\" && $2 < 4000 {print $3}' | "
         'while read -r id; do git cat-file blob "$id" | '
         'grep -q \'^  "started_at": "\' && echo "$id"; done'
     ),
@@ -610,6 +613,20 @@ class AutostashTests(ElsewhereTestCase):
         self.assertEqual(path.read_bytes(), self.head().content)
 
 
+class Torn(NamedTuple):
+    """What a power cut left of the branch `other` beside its emptied file: `last` of
+    the last line of its log, which puts `back` the tip, the record's own commit, an
+    older one or none. There are `later` commits on top of the record's. The branch
+    `moved` away and back, the tip's `tree` is empty, or a `tool`'s ref names the tip."""
+
+    last: Callable[[bytes], bytes]
+    later: int = 0
+    moved: bool = False
+    tree: bool = False
+    tool: bool = False
+    back: Literal["tip", "record", "older"] | None = None
+
+
 class BrokenRefTests(ElsewhereTestCase):
     """A file among Git's refs that Git leaves out of its own list, with a warning at
     most: what a power cut can make of a branch's, and any other."""
@@ -654,70 +671,87 @@ class BrokenRefTests(ElsewhereTestCase):
                     self.repo.git("update-ref", OTHER, last)
                     self.assertEqual(self.said(), UNMERGED)
 
-    def keeps(self) -> list[str]:
-        """The commits that the same bullet's look lists, typed while the file is still
-        damaged, each on the new branch that it says to give them."""
-        text = (manifest.REPO_ROOT / "bench/README.md").read_text()
-        step = text.partition("\n     1. **Look,")[2].partition("\n     2. ")[0]
-        (look,) = re.findall(r"```bash\n *(.*)\n *```", step)
-        said = "Give each one a branch of its own, so that the guard sees it: `"
-        self.assertIn(said, step)
-        keep = step.partition(said)[2].partition("`")[0]
-        found = [line.split()[0] for line in self.repo.shell(look)]
-        names = [f"found{number}" for number in range(len(found))]
-        for name, commit in zip(names, found, strict=True):
-            named = keep.replace("<new name>", name)
-            self.repo.shell(named.replace("<commit>", commit))
-            # A name that is typed twice keeps its first commit.
-            self.repo.shell(named.replace("<commit>", self.repo.head))
-        kept = (self.repo.git("rev-parse", f"refs/heads/{name}") for name in names)
-        return [each.strip() for each in kept]
+    def test_the_look_finds_the_record_whatever_leads_to_it(self) -> None:
+        """Step 9's first command, typed before the damaged file is deleted, as the
+        same bullet says. Without it, the guard passes unless the log has the commit."""
 
-    def test_a_log_that_lost_its_last_line_too_hides_no_record(self) -> None:
-        """The look finds the record's commit in a log, the branch's own included, or
-        by `git fsck` when the logs lost it. Nothing is put back from an older line."""
-        cases: dict[str, tuple[int, Callable[[bytes], bytes], int]] = {
-            "no last line": (0, lambda _: b"", 0),
-            "no last line, HEAD's log too": (0, lambda _: b"", 2),
-            "NULs, a later commit on top": (1, lambda line: b"\0" * len(line), 0),
-            "cut short, a later commit on top": (1, lambda line: line[:20], 3),
+        def nuls(line: bytes) -> bytes:
+            return b"\0" * len(line)
+
+        look = TYPED["find the records"]
+        self.assertIn(look, (manifest.REPO_ROOT / "bench/README.md").read_text())
+        cases = {
+            "the last line whole": Torn(lambda line: line, back="tip"),
+            "the last line lost": Torn(lambda _: b"", back="older"),
+            "a last line of NULs": Torn(nuls),
+            "lost, a later commit on top": Torn(lambda _: b"", 1, back="record"),
+            "NULs, a later commit on top": Torn(nuls, 1),
+            "lost, moved away and back": Torn(lambda _: b"", moved=True, back="older"),
+            "the later commit's root tree empty": Torn(nuls, 1, tree=True),
+            "a ref of another kind": Torn(nuls, tool=True),
         }
-        for name, (later, left, lost) in cases.items():
-            with self.subTest(name):
-                file, commit = self.branch()
-                self.repo.git("checkout", "-q", "other")
-                for _ in range(later):
-                    self.repo.commit()
-                self.repo.git("checkout", "-q", "-")
-                file.write_bytes(b"")
-                log, heads = (self.root / ".git/logs" / ref for ref in (OTHER, "HEAD"))
-                *lines, last = log.read_bytes().splitlines(keepends=True)
-                log.write_bytes(b"".join([*lines, left(last)]))
-                lines = heads.read_bytes().splitlines(keepends=True)
-                heads.write_bytes(b"".join(lines[: len(lines) - lost]))
-                self.assertEqual(self.keeps(), [commit])
-                file.unlink()
-                columns = log.read_bytes().splitlines()[-1].split()
-                self.assertEqual(len(columns) > 1, not later)
-                if not later:
-                    self.repo.git("update-ref", OTHER, columns[1].decode())
-                kept = "refs/heads/found0"
-                self.assertEqual(self.said(), UNMERGED.replace(OTHER, kept))
-                # Without the look, the guard passes, as *What the guard can't see* says.
-                self.repo.git("update-ref", "-d", kept)
-                self.assertEqual(self.said(), NOTHING)
+        for (name, torn), short in product(cases.items(), (False, True)):
+            with self.subTest(name, short=short):
+                file, record = self.branch()
+                path = f"{STARTS.as_posix()}/{self.head().name}"
+                blob = self.repo.git("rev-parse", f"{record}:{path}").strip()
+                tip = self.tears(torn, record, short=short)
+                # It is the state that its name says.
+                self.assertEqual(self.said(), self.unread(OTHER))
+                heads = (self.root / ".git/logs/HEAD").read_text()
+                self.assertEqual([record in heads, tip in heads], [not short] * 2)
+                log = (self.root / ".git/logs" / OTHER).read_bytes()
+                named = torn.back == "tip" or torn.later > 0 or torn.moved
+                self.assertEqual(record.encode() in log, named)
+                last = log.splitlines()[-1]
+                back = last.decode().split(" ")[1] if last.strip(b"\0") else None
+                commits = {"tip": tip, "record": record, "older": self.repo.head}
+                self.assertEqual(back, torn.back and commits[torn.back])
+                leads = f"git for-each-ref --format='%(refname)' --contains {record}"
+                self.assertEqual(self.repo.shell(leads), [TOOL] * torn.tool)
+                whole = self.repo.shell(f"git cat-file -t {tip}^{{tree}}")
+                self.assertEqual(whole, ["tree"] * (not torn.tree))
 
-    def test_an_annotated_tag_that_was_never_pushed_hides_no_record(self) -> None:
-        """`git fsck` names the tag then, and not its commit, once no log has that."""
-        self.repo.git("checkout", "-q", "--detach")
-        self.put(self.head())
-        commit = self.repo.commit()
-        self.repo.git("tag", "-a", "-m", "x", "v1")
-        self.repo.git("checkout", "-q", "-")
-        (self.root / ".git/refs/tags/v1").write_bytes(b"")
-        (self.root / ".git/logs/HEAD").unlink()
-        self.assertEqual(self.said(), self.unread("refs/tags/v1"))
-        self.assertEqual(self.keeps(), [commit])
+                self.assertEqual(self.repo.shell(look), [blob])
+                file.unlink()
+                if back is not None:
+                    self.repo.git("update-ref", OTHER, back)
+                kept = torn.back in ("tip", "record")
+                self.assertEqual(self.said(), UNMERGED if kept else NOTHING)
+
+    def tears(self, torn: Torn, record: str, *, short: bool) -> str:
+        """The tip of the branch, once `torn` is what is left of it. With `short`,
+        `HEAD`'s log ends before the record's commit."""
+        tip = record
+        for _ in range(torn.later):
+            self.repo.git("checkout", "-q", "other")
+            (self.root / "later.txt").write_text("fake")
+            tip = self.repo.commit()
+            self.repo.git("checkout", "-q", "-")
+        for commit in (self.repo.head, tip) if torn.moved else ():
+            self.repo.git("update-ref", OTHER, commit)
+        if torn.tool:
+            self.repo.git("update-ref", TOOL, tip)
+        tree = self.repo.git("rev-parse", f"{tip}^{{tree}}").strip()
+        log, heads = (self.root / ".git/logs" / ref for ref in (OTHER, "HEAD"))
+        *lines, last = log.read_bytes().splitlines(keepends=True)
+        log.write_bytes(b"".join([*lines, torn.last(last)]))
+        if short:
+            lines = heads.read_bytes().splitlines(keepends=True)
+            before = takewhile(lambda line: record.encode() not in line, lines)
+            heads.write_bytes(b"".join(before))
+        if torn.tree:
+            place = self.root / ".git/objects" / tree[:2] / tree[2:]
+            place.unlink()
+            place.write_bytes(b"")
+        (self.root / ".git" / OTHER).write_bytes(b"")
+        return tip
+
+    def test_the_largest_record_is_under_the_looks_limit(self) -> None:
+        most = {"reason": "\U0001f600" * starts.MAX_REASON, "commit": "c" * 64}
+        largest = self.head(number=999).model_copy(update=most)
+        (limit,) = re.findall(r"\$2 < (\d+) ", TYPED["find the records"])
+        self.assertLess(len(largest.content), int(limit))
 
     def test_a_damaged_branch_that_is_checked_out_ends_the_command(self) -> None:
         """There is no HEAD then. The way out is the same."""
@@ -729,6 +763,22 @@ class BrokenRefTests(ElsewhereTestCase):
         file.unlink()
         self.repo.git("update-ref", OTHER, commit)
         self.assertEqual(self.said(), NOTHING)
+
+    def test_a_checked_out_branch_with_no_commit_left_costs_no_file(self) -> None:
+        """The bullet's own command. A plain `git checkout` refuses a changed file."""
+        file, _ = self.branch()
+        self.repo.git("branch", "-M", "main")
+        self.repo.git("checkout", "-q", "other")
+        (self.root / ".gitignore").write_text("fake")
+        self.repo.commit()
+        file.unlink()
+        text = (manifest.REPO_ROOT / "bench/README.md").read_text()
+        (off,) = re.findall(r"`(git symbolic-ref [^`]*)`", text)
+        self.repo.shell("git checkout main", off)
+        self.assertEqual(self.repo.git("rev-parse", "HEAD").strip(), self.repo.head)
+        self.assertEqual((self.root / ".gitignore").read_text(), "fake")
+        path = self.folder / self.head().name
+        self.assertEqual(path.read_bytes(), self.head().content)
 
     def test_a_tag_and_a_remote_tracking_branch_are_put_right_by_a_fetch(self) -> None:
         """A tag has no log. The branch has an older line in `packed-refs`, and
@@ -1098,8 +1148,7 @@ class RepairTests(ElsewhereTestCase):
 
     def test_a_record_that_only_a_tree_still_holds_comes_back(self) -> None:
         """Steps 1 to 8 don't find it, and the guard passes all the same. Step 9 finds
-        it alone, and not an old version of the README, which quotes the command."""
-        readme = str(manifest.REPO_ROOT / "bench/README.md")
+        it alone, and not a small file that quotes the command."""
         cases = {
             "the ref and the line whole": Lost("invalid reflog entry", older=1),
             "the line lost": Lost("invalid sha1 pointer", older=1, line=False),
@@ -1108,7 +1157,10 @@ class RepairTests(ElsewhereTestCase):
         for name, lost in cases.items():
             with self.subTest(name):
                 others, record = self.loses(lost._replace(tree=True))
-                self.repo.git("hash-object", "-w", readme)
+                quote = self.root / ".scratch/quote"
+                quote.parent.mkdir()
+                quote.write_text(TYPED["find the records"])
+                self.repo.git("hash-object", "-w", str(quote))
                 self.cleans()
                 found = self.repo.shell("LC_ALL=C git fsck --no-progress 2>&1")
                 if lost.error is not None:
