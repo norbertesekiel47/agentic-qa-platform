@@ -203,3 +203,20 @@ D4, in the 2026-12-10 amendment above, says which ablations M3 runs. This says h
 - A third role takes one more key in the closed list and no other shape: `values` is keyed by the config's own dotted keys, and `models` by role.
 - Every configuration keeps the committed `heal_model_usd` and needs `--max-usd`. An overlay can't set a budget or a price.
 - *Cost impact:* none for this change, whose tests call no provider. When somebody runs an overlay, each response costs its own model's rates in the pinned price map: per million tokens in and out, 4 and 20 USD for Opus 5.5 and 1 and 5 USD for Haiku 4.5, where Sonnet 5.5 costs 2 and 10. #394 runs the configurations.
+
+## Amendment (2026-12-25): two overlays change the verifier's model, for the verified run of the twins alone (#485)
+
+D4, in the 2026-12-10 amendment above, has the verifier's model compared on the twin specs, in a table with its own cost. The amendment before this one left that to #485.
+
+**Who chose:** the factory, on 2026-12-24. Its intake and its spec writer proposed the choices below, and its orchestrator accepted them. The maintainer hasn't reviewed them.
+
+**The choice: two more files in the closed set,** `verifier-haiku` and `verifier-opus`. So there are eight overlays, and the list of what a file may set has a fourth key, `roles.verifier.model`. Against the committed model they make three configurations with one change each.
+- **Why an overlay and not an option of its own.** The name, the values and the file's hash go into the plan and the report the same way for both commands, and every refusal of a bad file is there already. `bench/harness/verified.py` has no other way to name a model.
+- Turned down: a `--verifier-model` option. Any model could then be typed, so the set of configurations would be whatever was typed.
+- Turned down: a configuration that changes the healer's and the verifier's model together. A heal calls no verifier and a verified replay calls no healer, so it would be two measurements under one name.
+
+**Which command takes which.** `run.py` takes the six that change a heal, and refuses the verifier's two with the refusal it had: no heal calls this role. `verified.py` takes the verifier's two and refuses the six, since a verified replay calls the verifier alone. Every value still has to count, so one file can't serve both.
+- `overlays.laid` is told which kind of run it lays the file for. It refuses the test split for both, and `verified.py` has no option that names a split.
+- What a results file's `overlay` may hold stays at the heal's three keys until #486, which has the results file's part of the verified table. The amendment before this one names #486 for the table that compares the configurations. It has both.
+
+**Consequences.** The verified run's budget is the committed `verified_model_usd`, which no overlay can set. *Cost impact:* none for this change, whose tests call no provider. #394 runs the configurations, each at its own model's rates in the pinned price map.

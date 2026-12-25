@@ -438,3 +438,9 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 - Not built: a script that repairs the list. A person types the steps, and looks at what each one prints.
 
 **Consequences.** `starts.guard` returns what it did, and the plan, the start record and the accepted states don't change. `starts.read_source`, which the flake command uses too, also reads objects as they were stored. *Cost impact:* none.
+
+## Amendment (2026-12-25): the command that applies the twin rule (#485)
+
+The 2026-12-23 amendment on twins (#381) lists who applies its rule, and ends with "#393 when it builds the verified table". Read #485 there: #393 became three tickets, and #485 has the verified run of the twins.
+
+Its command, `bench/harness/verified.py`, now enforces the rule. It refuses to start, and names the IDs, unless the roster's twins are exactly the app's `visual: model` specs, the manifest and the roster pair the same cases and twins, and each of those cases is a dev bug whose row on the twin is `expectation_violated`. A test holds the committed manifest and roster to the same check.

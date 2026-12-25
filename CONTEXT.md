@@ -320,7 +320,7 @@ The file that says a run of one app's test split was started: which run it is, o
 The JSON file with every figure of a benchmark run of one split, its misses, and how it was run. Its Markdown table is made from it alone.
 
 **Overlay**:
-One ablation configuration of the benchmark: a committed file that changes one thing in an app's heal config, in memory, for one run of the dev split. A run without one is the baseline. It has nothing to do with an element that covers part of a page, such as a cookie banner, which other documents also call an overlay.
+One ablation configuration of the benchmark: a committed file that changes one thing in an app's config, in memory, for one run of the dev split. That is something in its heal config, or the verifier's model for a verified run of the twins. A run without one is the baseline. It has nothing to do with an element that covers part of a page, such as a cookie banner, which other documents also call an overlay.
 
 **Pilot**:
 The first, development-only slice of the benchmark: a few cases on one app, used to validate the compiler and the heal contract before the full benchmark. Pilot cases belong to the dev split.

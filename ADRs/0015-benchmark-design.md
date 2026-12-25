@@ -363,3 +363,35 @@ The key is now also taken out of the environment when an interrupt lands just af
 **Acceptance.** The factory chose all of this on 2026-12-24: its intake and its spec writer proposed it, and its orchestrator accepted it. The maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes, covers the work. The maintainer hasn't reviewed these choices.
 
 **Consequences.** A diagnostic run needs a checkout with nothing hidden too. `run.py`'s own last moments have the gap of choice 4, and its dev split still takes a hidden change. #491 has both. *Cost impact:* none.
+
+## Amendment (2026-12-25): how the twins are run in verified mode and counted (#485)
+
+D3, in the 2026-12-10 amendment on scoring above, gives a twin's row to a verified table with a cost of its own. This says which runs that table counts, what its cost is, and when there is none. `bench/harness/verified.py` makes the runs and `verified_report.py` the table; bench/README.md, *The twins, in verified mode*, has the refusals, the files and the exit codes.
+
+**#485 has the command and its report, and #486 the results file's part.** Where the 2026-12-23 amendment on results files (#374) gives the verified table to #393, read both. Until #486, a results file says that the checks a model makes aren't measured yet, and `results.py write` takes no report of this command.
+
+**The six counting rules**
+
+1. **The table counts each twin once on the clean app and once under each of its roster cases,** and under no other case. ADR-0022's 2026-12-23 amendment (#381) gives a twin entries under its roster cases alone, and the strict figures already score every other case in the spec that the twin copies. So there is no off-target figure, and the report says so.
+   - The command refuses to start unless the manifest and the roster agree on the twins, each of their cases is a dev bug, and each of their rows is `expectation_violated`. It reads the test split's cases for this check, and runs none.
+   - Turned down: every twin under every dev case. That is 45 runs for each model in place of 6, most of them with no row to score.
+2. **The #259 rules hold as they are written.** A run that gave no answer is repeated once, and the repeat is scored. Two of them are a miss under a case, and stop the command on the clean app. `inconclusive` is an answer: a miss under a case, and no finding on the clean app. With one set of rules, the strict and the verified figures can be read side by side.
+   - Turned down: the best of several runs for each pair. Whoever runs it would then choose the result.
+3. **A verifier call that got no response is the exception.** It stops the command (`no_response`, exit 3), and the run isn't repeated. The provider may bill such a call and nothing prices it, so a table made after one would state a cost that leaves it out.
+   - It is read from the verifier's own stop, and not from the run's outcome. A more decisive ending, such as `non_resumable` or `egress_blocked`, hides it there, and `non_resumable` even counts as an answer.
+   - A response that was priced and whose cost line couldn't be written to disk is no such case. Its cost is known and counted, so the rules of point 2 hold.
+   - Turned down: going on, with the run's whole budget counted towards the limit and the cost shown as not measured. A miss that comes from a provider's outage would then sit in a comparison of models.
+   - Turned down: estimating what the call cost, or counting it as 0.
+4. **The table's cost is the exact sum of every priced verifier response of the command:** clean runs, repeats and runs that gave no answer included. Each run's cost is listed beside it. It is never added to another mode's. It has no median and no interval, since D4 asks for the table's cost alone and six runs carry no interval.
+   - A priced response of another role, another mode, or a model that the plan doesn't name stops the command (`unplanned_call`). A run whose own document gives another cost than the responses that the command counted stops it too (`unexpected`).
+   - What the provider's SDK retries by itself is priced nowhere (`aqa_runner.anthropic_client`), so the cost doesn't have it, and the report says so. Not done here: switching those retries off. The run would then use another client than `aqa replay` does.
+5. **Only a full run that exits 0 has a table:** every planned run ended and was scored, the source didn't change, and the app is back to clean. A run that stopped or was interrupted has none and never resumes. Nothing counts verified runs, so one can be made again, and every report says so.
+   - Turned down: `--resume`. Six runs don't need it, and a table that can be stopped and gone on with is one more thing to choose the moment of.
+   - A stopped report still says what was spent (`spent_usd`), because whoever starts again needs it. It isn't called the cost.
+6. **There are three configurations, one change each, and each is run once** (D4): the committed verifier's model, and the overlays `verifier-haiku` and `verifier-opus` (ADR-0007's 2026-12-25 amendment). So few cases give wide intervals, and every report says that a difference between two such tables can be chance.
+
+**The limit.** `--max-usd` is required and is this command's alone. No run starts, a repeat included, unless every priced response so far plus one whole `verified_model_usd` fits in it. It is checked before a case is switched on too. The worst case, the planned runs times that budget, is printed and recorded, and refuses nothing. For Conduit that is 6 × 0.30 = 1.80 USD. The last moments of a run are `flake.py`'s (point 4 of the #470 amendment above), so no Ctrl-C can leave a table beside another exit code.
+
+**Acceptance.** The factory's orchestrator accepted the rules on 2026-12-24 under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** No twin has a compiled script until #391, so the command is refused until then. The committed manifest and roster are held to the twin rule by a test, so a change that breaks it fails in CI and not at the first paid run. *Cost impact:* none for this change, whose tests call no provider. #394 runs the command.
