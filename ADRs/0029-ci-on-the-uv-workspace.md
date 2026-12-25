@@ -114,3 +114,25 @@ TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, an
   - We now depend on a temporary fork. Trail of Bits promises security fixes until 2027-05-31, and guarantees neither support nor a handoff after that ([their post, 2026-12-10](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)). TECH_STACK.md §7 says what to check before then.
   - `meteorjson` 3.13.0, its only release on 2026-12-22, has [three published medium advisories](https://github.com/trailofbits/meteorjson/security/advisories) with no score and no fixed release: GHSA-qqhf-38q8-r27p, GHSA-qrww-563p-hxwh and GHSA-42ff-wvjr-wm4m. orjson 3.12.0 has the same bugs. OSV doesn't list the three yet; if it imports one unscored, `dependency-audit` fails until a fixed release is locked (#411).
   - The audit won't raise that date: it can't flag an unmaintained package that has no advisory.
+
+## Amendment (2026-12-24): a slow package mirror is skipped (#472)
+
+- **Context:** three test shards lost their run to the 30-minute limit within a day (runs 51614765678, 51624415494 and 51739021515), each after 10 to 16 minutes in *Install Playwright's headless shell*. apt's nearest mirror, `azure.archive.ubuntu.com`, sent the 22.2 MB of packages at a steady 25 to 39 kB/s, while the runners' other downloads were fast. All three ran in Azure's `westcentralus`. apt never moved on: it tries the next mirror on the runner's list, `/etc/apt/apt-mirrors.txt`, when one fails, its timeout counts only silence, and it has no minimum speed.
+- **Options:** (1) apt's own timeouts and retries; (2) another mirror; (3) no `--with-deps`, so no apt; (4) stop the install and retry on the same mirror; (5) only a time limit on the step.
+- **Decision:** 2, once the nearest mirror has proved slow, with 5 as the bound. The factory orchestrator accepted that on 2026-12-24, and the builder added the read of the lists (below) after a probe. `ci.yml`'s lines need the maintainer's approval before the merge.
+  - A step before the install downloads the largest package the install needs, `fonts-wqy-zenhei`, under a 10-second limit. If that fails, it warns and takes the `priority:1` mirror off the list, so apt uses `archive.ubuntu.com`. It only downloads, so the limit never stops `dpkg`.
+  - The install step gets a limit of 3 minutes.
+- **Why not the others:** a trickle never trips 1. 3 drops the font packages the tests run with today. 4 stays on the slow mirror, since a new connection to it was no faster. 5 alone still costs a re-run. And `archive.ubuntu.com` for every run would slow most of them: the probes below took 3 to 6 s to get the packages from it, and under 1 s from the nearest mirror.
+- **The limits**, from the job logs of 356 installs in 58 runs (2026-12-24 15:27 to 2026-12-25 06:25 UTC):
+  - 10 seconds: that package took over 20 s in all nine installs of a minute or more, and at most 9.4 s in the other 347.
+  - 3 minutes: an install that takes all of it, after a skipped mirror, still leaves about 91% of the 308 green shards time to pass. The slowest had 25 s to spare, so no useful limit fits them all.
+- **apt's package lists are read before the limit starts** (`apt-cache gencaches`). On a cold disk that alone can take the 10 seconds: a probe on an AWS runner spent all of them on it and dropped a mirror it had never tried (run 51746647517, at 52f99c8a). The install has to read them anyway, so most of that time moves from one step to the other.
+- **Shown on GitHub's runners**, Azure's and AWS's, by the probes of pull request #502 (runs 51747608719 at 1ea4f88a and 51748205682 at 964c326f). None of them met a slow mirror, so apt's own rate limit, at 25 kB/s, stood in for one.
+  - The nearest mirror slowed: the step ended after 10 to 12 s and left no apt process and no lock. The install then took every Ubuntu package from `https://archive.ubuntu.com`, in 16 to 28 s.
+  - Every mirror slowed: the install step failed after 3 minutes with an error that names it, and the job was over in 3 min 34 s.
+  - Nothing slowed: the step took 2 to 5 s, and 9 s on one AWS runner, nearly all of it for reading the lists.
+- **Consequences:**
+  - The step needs a runner with `/etc/apt/apt-mirrors.txt`. Without that file, as a `CI_RUNNER` switch may bring, a slow or failed fetch fails the step.
+  - A renamed package would trip the step on every run. The warning shows it.
+  - When the second mirror is slow too, the shard fails after 3 minutes with the step's name, and needs a re-run.
+  - The step can go once [actions/runner-images#14823](https://github.com/actions/runner-images/issues/14823), this same case, is fixed.
