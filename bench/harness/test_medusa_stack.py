@@ -1,20 +1,25 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
-installs no Enterprise Edition package, nothing but the gateway is reachable
-from the host or can reach out of the Compose network, the gateway passes no
-packets on, Docker's own machine has no IPv4 address on that network, which has
-no IPv6, all four containers run with no privilege and the storefront with no
-volume, its server alone loads the script that steadies its clock, and BENCH_FLAGS
-and the stack's two variables reach the places they must (ADR-0022). The running
-stack is checked by bench/apps/medusa/verify.py, verify_browser.py and
-verify_flags.py, whose output is the evidence in the pull requests that added them.
+installs no Enterprise Edition package, nothing from outside the registry and only
+the Medusa packages on a list, both images install from it alone and then check,
+nothing but the gateway is reachable from the host or can reach out of the Compose
+network, the gateway passes no packets on, Docker's own machine has no IPv4 address
+on that network, which has no IPv6, all four containers run with no privilege and
+the storefront with no volume, its server alone loads the script that steadies its
+clock, and BENCH_FLAGS and the stack's two variables reach the places they must
+(ADR-0022). The running stack is checked by bench/apps/medusa/verify.py,
+verify_browser.py and verify_flags.py, whose output is the evidence in the pull
+requests that added them.
 
 Run: uv run pytest bench/harness/test_medusa_stack.py
 """
 
 from __future__ import annotations
 
+import re
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any, cast
 
 import manifest
@@ -22,6 +27,88 @@ from aqa_core import strict_yaml
 
 APP = manifest.REPO_ROOT / manifest.APPS / "medusa"
 ENTERPRISE = ("@medusajs/audit", "@medusajs/rbac", "@medusajs/auth-oidc")
+# Every `@medusajs/*` package in the lockfile. The README counts their licenses.
+LICENSES_READ = (
+    "@medusajs/admin-bundler@2.23.2",
+    "@medusajs/admin-sdk@2.23.2",
+    "@medusajs/admin-shared@2.23.2",
+    "@medusajs/admin-vite-plugin@2.23.2",
+    "@medusajs/analytics-local@2.23.2",
+    "@medusajs/analytics-posthog@2.23.2",
+    "@medusajs/analytics@2.23.2",
+    "@medusajs/api-key@2.23.2",
+    "@medusajs/auth-emailpass@2.23.2",
+    "@medusajs/auth-github@2.23.2",
+    "@medusajs/auth-google@2.23.2",
+    "@medusajs/auth@2.23.2",
+    "@medusajs/bundler@2.23.2",
+    "@medusajs/cache-inmemory@2.23.2",
+    "@medusajs/cache-redis@2.23.2",
+    "@medusajs/caching-redis@2.23.2",
+    "@medusajs/caching@2.23.2",
+    "@medusajs/cart@2.23.2",
+    "@medusajs/cli@2.23.2",
+    "@medusajs/cloud@2.23.2",
+    "@medusajs/core-flows@2.23.2",
+    "@medusajs/currency@2.23.2",
+    "@medusajs/customer@2.23.2",
+    "@medusajs/dashboard@2.23.2",
+    "@medusajs/deps@2.23.2",
+    "@medusajs/draft-order@2.23.2",
+    "@medusajs/eslint-plugin@2.23.2",
+    "@medusajs/event-bus-local@2.23.2",
+    "@medusajs/event-bus-redis@2.23.2",
+    "@medusajs/file-local@2.23.2",
+    "@medusajs/file-s3@2.23.2",
+    "@medusajs/file@2.23.2",
+    "@medusajs/framework@2.23.2",
+    "@medusajs/fulfillment-manual@2.23.2",
+    "@medusajs/fulfillment@2.23.2",
+    "@medusajs/icons@2.23.0",
+    "@medusajs/icons@2.23.2",
+    "@medusajs/index@2.23.2",
+    "@medusajs/instantsearch-adapter@2.23.2",
+    "@medusajs/inventory@2.23.2",
+    "@medusajs/js-sdk@2.23.2",
+    "@medusajs/link-modules@2.23.2",
+    "@medusajs/locking-postgres@2.23.2",
+    "@medusajs/locking-redis@2.23.2",
+    "@medusajs/locking@2.23.2",
+    "@medusajs/medusa@2.23.2",
+    "@medusajs/modules-sdk@2.23.2",
+    "@medusajs/notification-local@2.23.2",
+    "@medusajs/notification-sendgrid@2.23.2",
+    "@medusajs/notification@2.23.2",
+    "@medusajs/orchestration@2.23.2",
+    "@medusajs/order@2.23.2",
+    "@medusajs/payment-adyen@2.23.2",
+    "@medusajs/payment-stripe@2.23.2",
+    "@medusajs/payment@2.23.2",
+    "@medusajs/pricing@2.23.2",
+    "@medusajs/product@2.23.2",
+    "@medusajs/promotion@2.23.2",
+    "@medusajs/query@2.23.2",
+    "@medusajs/region@2.23.2",
+    "@medusajs/sales-channel@2.23.2",
+    "@medusajs/search-postgres@2.23.2",
+    "@medusajs/search@2.23.2",
+    "@medusajs/settings@2.23.2",
+    "@medusajs/stock-location@2.23.2",
+    "@medusajs/store@2.23.2",
+    "@medusajs/tax@2.23.2",
+    "@medusajs/telemetry@2.23.2",
+    "@medusajs/test-utils@2.23.2",
+    "@medusajs/translation@2.23.2",
+    "@medusajs/types@2.23.2",
+    "@medusajs/ui-preset@2.23.2",
+    "@medusajs/ui@4.3.0",
+    "@medusajs/ui@4.3.2",
+    "@medusajs/user@2.23.2",
+    "@medusajs/utils@2.23.2",
+    "@medusajs/workflow-engine-inmemory@2.23.2",
+    "@medusajs/workflow-engine-redis@2.23.2",
+    "@medusajs/workflows-sdk@2.23.2",
+)
 
 
 class LockfileTest(unittest.TestCase):
@@ -42,6 +129,132 @@ class LockfileTest(unittest.TestCase):
     def test_nothing_else_names_an_enterprise_package(self) -> None:
         for package in ENTERPRISE:
             self.assertNotIn(package, self.elsewhere)
+
+
+class LicenseGuardTest(unittest.TestCase):
+    """What keeps a proprietary package out of both images (the README, "Provenance
+    and licenses"): CI reads the lockfile, and the builds run a script on what they
+    installed. Neither finds a copy that comes from outside `@medusajs/*` with the
+    license's name wrapped over two lines or missing."""
+
+    INTEGRITY = f"integrity: sha512-{'A' * 86}=="
+
+    def setUp(self) -> None:
+        self.lockfile = (APP / "pnpm-lock.yaml").read_text()
+
+    def packages(self, lockfile: str) -> dict[str, str]:
+        """Each entry under `packages:`, by its real name and version even for an
+        alias, with its first line, where pnpm writes the entry's source."""
+        block = lockfile.partition("\npackages:\n")[2].partition("\nsnapshots:\n")[0]
+        entries = re.findall(r"^  (\S.*):\n(.*)", block, re.MULTILINE)
+        return {name.strip("'"): first for name, first in entries}
+
+    def from_elsewhere(self, lockfile: str) -> list[str]:
+        """What doesn't come from the registry by its hash alone. A linked folder has
+        no entry under `packages:`, only a `link:` where it is used."""
+        registry = r"    resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}"
+        entries = self.packages(lockfile).items()
+        named = [name for name, first in entries if not re.fullmatch(registry, first)]
+        return named + re.findall(r"^ .*\blink:.*", lockfile, re.MULTILINE)
+
+    def medusa(self, lockfile: str) -> set[str]:
+        return {
+            name for name in self.packages(lockfile) if name.startswith("@medusajs/")
+        }
+
+    def with_entry(self, name: str, source: str) -> str:
+        entry = f"\n  {name}:\n    resolution: {{{source}}}\n"
+        return self.lockfile.replace("\nsnapshots:\n", f"{entry}\nsnapshots:\n")
+
+    def test_every_package_comes_from_the_registry(self) -> None:
+        self.assertEqual(self.from_elsewhere(self.lockfile), [])
+
+    def test_any_other_source_is_found(self) -> None:
+        url, commit = "https://example.com/kit", "a" * 40
+        sources = {
+            f"kit@{url}.tgz": f"tarball: {url}.tgz",
+            "kit@1.0.0": f"{self.INTEGRITY}, tarball: {url}.tgz",
+            f"kit@git+{url}.git#{commit}": f"commit: {commit}, repo: {url}.git, type: git",
+            "kit@file:vendor/kit": "directory: vendor/kit, type: directory",
+        }
+        for name, source in sources.items():
+            with self.subTest(name=name):
+                planted = self.with_entry(name, source)
+                self.assertEqual(self.from_elsewhere(planted), [name])
+        link = "        version: link:../../vendor/kit"
+        planted = self.lockfile.replace("\npackages:\n", f"{link}\n\npackages:\n")
+        self.assertEqual(self.from_elsewhere(planted), [link])
+
+    def test_medusas_packages_are_the_ones_whose_licenses_were_read(self) -> None:
+        self.assertEqual(
+            self.medusa(self.lockfile),
+            set(LICENSES_READ),
+            "Read the license of each package that is new or has another version, "
+            "redo the README's counts, and only then change LICENSES_READ.",
+        )
+
+    def test_a_new_medusa_package_or_version_is_found(self) -> None:
+        new = self.with_entry("'@medusajs/kit@1.0.0'", self.INTEGRITY)
+        moved = self.lockfile.replace("@medusajs/cart@2.23.2", "@medusajs/cart@2.23.3")
+        read = set(LICENSES_READ)
+        self.assertEqual(self.medusa(new) - read, {"@medusajs/kit@1.0.0"})
+        both = {"@medusajs/cart@2.23.2", "@medusajs/cart@2.23.3"}
+        self.assertEqual(self.medusa(moved) ^ read, both)
+
+    def test_both_images_install_from_the_lockfile_alone_and_then_check(self) -> None:
+        script = "/usr/local/bin/no-enterprise-packages"
+        for name in ("backend", "storefront"):
+            with self.subTest(image=name):
+                dockerfile = (APP / "docker" / f"{name}.Dockerfile").read_text()
+                steps = [
+                    line
+                    for line in dockerfile.splitlines()
+                    if not line.startswith("#")
+                    and re.search("install|no-enterprise-packages", line)
+                ]
+                self.assertEqual(
+                    steps,
+                    [
+                        f"RUN pnpm install --frozen-lockfile --filter @dtc/{name}",
+                        f"COPY --chmod=0755 docker/no-enterprise-packages.sh {script}",
+                        "RUN no-enterprise-packages /repo",
+                    ],
+                )
+        # pnpm would install these too, and its lockfile doesn't hold them.
+        for name in ("package.json", "pnpm-workspace.yaml"):
+            self.assertNotIn("configDependencies", (APP / name).read_text(), name)
+
+    def check(self, package: str, text: str) -> tuple[int, str]:
+        """The script's exit code and stderr on a tree with one package's LICENSE."""
+        script = str(APP / "docker" / "no-enterprise-packages.sh")
+        with tempfile.TemporaryDirectory() as tree:
+            folder = Path(tree, "node_modules/.pnpm", package)
+            folder.mkdir(parents=True)
+            (folder / "LICENSE").write_text(text)
+            done = subprocess.run(
+                ["sh", script, tree],
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        return done.returncode, done.stderr
+
+    def test_the_script_passes_a_tree_without_them(self) -> None:
+        cart = "@medusajs+cart@2.23.2/node_modules/@medusajs/cart"
+        self.assertEqual(self.check(cart, "MIT License\n"), (0, ""))
+
+    def test_the_script_names_each_removed_package_and_a_renamed_copy(self) -> None:
+        planted = {
+            f"{name.replace('/', '+')}@2.23.2/node_modules/{name}": ""
+            for name in ENTERPRISE
+        }
+        planted["kit@1.0.0/node_modules/kit"] = "Medusa Enterprise Edition License\n"
+        for package, text in planted.items():
+            with self.subTest(package=package):
+                code, err = self.check(package, text)
+                self.assertEqual(code, 1)
+                self.assertIn(package, err)
 
 
 class NetworkTest(unittest.TestCase):
