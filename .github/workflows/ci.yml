@@ -92,12 +92,20 @@ jobs:
       # the gates run on exactly the locked versions.
       - name: Install the workspace from uv.lock
         run: uv sync --locked
+      # A runner's nearest package mirror can slow to a trickle, and apt has no
+      # minimum speed, so it never moves on (#472). This only downloads the
+      # largest package the install below needs. If that fails or takes over
+      # 10 seconds, apt skips that mirror from here on (ADR-0029). gencaches
+      # reads the package lists first: on a cold disk that alone can take 10.
+      - name: Skip the nearest package mirror when it is slow
+        run: sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }
       # The browser tests launch Playwright's headless shell with Chromium's
       # sandbox on. GitHub's ubuntu-24.04 runners block that sandbox through
       # AppArmor, so the job logs the setting, then relaxes it on this
       # throwaway runner (ADR-0026). A runner without the setting fails the
       # job here: check these steps on it first (LAB_NOTES.md watch list).
       - name: Install Playwright's headless shell
+        timeout-minutes: 3
         run: uv run playwright install --with-deps --only-shell chromium
       - name: Record the runner's AppArmor setting for user namespaces
         run: sysctl kernel.apparmor_restrict_unprivileged_userns
