@@ -151,8 +151,10 @@ _SHADOW = re.compile(r'<template shadowmode="(?:open|closed)"')
 RESTORE = """({plan, scroll}) => {
     const fields = [], texts = [], emptied = [], chosen = [], copies = [];
     const walk = (document, plan, choosing) => {
-        // The rest of it would come after the walk.
-        if (document.readyState !== "complete") return false;
+        // The rest of it would come after the walk. By the prototype's own, as
+        // an element that the page names `readyState` stands in for it.
+        const ready = Object.getOwnPropertyDescriptor(Document.prototype, "readyState");
+        if (ready.get.call(document) !== "complete") return false;
         const kinds = [], inputs = [], frames = [], options = [];
         let selects = 0;
         // `owner`: the kind of an option in `node`, as `_plan` gives it.
@@ -256,29 +258,37 @@ DROP = """(dropped) => {
     for (const place of dropped) renderedFields[place].value = "";
 }"""
 
-# Whether the picture draws a frame's element, in a document that it draws or
-# not (`around`): null when it does and RESTORE didn't walk the frame's own
-# document. For a picture with `animations="disabled"`, Playwright
-# fast-forwards finite animations and transitions to their end and cancels
-# endless ones, so the script does that first, on all that is around the
-# element:
+# Whether RESTORE walked a frame's document, and whether the picture draws the
+# frame's element, in a document that it draws or not (`around`). For a picture
+# with `animations="disabled"`, Playwright fast-forwards finite animations and
+# transitions to their end and cancels endless ones, so the script does that
+# first, in the document and each shadow root around the element:
 # https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
-# An SVG's own animations go on, so an unwalked frame that isn't drawn by then
-# is held undrawn.
+# It climbs by the prototypes' own (LAB_NOTES, 2026-10-08): an element that the
+# page names `host`, or a form's control named `parentNode`, stands in for that
+# property.
 DRAWN = """(owner, around) => {
-    for (let node = owner; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
-        for (const animation of node.getAnimations()) {
+    const own = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name);
+    const slot = own(Element, "assignedSlot").get, parent = own(Node, "parentNode").get;
+    let node = owner;
+    while (node) {
+        if (node instanceof Element) {
+            node = slot.call(node) ?? parent.call(node);
+            continue;
+        }
+        const root = node instanceof ShadowRoot ? ShadowRoot : Document;
+        for (const animation of own(root, "getAnimations").value.call(node)) {
             if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
             else animation.cancel();
         }
+        node = root === ShadowRoot ? node.host : null;
     }
     const drawn = around && owner.checkVisibility({visibilityProperty: true});
-    if (owner.walked === true) return drawn;
-    if (drawn) return null;
-    owner.style.setProperty("transition", "none", "important");
-    owner.style.setProperty("visibility", "hidden", "important");
-    return false;
+    return [owner.walked === true, drawn];
 }"""
+
+# Empties a document, whatever its page names `replaceChildren`.
+EMPTY = "() => Document.prototype.replaceChildren.call(document)"
 
 _CAPTURED = object()
 
@@ -990,21 +1000,29 @@ async def _render(
 
 async def _require_walked(page: Page) -> None:
     """Withholds the picture of a render that draws a document RESTORE didn't
-    walk, whatever element holds it: the browser lists every document's frame,
-    each after the one around it. An error here withholds the picture too, as
-    any of the render's does."""
+    walk, whatever element holds it, and empties each that isn't drawn: an
+    SVG's own animation can still draw it later, and a shadow root's sheet
+    beats any style that would hide it. The browser lists every document's
+    frame, each after the one around it. An error here withholds the picture
+    too, as any of the render's does."""
     # Not by `child_frames`, which keep the frames that are gone.
     drawn: dict[Frame | None, bool] = {page.main_frame: True}
+    unwalked: list[Frame] = []
     for frame in page.frames[1:]:
         owner = await frame.frame_element()
         # In a parent that isn't listed, it counts as drawn.
         around = drawn.get(frame.parent_frame, True)
-        shown = await owner.evaluate(DRAWN, around)
-        if shown is None:
+        walked, drawn[frame] = await owner.evaluate(DRAWN, around)
+        if walked:
+            continue
+        if drawn[frame]:
             raise ScreenshotWithheldError(
                 "the render shows a document that wasn't scrubbed"
             )
-        drawn[frame] = shown
+        unwalked.append(frame)
+    # Innermost first, since emptying a document takes the frames in it out.
+    for frame in reversed(unwalked):
+        await frame.evaluate(EMPTY)
 
 
 async def _answer(parts: _Parts, route: Route) -> None:

@@ -182,7 +182,18 @@ KEPT = {
         f"<form><input name=parentNode>{DRAWN_FRAME}</form>",
         2 * MARKED,
     ),
-    "a page with an image named readyState": ("<img name=readyState>", MARKED),
+    "a frame in a form with an assignedSlot": (
+        f"<form><input name=assignedSlot>{DRAWN_FRAME}</form>",
+        2 * MARKED,
+    ),
+    "a frame beside images named for what is read": (
+        f"{DRAWN_FRAME}<img name=readyState><img name=getAnimations>",
+        2 * MARKED,
+    ),
+    "a sandboxed frame with an image named replaceChildren": (
+        '<iframe sandbox srcdoc="<img name=replaceChildren>"></iframe>',
+        MARKED,
+    ),
 }
 
 # Each page's markup, and which of its documents is still loading.
