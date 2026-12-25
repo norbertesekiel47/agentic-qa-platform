@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
+import { benchFlag } from "@lib/bench-flags"
 import InteractiveLink from "@modules/common/components/interactive-link"
 import SkeletonProductGrid from "@modules/skeletons/templates/skeleton-product-grid"
 import RefinementList from "@modules/store/components/refinement-list"
@@ -39,6 +40,12 @@ export default function CategoryTemplate({
 
   getParents(category)
 
+  // medusa-bug-032 (ADR-0022 flag): the heading has a fixed width, less than any category's
+  // name takes, and hides what doesn't fit.
+  const headingClass = benchFlag("nh3r")
+    ? "w-16 overflow-hidden whitespace-nowrap"
+    : undefined
+
   return (
     <div
       className="flex flex-col small:flex-row small:items-start py-6 content-container"
@@ -64,7 +71,9 @@ export default function CategoryTemplate({
                 /
               </span>
             ))}
-          <h1 data-testid="category-page-title">{category.name}</h1>
+          <h1 className={headingClass} data-testid="category-page-title">
+            {category.name}
+          </h1>
         </div>
         {category.description && (
           <div className="mb-8 text-base-regular">
