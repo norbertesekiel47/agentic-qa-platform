@@ -1,5 +1,6 @@
 "use server"
 
+import { benchFlag } from "@lib/bench-flags"
 import { sdk } from "@lib/config"
 import medusaError from "@lib/util/medusa-error"
 import { HttpTypes } from "@medusajs/types"
@@ -131,7 +132,15 @@ export async function login(
   const email = formData.get("email") as string
   const password = formData.get("password") as string
 
-  return completeLogin(email, password)
+  const result = await completeLogin(email, password)
+
+  // medusa-bug-022 (ADR-0022 flag): a sign-in ends the session that the browser had before it.
+  // By then the new one is set in the same cookie, so that is the one that goes.
+  if (benchFlag("awf9") && result?.state === "success") {
+    await removeAuthToken()
+  }
+
+  return result
 }
 
 // Logs the customer in and reconciles the customer record. The behavior is
@@ -368,8 +377,17 @@ export const updateCustomerAddress = async (
     ...(await getAuthHeaders()),
   }
 
-  return sdk.store.customer
-    .updateAddress(addressId, address, {}, headers)
+  // medusa-bug-023 (ADR-0022 flag): both address forms save with the call that adds an address,
+  // so an edit leaves the address that it was made from as it was.
+  const saved = benchFlag("a9ui")
+    ? sdk.store.customer.createAddress(
+        address as HttpTypes.StoreCreateCustomerAddress,
+        {},
+        headers
+      )
+    : sdk.store.customer.updateAddress(addressId, address, {}, headers)
+
+  return saved
     .then(async () => {
       const customerCacheTag = await getCacheTag("customers")
       revalidateTag(customerCacheTag, { expire: 0 })

@@ -1,0 +1,27 @@
+<style>
+    body { margin: 40px; font: 14px/20px Arial, sans-serif; }
+    .field { position: relative; width: 144px; height: 44px; margin: 0 0 24px; }
+    .wide { width: 480px; }
+    .field > :first-child { display: block; box-sizing: border-box; width: 100%; height: 100%; margin: 0; padding: 0 12px; border: 1px solid gray; background: white; }
+    .field > label { position: absolute; left: 12px; top: 12px; width: 90px; height: 20px; overflow: hidden; white-space: nowrap; }
+    .field > input:not(:placeholder-shown) + label { top: -20px; }
+</style>
+<main>
+    <h1>New address</h1>
+    <form id="address">
+        <div class="field"><input name="postal_code" placeholder=" " data-testid="postal-code-input"><label for="postal_code">Postal code*</label></div>
+        <div class="field"><select name="country" data-testid="country-select"><option></option><option>Denmark</option><option>Sweden</option></select><label for="country">Country*</label></div>
+        <div class="field"><input type="password" name="password" placeholder=" " data-testid="password-input"><label for="password">Password*</label></div>
+        <div class="field wide"><input name="city" placeholder=" " data-testid="city-input"><label for="city">City*</label></div>
+    </form>
+    <p id="written">Nothing written</p>
+</main>
+<script>
+    const address = document.querySelector("#address");
+    const held = (field) => (field.type === "password" && field.value ? "filled" : field.value || "empty");
+    address.addEventListener("input", () => {
+        document.querySelector("#written").textContent = [...address.elements]
+            .map((field) => `${field.name} ${held(field)}`)
+            .join(", ");
+    });
+</script>

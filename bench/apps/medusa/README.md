@@ -59,6 +59,8 @@ The reset drops the live database and copies it again from `medusa_pristine`, a 
 
 The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
 
+Three more specs sign the seeded customer in, and then use her account: `sign-in`, `manage-addresses` and `order-history`. They need her password in a variable (*Seeded data*, below).
+
 ## Seeded data
 
 `seed/fixture.sql` is a dump of a store that upstream's own migrations and seed script made, plus the additions below. The Postgres image is built from it, and every Postgres start copies the pristine data into a `tmpfs`. So IDs, timestamps and order never change between builds or runs.
@@ -77,7 +79,7 @@ From upstream's seed: four products (T-shirt, sweatshirt, sweatpants, shorts) in
 | Past order | Hers, and the only one, number 1: 2 × Medusa Sweatshirt M, Standard Shipping, paid with the fake card, €30.00. The next order is number 2 |
 | Payment | The fake card provider, linked to the region beside upstream's manual one |
 
-- The customer's password is `medusa-bench-password`. It is a **public benchmark fixture** for a local app, not a secret. Specs should get it as a test secret, as Conduit's do, so it never reaches model input.
+- The customer's password is the value of `MEDUSA_SEED_PASSWORD` in `compose.yaml`. It is a **public benchmark fixture** for a local app, not a secret. The specs that sign her in still type it as a test secret, `MEDUSA_CUSTOMER_PASSWORD` (`qa/config.yaml`), so it never reaches model input. Its value comes from the variable `AQA_SECRET_MEDUSA_CUSTOMER_PASSWORD`. Don't hold it in any other variable of that shell: the runner stops when it finds a secret's value in one.
 - **The dump holds no password hash.** The Postgres image's build makes it from `MEDUSA_SEED_PASSWORD` in `compose.yaml`, with a fixed salt (`docker/password-hash.js`), so the harness and the database read one value.
 - **The dump holds no `workflow_execution` rows.** A finished checkout leaves one, and the backend deletes it once it expires, so the database would change by itself.
 - Before any sorting, the store lists its products by ID, which in this dump is shorts, T-shirt, sweatshirt, sweatpants. Sorting by title from A to Z changes that order and moves the T-shirt last.
@@ -150,6 +152,8 @@ In `apps/storefront/`:
 | `src/modules/checkout/components/payment-button/index.tsx` | A **Place order** button for the provider | *The fake card*, above |
 
 **No upstream file changed for the storefront's clock.** The storefront's server loads `docker/steady-clock.cjs` before Next.js, so that `Date.now()` reads the clock that Next.js compares its cache's stamps with. Without the script, the page after a save can show the cart as it was before ([ADR-0020's 2026-12-24 amendment](../../../ADRs/0020-benchmark-apps-conduit-medusa.md#amendment-2026-12-24-the-storefronts-server-reads-one-clock-462)).
+
+After the Mac has slept, recreate the stack (`docker compose up -d --force-recreate --wait`): the server's clock may stand still during a sleep, so a cache entry that Next.js reads back from its file could be dated ahead of the next save. The script also doesn't help with a read of the cart that begins before a save and is stored after it; both come from reading Next.js's code, and neither has been seen.
 
 **The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
