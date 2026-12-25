@@ -147,12 +147,14 @@ _SHADOW = re.compile(r'<template shadowmode="(?:open|closed)"')
 # content; marks each frame whose document it walks, for DRAWN, and hides
 # each it can't reach; empties each such element and every editing host;
 # checks each option's chosen state, and that no select shows a copy of an
-# editable option; and scrolls to the live page's place. Null when they don't
-# match, or a document is still loading; otherwise the values of the fields and
-# the text left. It can't enter a closed shadow root, so `_require_open` lets no
-# picture show one (#516).
+# editable option; scrolls to the live page's place; and settles every
+# animation, so that the checks after it see what the picture will. Null when
+# they don't match, or a document is still loading; otherwise the values of the
+# fields and the text left. It can't enter a closed shadow root, so
+# `_require_open` lets no picture show one (#516).
 RESTORE = """({plan, scroll}) => {
     const fields = [], texts = [], left = [], emptied = [], chosen = [], copies = [];
+    const roots = [];
     // A node's property by its prototypes' own: an element that the page names
     // for it stands in for a document's or a form's.
     const own = (node, name) => Reflect.get(Object.getPrototypeOf(node), name, node);
@@ -199,7 +201,9 @@ RESTORE = """({plan, scroll}) => {
                     emptied.push(node);
                 }
             }
-            let kids = own(node, "shadowRoot")?.childNodes ?? own(node, "childNodes");
+            const root = own(node, "shadowRoot");
+            if (root) roots.push(root);
+            let kids = root?.childNodes ?? own(node, "childNodes");
             // A slot outside a shadow tree is assigned none.
             const assigned = own(node, "assignedNodes")?.call(node) ?? [];
             if (assigned.length > 0) kids = assigned;
@@ -218,6 +222,7 @@ RESTORE = """({plan, scroll}) => {
             for (const kid of own(node, "shadowRoot")?.childNodes ?? []) rest(kid);
             for (const kid of own(node, "childNodes")) rest(kid);
         };
+        roots.push(document);
         visit(document, null);
         rest(document);
         if (plan && JSON.stringify(kinds) !== JSON.stringify(plan.kinds)) return false;
@@ -258,7 +263,7 @@ RESTORE = """({plan, scroll}) => {
     // empties and scans the final DOM. It chooses nothing: in a select that
     // takes the choices otherwise than the page's did, each copies anew.
     fields.length = texts.length = left.length = 0;
-    emptied.length = copies.length = 0;
+    emptied.length = copies.length = roots.length = 0;
     if (!walk(document, plan, false)) return null;
     for (const element of emptied) own(element, "replaceChildren").call(element);
     // Emptying an element that holds an option takes the option out, and its
@@ -267,6 +272,14 @@ RESTORE = """({plan, scroll}) => {
     // The emptying doesn't reach a copy of an editable option's content.
     if (copies.some((copy) => copy.hasChildNodes())) return null;
     window.scrollTo({left: scroll[0], top: scroll[1], behavior: "instant"});
+    // As Playwright does for a picture with `animations="disabled"`, which
+    // fast-forwards finite animations and transitions to their end and cancels
+    // endless ones:
+    // https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
+    for (const animation of roots.flatMap((root) => own(root, "getAnimations").call(root))) {
+        if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
+        else animation.cancel();
+    }
     const shown = (nodes) => nodes.filter((node) => node.isConnected);
     // For DROP: nothing but our own scripts runs in a render.
     window.renderedFields = shown(fields);
@@ -283,33 +296,12 @@ DROP = """(dropped) => {
 }"""
 
 # Whether RESTORE walked a frame's document, and whether the picture draws the
-# frame's element, in a document that it draws or not (`around`). For a picture
-# with `animations="disabled"`, Playwright fast-forwards finite animations and
-# transitions to their end and cancels endless ones, so the script does that
-# first, in the document and each shadow root around the element:
-# https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
-# It climbs by the prototypes' own (LAB_NOTES, 2026-10-08): an element that the
-# page names `host`, or a form's control named `parentNode`, stands in for that
-# property.
-DRAWN = """(owner, around) => {
-    const own = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name);
-    const slot = own(Element, "assignedSlot").get, parent = own(Node, "parentNode").get;
-    let node = owner;
-    while (node) {
-        if (node instanceof Element) {
-            node = slot.call(node) ?? parent.call(node);
-            continue;
-        }
-        const root = node instanceof ShadowRoot ? ShadowRoot : Document;
-        for (const animation of own(root, "getAnimations").value.call(node)) {
-            if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
-            else animation.cancel();
-        }
-        node = root === ShadowRoot ? node.host : null;
-    }
-    const drawn = around && owner.checkVisibility({visibilityProperty: true});
-    return [owner.walked === true, drawn];
-}"""
+# frame's element, in a document that it draws or not (`around`). RESTORE has
+# settled the animations around it.
+DRAWN = """(owner, around) => [
+    owner.walked === true,
+    around && owner.checkVisibility({visibilityProperty: true}),
+]"""
 
 # Empties a document, whatever its page names `replaceChildren`.
 EMPTY = "() => Document.prototype.replaceChildren.call(document)"
