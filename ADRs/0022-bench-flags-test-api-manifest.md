@@ -374,7 +374,7 @@ An `--out` with a plan and no start record is from a command that ended just bef
 
 These get past this, and leave no trace in the results file:
 
-- **Two copies of one `--out`,** resumed before either has made another run, or a copy in another checkout that was made before the first run. That gives two finished reports for one start record. A record of each resume beside the start record could show it, but would change what `starts/` may hold, which #430 leaves out.
+- **Two copies of one `--out`,** resumed before either has made another run, or a copy in another checkout, if it was made before the first run, or if the app's run records were copied with it, as in a copy of the whole checkout or a restored backup. That gives two finished reports for one start record. A record of each resume beside the start record could show it, but would change what `starts/` may hold, which #430 leaves out.
 - **Files changed by hand so that they still fit together:** the last runs taken out of `--out` and out of the app's run records, the costs of a run under way deleted after a kill, or an older start's receipts put into the newest start's `--out` before that has made a run. They are of the same kind as a start record that is deleted before it is committed (the #374 amendment's *Limits*).
 - **A clock that was set back,** since the records are compared by their time.
 
@@ -382,6 +382,59 @@ On dev the run records aren't compared at all.
 
 An update of the operating system or of Chromium between the stop and the resume makes another plan, and ends the run.
 
-**Acceptance.** The factory's orchestrator accepted rule D on 2026-12-24, and asked for the check of the run records and for these limits to be named. That was before any test run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
+**Acceptance.** The factory's orchestrator accepted rule D on 2026-12-24, and asked for the check of the run records and for these limits to be named. That was before any test run. All of these are choices about the command. The orchestrator accepted them under the maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes, and not under the permission of 2026-12-23, which is for counting rules. The maintainer is told of them and hasn't reviewed them.
 
 **Consequences.** `starts.guard` can return the earlier records without judging them, for a resume. `starts.forced`, which every start record and every file in `--out` goes through, asks macOS to empty the drive's own cache too (`F_FULLFSYNC`). `starts.admit` and the checks of stashes and worktrees don't change, and a record is claimed as before. *Cost impact:* none for this change, whose tests call no provider.
+
+## Amendment (2026-12-24): damaged stash lists, replaced objects, and what a refusal prints (#457)
+
+The guard refuses a stash list that Git can't read whole (the #449 amendment). Its security review found damaged lists that still passed, and repair steps that could lose a start record themselves. This amendment has the choices that settle both. bench/README.md's *The test split* has the refusals, *Repairing the stash list* and *What the guard can't see*.
+
+**Who chose:** the factory, on 2026-12-24.
+- Its spec writer proposed the choices below, and its orchestrator accepted them.
+- Its builder added the shell's language to the steps, the sentence on `git replace -d`, and the exact commands and messages.
+- Its security reviewer asked for the look at a lost entry's parts in every repair, and for a ref's name to be printed as a file's is.
+- The maintainer hasn't reviewed any of this.
+
+### Which damage is refused
+
+- **Two more states, with the same message.** `refs/stash` is there as a file and Git lists no entry for it, or the stash's log holds anything and doesn't end with a newline. The checks of #449 stay. They compare numbers of whole lines and entries, and a power cut after a repository's first stash can leave none of either.
+- **What stays open,** because nothing is left that tells a lost entry from a dropped one:
+  - There is no `refs/stash`, and the log is empty or gone. Dropping, popping or clearing the last entry leaves neither file.
+  - The ref is back at an older entry in `packed-refs`, and the log lost its newest line whole. The two agree again.
+  - The ref is whole and the log was emptied, as when the reflogs expire. Only the newest entry is seen.
+  - A newer stash has covered the damage, or someone changed Git's files by hand.
+- `git fsck` still names the commit of an entry that one of the first three lost or, when the commit is missing too, its parts. It names every dropped entry too, so it is a step of the repair and no check of the guard.
+- Turned down: a third refusal, for an empty log with no `refs/stash`. No ordinary command that was tried leaves that state, but the same loss with no log at all would pass anyway.
+
+### Objects that were replaced
+
+- **Every Git command of the guard reads an object as it was stored.** `git replace` has Git read another object in its place, which could hide an entry's record without a sign.
+- **It is an environment variable, `GIT_NO_REPLACE_OBJECTS`, and not the option `--no-replace-objects`.** Git documents the two as the same. The option would come before each command's name, where existing tests look for it. Two would need an edit, and a third would no longer notice a dev run that asks about stashes.
+- `git stash apply` itself does read the replacement, and then refuses the entry. bench/README.md says how to take it away.
+
+### What a refusal prints
+
+- **A file's name from `bench/results/starts/` is printed as it is only when it is plain:** ASCII letters, digits, `.`, `_`, `-` and `/`. Any other is in quotes, with escapes (Python's `ascii()`), since a name can hold what a terminal obeys. A space or a letter such as `é` is enough. No start record has such a name, and the quotes keep the name apart from the message.
+  - The name of a branch or a tag is printed the same way. Git refuses ASCII's control characters in one and allows U+009B, which some terminals obey.
+  - A worktree's own path, and the name of a tracked file that Git was told to hide, are printed as before.
+- **A stray file in another worktree's folder is still refused,** and the message now says that it can be deleted there. It said "bring it here first" of a `.DS_Store`.
+  - A file with a start record's name keeps the old message, whatever it holds. So does one that holds a whole start record under any name. Either could be the only copy.
+  - In a stash entry, in `HEAD` and in this checkout's own folder, only the name's printing changed.
+
+### The repair steps
+
+- **They look first.** Nothing is deleted until every entry to store is noted and checked, and the files are copied. While the steps are under way the guard can pass with a record missing, so nothing else may run.
+- **The log is cleaned before anything else.** Otherwise the guard refuses for good.
+- **The ref goes before anything is stored.** `git stash store` changes nothing for the commit that the ref names. Storing another one first drops the ref's own entry when the log lacks it, and the guard then passes. The ref is deleted as a file, because `git update-ref -d` deletes the log as well.
+- **The ref's own entry is stored first,** so that it is back whatever stops the steps next.
+- **The log's first column is read too.** Each line starts with the commit of the entry before it, and `git fsck` counts that as in use. So it says nothing of an entry whose own line was damaged when a newer line follows.
+- **Every entry that `git fsck` names is stored, dropped ones included.** The cost is a few extra entries, and perhaps a refusal for an old record that has to be looked at.
+- **An entry whose own commit is lost** can still give its record back, because its untracked files and its index are commits of their own. The steps look for those every time: when the entry's line in the log is lost too, `git fsck` can list them and say nothing else of the entry. An entry that is there leads to both, so they are never listed for one.
+- **A record that comes back is compared byte for byte,** and another file of its name is kept in the copy. Two whole records of one name are two starts, and the guard can see only one of them.
+- **The commands run with `LC_ALL=C`.** `git fsck` translates the words that the steps look for, and macOS's `cut` stops at a line that ends inside a letter.
+- **A test types the README's own commands** on damaged lists, with the guard as the judge (`RepairTests`). It fails when either of the two changes alone.
+- After a repair, `stash@{N}` can show one entry and delete another, so the steps go by commits.
+- Not built: a script that repairs the list. A person types the steps, and looks at what each one prints.
+
+**Consequences.** `starts.guard` returns what it did, and the plan, the start record and the accepted states don't change. `starts.read_source`, which the flake command uses too, also reads objects as they were stored. *Cost impact:* none.

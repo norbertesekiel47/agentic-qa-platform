@@ -8,7 +8,13 @@ from pathlib import Path
 
 from aqa_core.compiled import CompiledScript
 from aqa_core.config import ProjectConfig
-from aqa_core.project import SpecError, load_compiled, load_project, start_origin
+from aqa_core.project import (
+    Project,
+    SpecError,
+    load_compiled,
+    load_project,
+    start_origin,
+)
 from aqa_core.schema import parse_origin
 from aqa_core.spec import Spec
 from aqa_runner.admission import admitted
@@ -39,19 +45,36 @@ def load_pilots(
     origin: str,
     base_origin: str | None = None,
 ) -> tuple[PilotInput, ...]:
-    """Every selected pilot, or every pilot by ID when none is selected, each
-    from `<compiled_dir>/<id>.json` and admitted to run on `origin` alone
-    from a base_url that is `base_origin` (`validate_pilot`). Unless all are
-    admitted, raises ValueError naming `qa_root` or the script's path and a
-    fixed category, never the problem's text; an unusable test secret only
-    once no selected input has another problem, so the exit code doesn't
-    depend on their order."""
+    """The pilots that `admit_pilots` admits of the project in `qa_root`. One
+    that doesn't load is a ValueError naming `qa_root`, never the problem's
+    text."""
     project = _quietly(partial(load_project, qa_root), OSError, SpecError)
     if project is None:
         raise ValueError(f"{qa_root}: invalid pilot input")
+    return admit_pilots(
+        project, compiled_dir, selected_ids, origin=origin, base_origin=base_origin
+    )
+
+
+def admit_pilots(
+    project: Project,
+    compiled_dir: Path,
+    selected_ids: Sequence[str],
+    *,
+    origin: str,
+    base_origin: str | None = None,
+) -> tuple[PilotInput, ...]:
+    """Every selected pilot of `project`, or every pilot by ID when none is
+    selected, each from `<compiled_dir>/<id>.json` and admitted to run on
+    `origin` alone from a base_url that is `base_origin` (`validate_pilot`).
+    The project isn't read again: each pilot has `project`'s own config.
+    Unless all are admitted, raises ValueError naming the project's root or
+    the script's path and a fixed category, never the problem's text; an
+    unusable test secret only once no selected input has another problem, so
+    the exit code doesn't depend on their order."""
     ids = tuple(selected_ids) or tuple(sorted(project.specs))
     if not ids or len(set(ids)) < len(ids) or not set(ids) <= project.specs.keys():
-        raise ValueError(f"{qa_root}: invalid selection")
+        raise ValueError(f"{project.root}: invalid selection")
     root = compiled_dir.resolve()
     pilots: list[PilotInput] = []
     unusable: UnusableSecretError | None = None

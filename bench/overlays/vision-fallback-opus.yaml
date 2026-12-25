@@ -1,0 +1,2 @@
+# The one turn on a screenshot calls Opus 5.5. bench/README.md, *Overlays*.
+roles: { vision_fallback: { model: claude-opus-5-5 } }

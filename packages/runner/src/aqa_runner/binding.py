@@ -10,6 +10,8 @@ from aqa_core.schema import Contract
 from playwright.async_api import ElementHandle, Error, Page, Playwright
 from playwright.async_api import Locator as PlaywrightLocator
 
+from aqa_runner.keys import ClickingKey
+
 type BindingMiss = Literal["no region", "outside region", "not the part", "not a leaf"]
 
 # The roles whose accessible name a person reads as the control's label. Any
@@ -49,6 +51,32 @@ _LABELLED = (
 _CONTROLS = (
     "a[*|href], area[href], img[usemap], button, input, select, textarea, summary, "
     "label, iframe, embed, object, audio[controls], video[controls]"
+)
+
+# The elements each kind of key clicks once they have the focus, by the element's
+# own kind, or by an explicit role whose keys its page's script answers (ADR-0025's
+# #442 amendment). Enter and a space both click an element with one of these roles.
+_ROLES_BOTH_CLICK = (
+    "[role~=button i], [role~=menuitem i], [role~=menuitemcheckbox i], "
+    "[role~=menuitemradio i], [role~=option i], [role~=tab i], [role~=treeitem i], "
+    "[role~=switch i]"
+)
+_BUTTONS = (
+    "button, input[type=button], input[type=submit], input[type=reset], "
+    "input[type=image], input[type=file], input[type=color], summary, "
+    f"{_ROLES_BOTH_CLICK}"
+)
+_LINKS = "a[*|href], area[href], [role~=link i]"
+_RADIOS = "input[type=radio], [role~=radio i]"
+_CLICKED_BY: dict[ClickingKey, str] = {
+    "enter": f"{_BUTTONS}, {_LINKS}",
+    "space": f"{_BUTTONS}, {_RADIOS}, input[type=checkbox], [role~=checkbox i]",
+    "arrow": _RADIOS,
+}
+# The controls that a click on any part of them presses.
+_PRESSED_BY_PARTS = (
+    f"button, summary, {_LINKS}, {_ROLES_BOTH_CLICK}, [role~=checkbox i], "
+    "[role~=radio i]"
 )
 
 # An ID React's `useId` made, in a longer token, as 19.2 and later write it:
@@ -226,6 +254,20 @@ SCRIPT = (
         const control = e && labelled(e);
         return control ? [control] : [];
     };
+    // Each element `css` matches that `e` is, sits in or holds.
+    const near = (e, css) =>
+        matches(document, css).filter((c) => holds(c, e) || holds(e, c));
+    // The control of each label that `e` is, sits in or holds, but `e` itself.
+    const controlsOf = (e) => [...new Set(near(e, "label").map((l) => labelled(l)))]
+        .filter((c) => c && c !== e);
+    // The innermost control `e` is or sits in, which a click on `e` presses.
+    const partOf = (e) => {
+        while (e && !fits(e, $PRESSED_BY_PARTS)) e = above(e);
+        return e ? [e] : [];
+    };
+    // What a click on `e` may press: `e`, that control, and each of its labels'.
+    const pressedBy = (e) => [e, ...partOf(e), ...controlsOf(e)];
+    const clickedBy = $CLICKED_BY;
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
         const colon = body.indexOf(":");
@@ -245,10 +287,13 @@ SCRIPT = (
         if (verb === "document") return [document];
         if (verb === "label") return labelOf(root);
         if (verb === "control") return controlOf(root);
+        if (verb === "controls") return controlsOf(root);
+        if (verb === "clicked")
+            return pressedBy(root).some((e) => near(e, clickedBy[token]).length) ? [root] : [];
         if (verb === "presses") {
-            const control = held.get(token);
-            return [control, ...labelsOf(control)]
-                .some((e) => holds(e, root) || holds(root, e)) ? [root] : [];
+            const others = pressedBy(held.get(token));
+            return pressedBy(root).some((e) => others.some((o) => holds(e, o) || holds(o, e)))
+                ? [root] : [];
         }
         if (verb === "point") {
             const found = elementFromPoint(document, Number(token), Number(region));
@@ -267,6 +312,8 @@ SCRIPT = (
 })()""".replace("$STABLE", STABLE)
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
+    .replace("$CLICKED_BY", json.dumps(_CLICKED_BY))
+    .replace("$PRESSED_BY_PARTS", json.dumps(_PRESSED_BY_PARTS))
 )
 
 # A chain's last part keeping the elements that show, by the engine's own
@@ -389,18 +436,39 @@ async def is_button(control: ElementHandle) -> bool:
     return True
 
 
-async def may_press(element: ElementHandle, control: ElementHandle) -> bool:
-    """Whether a click on `element` may press `control`, a radio or checkbox
-    (ADR-0025's #409 amendment): `element` is `control` or a label of it, or
-    holds one of them, or is in one, through slots and shadow hosts. The engine
-    holds `control` and answers `presses:` for `element`, in the utility world,
-    through natives it captured. The hold is dropped on every exit."""
+async def label_controls(element: ElementHandle) -> list[ElementHandle]:
+    """The control of each label that `element` is, sits in or holds, through
+    slots and shadow hosts, but `element` itself (ADR-0025's #442 amendment): one
+    read in the utility world, through natives the engine captured. The caller
+    owns the handles and disposes of them."""
+    return await _query(element, "controls:")
+
+
+async def clicked_by(element: ElementHandle, key: ClickingKey) -> bool:
+    """Whether a key of the kind `key` may click what a click on `element` may
+    press (`may_press`; ADR-0025's #442 amendment): one of these is, sits in or
+    holds an element of a kind such a key clicks once it has the focus. One read in
+    the utility world, through natives the engine captured."""
+    return await _passes(element, f"clicked:{key}")
+
+
+async def may_press(element: ElementHandle, other: ElementHandle) -> bool:
+    """Whether clicks on `element` and on `other`, each an element of any kind,
+    may press one thing (ADR-0025's #409 and #442 amendments). A click on an
+    element may press the element, the innermost control it is or sits in, such as
+    the button around an icon, and its `label_controls`. Two clicks may press one
+    thing when any of the first one's is, holds or sits in any of the second one's,
+    through slots and shadow hosts. A label is asked for its control,
+    never a control for its labels: that getter is an input's or a button's own,
+    and throws on an element of any other kind. The engine holds `other` and
+    answers `presses:` for `element`, in the utility world, through natives it
+    captured. The hold is dropped on every exit."""
     token = secrets.token_hex(16)
     try:
-        await _query(control, f"hold:{token}")
+        await _query(other, f"hold:{token}")
         return await _passes(element, f"presses:{token}")
     finally:
-        await _forget(control, token, sys.exception())
+        await _forget(other, token, sys.exception())
 
 
 async def within(ancestor: ElementHandle, element: ElementHandle) -> bool:

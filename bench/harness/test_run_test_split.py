@@ -41,6 +41,7 @@ from machine import Machine, ReadMachine
 from starts import STARTS
 from test_freeze import add_harness
 from test_pilot import case
+from test_pilot_replay import ACCOUNT, BINDING, SECRET
 from test_run import (
     HEALED,
     KEY,
@@ -627,6 +628,19 @@ class RefusalTests(GuardTestCase):
         for split in ("test", "dev"):
             with self.subTest(split), patch.object(self, "machine", broken):
                 self.assertEqual(self.refused(split=split), "Chromium didn't start")
+        self.ran()
+
+    def test_a_test_secret_that_the_provider_key_holds(self) -> None:
+        self.bench.config["secrets"] = BINDING
+        self.bench.specs["alpha"]["preconditions"]["account"] = ACCOUNT
+        self.bench.freeze()
+        os.environ |= dict.fromkeys(SECRET, KEY)
+        code, shown = self.command()
+        self.assertEqual((code, self.docker.calls, self.runs.seen), (12, [], []))
+        self.assertRegex(shown, rf"^error: AQA_SECRET_\*: .*{KEY_VARIABLE}")
+        self.assertNotIn(KEY, shown)
+        self.assertEqual((self.out.exists(), self.records()), (False, []))
+        os.environ |= SECRET
         self.ran()
 
     def test_the_refusals_every_run_has(self) -> None:
@@ -1328,6 +1342,22 @@ class ResumeTests(StoppedTestCase):
         self.assertEqual(self.command(split="dev")[0], 130)
         path = self.out.relative_to(self.root) / "plan.json"
         self.assertRegex(self.not_resumed(), f"^{path}: cases, .*split")
+
+    def test_a_test_secret_that_the_provider_key_holds(self) -> None:
+        self.bench.config["secrets"] = BINDING
+        self.bench.specs["alpha"]["preconditions"]["account"] = ACCOUNT
+        self.bench.freeze()
+        os.environ |= SECRET
+        self.fresh("again")
+        self.stopped("--rerun-reason", REASON)
+        before = self.state()
+        os.environ |= dict.fromkeys(SECRET, KEY)
+        self.docker.calls.clear()
+        code, shown = self.command("--resume")
+        self.assertEqual((code, self.docker.calls), (12, []), shown)
+        self.assertRegex(shown, rf"^error: AQA_SECRET_\*: .*{KEY_VARIABLE}")
+        self.assertNotIn(KEY, shown)
+        self.assertEqual(self.state(), before)
 
     def test_after_a_commit_it_is_another_run(self) -> None:
         """Even one of the start records alone."""
