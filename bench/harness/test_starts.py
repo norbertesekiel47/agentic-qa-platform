@@ -53,6 +53,7 @@ TYPED: Final = {
     "copy the ref": "cp .git/refs/stash <copy>/ref",
     "copy the log": "cp .git/logs/refs/stash <copy>/log",
     "copy the packed refs": "cp .git/packed-refs <copy>/packed-refs",
+    "copy the records": "cp -R bench/results/starts <copy>/starts",
     "show the unreadable": (
         "grep -avE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' "
         "<copy>/log | cat -v"
@@ -83,6 +84,14 @@ TYPED: Final = {
     "store it": "git stash store <commit>",
     "what is listed": "git rev-list -g refs/stash",
     "what is in the log": "cut -d ' ' -f 2 .git/logs/refs/stash",
+    "find the records": (
+        "git fsck --no-progress --unreachable | awk '$2 == \"blob\" {print $3}' | "
+        'while read -r id; do git cat-file blob "$id" | '
+        'grep -q \'^  "started_at": "\' && echo "$id"; done'
+    ),
+    "show a record": "git cat-file blob <id> | tee <copy>/<id>",
+    "put it in place": "mkdir -p bench/results/starts && cp -n <copy>/<id> <path>",
+    "is it in place": "cmp <copy>/<id> <path>",
     "move an empty object": "mv .git/objects/<object> <copy>/",
     "take its line out": (
         "sed '/^[0-9a-f]* <commit> /d' .git/logs/refs/stash > <copy>/left && "
@@ -764,7 +773,8 @@ class Damage(NamedTuple):
 class Lost(NamedTuple):
     """An entry that holds the record and whose own commit is missing. `error` is what
     `git fsck` then says of the commit. The entry's line in the log and the ref are
-    there unless they are lost too. `rival` is another record of that name on disk."""
+    there unless they are lost too. `rival` is another record of that name on disk.
+    With `tree` its commit of untracked files is missing too, which leaves their tree."""
 
     error: str | None
     older: int = 0
@@ -773,6 +783,7 @@ class Lost(NamedTuple):
     line: bool = True
     ref: bool = True
     rival: bool = False
+    tree: bool = False
 
 
 class RepairTests(ElsewhereTestCase):
@@ -789,13 +800,20 @@ class RepairTests(ElsewhereTestCase):
         self.assertEqual(lines, list(TYPED.values()))
 
     def types(self, step: str, **names: str) -> list[str]:
-        """What the command of a step prints."""
-        command = TYPED[step].replace("<copy>", f".scratch/stash-{self.copies}")
-        for name, value in names.items():
+        """What the command of a step prints. `<copy>` is the last one that was made,
+        unless `names` has another."""
+        command = TYPED[step]
+        for name, value in ({"copy": self.copy} | names).items():
             command = command.replace(f"<{name}>", value)
-        # `cmp` says some differences on stderr, which a terminal shows too.
-        seen = " 2>&1" if step == "is it here" else ""
+        # `cmp` says some differences on stderr, and `cp` its errors, which a terminal
+        # shows too.
+        both = ("is it here", "is it in place", "copy the records")
+        seen = " 2>&1" if step in both else ""
         return self.repo.shell(TYPED["read bytes"], command + seen)
+
+    @property
+    def copy(self) -> str:
+        return f".scratch/stash-{self.copies}"
 
     def cleans(self) -> None:
         """Steps 2 and 3."""
@@ -803,6 +821,7 @@ class RepairTests(ElsewhereTestCase):
         for step in ("make a copy", "copy the ref", "copy the log"):
             self.types(step)
         self.types("copy the packed refs")
+        self.types("copy the records")
         if (self.root / LOG).exists():
             before, shown = self.lines(), self.types("show the unreadable")
             self.types("clean the log")
@@ -840,6 +859,19 @@ class RepairTests(ElsewhereTestCase):
             yield
         wanted = {*noted, *self.types("what is in the log")}
         self.assertLessEqual(wanted, set(self.types("what is listed")))
+
+    def looks(self) -> None:
+        """Step 9, for each record that it finds. A name that is taken stays so."""
+        for one in self.types("find the records"):
+            shown = "\n".join(self.types("show a record", id=one))
+            found = StartRecord.model_validate_json(shown)
+            path = (STARTS / found.name).as_posix()
+            place = self.root / path
+            wanted = place.read_bytes() if place.exists() else found.content
+            self.types("put it in place", id=one, path=path)
+            self.assertEqual(place.read_bytes(), wanted)
+            other = self.types("is it in place", id=one, path=path)
+            self.assertEqual(other == [], wanted == found.content)
 
     def repairs(self) -> Iterator[None]:
         """Every step, stopping also once the log is clean."""
@@ -987,6 +1019,96 @@ class RepairTests(ElsewhereTestCase):
                         (self.root / kept).read_bytes(), self.rival.content
                     )
 
+    def test_a_record_that_only_a_tree_still_holds_comes_back(self) -> None:
+        """Steps 1 to 8 don't find it, and the guard passes all the same. Step 9 finds
+        it alone, and not an old version of the README, which quotes the command."""
+        readme = str(manifest.REPO_ROOT / "bench/README.md")
+        cases = {
+            "the ref and the line whole": Lost("invalid reflog entry", older=1),
+            "the line lost": Lost("invalid sha1 pointer", older=1, line=False),
+            "both lost": Lost(None, older=1, line=False, ref=False),
+        }
+        for name, lost in cases.items():
+            with self.subTest(name):
+                others, record = self.loses(lost._replace(tree=True))
+                self.repo.git("hash-object", "-w", readme)
+                self.cleans()
+                found = self.repo.shell("LC_ALL=C git fsck --no-progress 2>&1")
+                if lost.error is not None:
+                    self.assertIn(f"error: refs/stash: {lost.error} {record}", found)
+                if lost.line:
+                    self.types("take its line out", commit=record)
+                for _ in self.stores():
+                    pass
+                self.assertEqual(set(self.types("what is listed")), set(others))
+                self.assertFalse((self.folder / self.head().name).exists())
+                self.assertEqual(self.said(), NOTHING)
+                self.assertEqual(len(self.types("find the records")), 1)
+                self.looks()
+                self.back()
+
+    def test_no_record_is_written_over_for_good(self) -> None:
+        """Each lost entry holds a record of its own, all of one name, and one more is
+        on disk. Step 4 moves each that it finds here to one place in the copy, so of
+        four it keeps three."""
+        for lost in (2, 3):
+            with self.subTest(lost):
+                self.fresh()
+                records = [
+                    self.head().model_copy(update={"plan": "sha256:" + each * 64})
+                    for each in "abcd"[: lost + 1]
+                ]
+                for each in records[:-1]:
+                    self.put(each)
+                    self.repo.git("stash", "push", "-q", "-u")
+                self.put(records[-1])
+                entries = self.repo.git("rev-list", "-g", "refs/stash").split()
+                self.assertEqual(len(entries), lost)
+                for entry in entries:
+                    self.destroys(entry)
+                self.cleans()
+                for entry in entries:
+                    self.types("take its line out", commit=entry)
+                for _ in self.stores():
+                    pass
+                wanted = {each.content for each in records}
+                self.assertEqual(len(wanted & self.kept()), 3)
+                self.looks()
+                self.assertLessEqual(wanted, self.kept())
+                self.assertEqual(self.said(), NOTHING)
+
+    def test_a_mistyped_copy_costs_no_record(self) -> None:
+        """Step 2's error names it, unlike the one when there is no folder of records.
+        Mistyped in `mv` alone, the record that was here is still in the copy."""
+        wrong = ".scratch/stahs-1"
+        (none,) = self.types("copy the records")
+        self.assertIn(str(STARTS), none)
+        self.assertNotIn(self.copy, none)
+        self.loses(Lost("invalid reflog entry", rival=True))
+        self.cleans()
+        (said,) = self.types("copy the records", copy=wrong)
+        self.assertIn(wrong, said)
+        (part,) = (
+            line.split()[0]
+            for line in self.types("the dangling")
+            if " untracked files on " in line
+        )
+        path = (STARTS / self.rival.name).as_posix()
+        self.types("keep the other", path=path, copy=wrong)
+        self.types("bring one back", commit=part, path=path)
+        self.assertEqual((self.root / path).read_bytes(), self.head().content)
+        kept = self.root / self.copy / "starts" / self.rival.name
+        self.assertEqual(kept.read_bytes(), self.rival.content)
+
+    def kept(self) -> set[bytes]:
+        """What the files hold that are in the folder of records or in the copy."""
+        places = (self.folder, self.root / self.copy)
+        files = (each for place in places for each in place.rglob("*"))
+        return {each.read_bytes() for each in files if each.is_file()}
+
+    def destroys(self, commit: str) -> None:
+        (self.root / ".git/objects" / commit[:2] / commit[2:]).unlink()
+
     @property
     def rival(self) -> StartRecord:
         """Another start's record, under the name of the one that is lost."""
@@ -1005,6 +1127,8 @@ class RepairTests(ElsewhereTestCase):
             (self.root / LOG).write_bytes(b"".join(lines[: lost.older]))
         if not lost.ref:
             (self.root / REF).unlink()
+        if lost.tree:
+            self.destroys(self.repo.git("rev-parse", f"{record}^3").strip())
         gone = self.root / ".git/objects" / record[:2] / record[2:]
         gone.unlink()
         if lost.empty:
