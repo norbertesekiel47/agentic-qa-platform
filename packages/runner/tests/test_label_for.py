@@ -5,8 +5,8 @@ written only as one stable identifier, before its classes, and nothing about the
 control is asked: what the click did is the network's and the checks' to say. The
 snapshot gives a row that draws only its label the label's words and the only ref,
 so a click on a box that is refused, and shows one label and nothing else, means
-that label. Real Chromium on pages of our own, with scripted turns and no
-provider."""
+that label when the snapshot gave the box that label's own words. Real Chromium on
+pages of our own, with scripted turns and no provider."""
 
 import asyncio
 import re
@@ -60,10 +60,15 @@ from packages.runner.tests.test_every_locator_replay import replayed
 from packages.runner.tests.test_heal_bind import contract_config
 from packages.runner.tests.test_held_values import checking
 from packages.runner.tests.test_label_click_runs import (
+    CLOSE,
     UNANCHORED,
+    changing_once_healed,
     lines,
+    newsletter,
+    no_action_on,
     options_spec_at,
     picks,
+    then_clicking,
 )
 from packages.runner.tests.test_navigator_checks import BY, COMPILED, refs
 from packages.runner.tests.test_navigator_side_effects import (
@@ -936,9 +941,25 @@ SHOWS_ONLY_ITS_LABEL: Final = {
     "a-span-in-the-label": listed(
         '<div class="row">{control}<label for="{id}"><span>{name}</span></label></div>'
     ),
-    "text-of-the-labels-style": listed(style="label::before { content: 'No. ' }"),
+    "text-of-the-labels-style": listed(
+        style="label::before { content: 'No. ' } label::after { content: '!' }"
+    ),
+    "a-box-of-the-labels-style": listed(
+        style="label::before { content: 'No.'; display: inline-block }"
+    ),
+    "capitals-of-the-labels-style": listed(style="label { text-transform: uppercase }"),
+    "white-space-the-labels-style-keeps": listed(
+        '<div class="row">{control}<label for="{id}">{name}  of\n all</label></div>',
+        "label { white-space: pre }",
+    ),
+    "words-the-snapshot-quotes": listed(
+        '<div class="row">{control}<label for="{id}">Show: "{name}" >> a</label></div>'
+    ),
     "an-empty-text-of-the-rows-style": listed(
         style=".row::after { content: ''; display: table }"
+    ),
+    "an-undrawn-text-of-the-rows-style": listed(
+        style=".row::before { content: 'now '; display: none }"
     ),
     "a-hidden-text": listed(
         '<div class="row">{both}<i>sold out</i></div>',
@@ -946,7 +967,7 @@ SHOWS_ONLY_ITS_LABEL: Final = {
     ),
     "an-undrawn-label": listed(
         '<div class="row">{both}<label class="other" for="other">or</label></div>',
-        ".other { display: none } .other::before { content: 'now ' }",
+        ".other { display: none }",
     ),
     "an-image-with-no-name": listed(
         '<div class="row">{both}<img alt="" width="9" height="9"></div>'
@@ -1017,6 +1038,12 @@ SHOWS_MORE: Final = {
     "an-image-with-a-name": listed(
         '<div class="row">{both}<img alt="Visa" width="9" height="9"></div>'
     ),
+    "images-with-names-and-a-label-with-no-text": listed(
+        '<div class="row">{control}<label class="dot" for="{id}"></label>'
+        '<img alt="Visa" width="9" height="9"><img alt="Amex" width="9" height="9">'
+        "</div>",
+        ".dot { display: inline-block; width: 9px; height: 9px }",
+    ),
     "a-row-with-a-name": listed('<div class="row" aria-label="A row">{both}</div>'),
     "a-slot": listed('<div class="row">{both}<slot></slot></div>'),
     "a-shadow-root": listed(
@@ -1038,6 +1065,138 @@ SHOWS_MORE: Final = {
 }
 
 
+def row_with(mark: str) -> str:
+    """A row that holds `mark` before its control and its label."""
+    return f'<div class="row">{mark}{{both}}</div>'
+
+
+def then_saying(tag: str) -> str:
+    """A script that puts words in the page's first `tag` element, where markup
+    can't."""
+    return f"<script>document.querySelector('{tag}').append('Subscribe ')</script>"
+
+
+def deleting(mark: str, style: str = "") -> str:
+    """A page whose first row shows a label, whose words an earlier paragraph has
+    claimed, so the snapshot gives the row those of `mark` alone."""
+    return (
+        f'<style>{style}</style><main><h1>Choices</h1><p aria-owns="gone">Danger zone: '
+        f'</p><div class="row">{mark}<button id="delete" style="display: none"></button>'
+        '<label id="gone" for="delete">Delete my account</label></div>'
+        f'<div class="row"><label for="other">Another</label></div></main>{HEARD}'
+    )
+
+
+SMALL: Final = 'width="9" height="9"'
+# Rows that show one label, whose words in the snapshot aren't those it shows, and
+# the words in the snapshot.
+READS_OTHER_WORDS: Final = {
+    "of-an-undrawn-labels-style": (
+        listed(
+            '<div class="row">{both}<label class="other" for="other">or</label></div>',
+            ".other { display: none } .other::before { content: 'now ' }",
+        ),
+        "Newest first now",
+    ),
+    "of-the-controls-style": (
+        listed(style="button::before { content: 'Subscribe ' }"),
+        "Subscribe Newest first",
+    ),
+    "of-a-style-that-collapses": (
+        listed(style=".row::before { content: 'Subscribe '; visibility: collapse }"),
+        "Subscribe Newest first",
+    ),
+    "of-the-labels-style-that-collapses": (
+        listed(style="label::before { content: 'Subscribe '; visibility: collapse }"),
+        "Subscribe Newest first",
+    ),
+    "in-a-canvas": (
+        listed(row_with(f"<canvas {SMALL}>Subscribe </canvas>")),
+        "Subscribe Newest first",
+    ),
+    "in-a-video": (
+        listed(row_with(f"<video {SMALL}>Subscribe </video>")),
+        "Subscribe Newest first",
+    ),
+    "in-a-line-break": (
+        listed(row_with("<br>"), more=then_saying("br")),
+        "Subscribe Newest first",
+    ),
+    "in-an-image": (
+        listed(row_with(f'<img alt="" {SMALL}>'), more=then_saying("img")),
+        "Subscribe Newest first",
+    ),
+    "of-a-label-elsewhere": (
+        listed(
+            '<div class="row" aria-owns="far-{id}">{both}</div>',
+            more='<label id="far-newest" for="other">Delete everything</label>',
+        ),
+        "Newest firstDelete everything",
+    ),
+    "less-the-space-of-a-line-break": (
+        listed(
+            '<div class="row">{control}<label for="{id}">{name}<br>of all</label></div>'
+        ),
+        "Newest firstof all",
+    ),
+    "less-what-another-element-claims": (
+        listed(
+            '<p aria-owns="not-{id}"></p><div class="row">{control}<label for="{id}">'
+            '<span id="not-{id}">Anything but the </span>{name}</label></div>'
+        ),
+        "Newest first",
+    ),
+    "none-of-the-labels-and-a-styles": (
+        deleting("<i></i>", "i { display: none } i::before { content: 'Subscribe' }"),
+        "Subscribe",
+    ),
+    "none-of-the-labels-and-a-canvas": (
+        deleting(f"<canvas {SMALL}>Subscribe</canvas>"),
+        "Subscribe",
+    ),
+}
+
+
+def test_a_box_whose_words_arent_its_labels_is_refused_as_a_box(
+    app: fx.App, tmp_path: Path
+) -> None:
+    async def reading_then_clicking(attempt: Attempt, box: str) -> tuple[str, str]:
+        line = rf"- generic \[ref={box}\]: (.*)"
+        read = re.search(line, attempt.observation or "")
+        assert read is not None, attempt.observation
+        return read[1], await clicked(attempt, box)
+
+    pages = {name: html for name, (html, _) in READS_OTHER_WORDS.items()}
+    told = on_lists(app, tmp_path, pages, reading_then_clicking)
+
+    assert told == {
+        name: (words, no_locator("div"))
+        for name, (_, words) in READS_OTHER_WORDS.items()
+    }
+    assert picks(app.seen) == []
+
+
+@pytest.mark.parametrize("name", READS_OTHER_WORDS)
+def test_a_click_is_never_healed_onto_a_label_by_other_words_than_its_own(
+    tmp_path: Path, name: str
+) -> None:
+    html, words = READS_OTHER_WORDS[name]
+
+    run = healed(
+        tmp_path,
+        rebinding("generic", words),
+        NO_TOOL,
+        NO_POINT,
+        script=chooses(ByCss(css="#subscribe")),
+        spec_at=options_spec_at,
+        html=html,
+    )
+
+    assert (run.document["outcome"], picks(run.seen)) == ("inconclusive", [])
+    refused = f"rebind did not run: {NO_LABEL_GIVEN} alone for an action"
+    assert f"<results>\n{refused}\n</results>" in run.requests()[1]
+
+
 def test_a_box_that_may_show_more_than_its_label_is_refused_as_a_box(
     app: fx.App, tmp_path: Path
 ) -> None:
@@ -1054,6 +1213,10 @@ def test_a_box_that_may_show_more_than_its_label_is_refused_as_a_box(
 CHANGED_SINCE: Final = {
     "a-second-label": "label.insertAdjacentHTML('afterend', '<label>or</label>')",
     "another-text": "label.after(' now')",
+    "a-text-of-the-rows-style": (
+        "document.styleSheets[0].insertRule('.row::before { content: \"now \" }')"
+    ),
+    "other-words": "label.textContent = 'Delete my account'",
     "its-control": "label.control.style.display = 'inline-block'",
 }
 
@@ -1080,10 +1243,10 @@ def test_a_page_that_breaks_the_reading_of_a_box_leaves_its_refusal(
     app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # As when the page navigates while the box is read.
-    async def broken(_: object) -> None:
+    async def broken(*_: object) -> None:
         raise Error("the page went away")
 
-    monkeypatch.setattr(locator_generation, "only_label", broken, raising=False)
+    monkeypatch.setattr(locator_generation, "only_label", broken)
     pages = {"a-flex-row": SHOWS_ONLY_ITS_LABEL["a-flex-row"]}
 
     refused = on_lists(app, tmp_path, pages, clicked)
@@ -1270,6 +1433,36 @@ def test_a_heal_of_anything_but_a_committed_click_keeps_the_box(
     assert picks(run.seen) == []
 
 
+def test_a_heal_of_a_click_a_heal_inserted_keeps_the_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The label that the first heal clicks is gone by the time replay looks.
+    changing_once_healed(
+        monkeypatch,
+        "for (const e of document.querySelectorAll('#shut, [for=shut]')) e.remove()",
+    )
+    row = (
+        '<div style="margin-top: 80px"><button id="weekly" style="display: none">'
+        '</button><label for="weekly">Every week</label></div>'
+    )
+
+    run = healed(
+        tmp_path,
+        uncovering("generic", "Close"),
+        rebinding("generic", "Every week"),
+        NO_TOOL,
+        NO_POINT,
+        script=then_clicking("#chosen"),
+        spec_at=options_spec_at,
+        html=newsletter(CLOSE + row, "weekly.addEventListener('click', subscribed);"),
+    )
+
+    told = no_action_on("div", "rebind")
+    assert f"<results>\n{told}\n</results>" in run.requests()[2]
+    assert outcomes(run) == [(0, "completed"), (3, "drifted")]
+    assert picks(run.seen) == []
+
+
 def test_a_point_on_the_row_beside_its_label_keeps_the_box(tmp_path: Path) -> None:
     at_the_top = changed(
         PAGE,
@@ -1414,7 +1607,7 @@ def test_a_box_the_page_never_answers_for_is_refused_as_a_box(
     async def unanswered(*_: object) -> None:
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(heal, "label_meant", unanswered, raising=False)
+    monkeypatch.setattr(heal, "label_meant", unanswered)
     _, html = renamed(LOWEST)
 
     run = heal_of(tmp_path, LOWEST, html, effect=False)
