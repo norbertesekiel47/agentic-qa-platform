@@ -68,7 +68,7 @@ NO_MODEL_CALL: Final = "No run that ended called a paid model"
 NO_FLAKE_REPORT: Final = "No flake report was given"
 NO_SPEC_PASSED: Final = "No spec passed even once"
 NO_SAMPLE_PASSED: Final = "No sample passed"
-NO_VERIFIED: Final = "The checks that a model makes aren't measured yet (#485)"
+NO_VERIFIED: Final = "The checks that a model makes aren't measured yet (#486)"
 
 
 # What a results file needs of a report, and nothing else of it: a published string
