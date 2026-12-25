@@ -57,8 +57,25 @@ MOVED_ONTO: Final = {
         False,
     ),
 }
-# The open panel covers the whole page, the list's nine points too.
-WIDE_PANEL: Final = "<style>#panel { width: 100vw; height: 100vh }</style>"
+# What each page adds that leaves the pointer no point of the list to go to.
+NOWHERE: Final = {
+    "the open panel covers the whole page": (
+        "<style>#panel { width: 100vw; height: 100vh }</style>"
+    ),
+    "a page that finds the list at a tenth point alone": """<script>
+        const real = Array.prototype[Symbol.iterator];
+        Array.prototype[Symbol.iterator] = function () {
+            return real.call(this.length === 9 ? this.concat([[3, 3]]) : this);
+        };
+        let asked = 0;
+        Document.prototype.elementFromPoint = () => (++asked > 9 ? quantity : null);
+        </script>""",
+    "a page that makes the answer arrive as nothing": """<script>
+        const real = Object.is;
+        Object.is = (one, other) =>
+            (other === undefined && /^[01]{9}$/.test(one)) || real(one, other);
+        </script>""",
+}
 FRAMED: Final = (
     '<iframe srcdoc="<select><option>1</option><option>3</option></select>"></iframe>'
 )
@@ -101,9 +118,8 @@ async def is_open(session: BrowserSession) -> bool:
 
 @contextmanager
 def noting_moves(session: BrowserSession) -> Iterator[list[int]]:
-    """Each move of the pointer in the block that Playwright is asked for by itself,
-    a click's own left out, as how many settle windows the session has opened in the
-    block by then."""
+    """For each `Mouse.move` in the block, how many settle windows the session has
+    opened in the block by then. A click moves the pointer without one."""
     before = len(session.windows())
     moves: list[int] = []
     move = Mouse.move
@@ -205,8 +221,11 @@ def test_a_select_the_pointer_cant_reach_is_made_all_the_same() -> None:
     unmoved = Chosen("3", hovered=False, panel_open=True, moves=[])
 
     async def scenario(session: BrowserSession) -> None:
-        await opened(session, PAGE + WIDE_PANEL)
-        assert await chosen(session, await the(session, "quantity")) == unmoved
+        found = {}
+        for name, more in NOWHERE.items():
+            await opened(session, PAGE + more)
+            found[name] = await chosen(session, await the(session, "quantity"))
+        assert found == dict.fromkeys(NOWHERE, unmoved)
 
         await opened(session, PAGE + FRAMED)
         framed = await session.page.frames[1].query_selector("select")
