@@ -430,9 +430,9 @@ What every run refuses comes next, except a missing key, which is found first of
      ```
 
    When `git fsck` stops at an object, or says `invalid reflog entry` or `invalid sha1 pointer` with a commit, follow *An entry whose own commit is missing*, below. `invalid sha1 pointer` with nothing but zeros is only the broken ref.
-5. **Check that each noted commit can be stored:** it can be read, and it has a second parent. This prints it when both hold. Leave out one that it doesn't print, since that is no entry. `bad object` means that the commit is missing (below).
+5. **Check that each noted commit can be stored:** it can be read, and it has a second parent. This prints it when both hold. Leave out one that it doesn't print, since that is no entry. `bad object` means a missing commit (below).
    ```bash
-   git rev-list --no-walk --min-parents=2 <commit>
+   git -c core.commitGraph=false rev-list --no-walk --min-parents=2 <commit>
    ```
 6. **When no commit is left,** note the one in the second column of the log's last line. When the log has no line either, Git can find no entry any more, and step 7 only deletes.
    ```bash
@@ -449,7 +449,7 @@ What every run refuses comes next, except a missing key, which is found first of
    git rev-list -g refs/stash
    cut -d ' ' -f 2 .git/logs/refs/stash
    ```
-9. **Look for missing records.** The first command prints the ID of each record that Git still has. `git hash-object bench/results/starts/*` prints those here. For any other, the second shows the record, whose `manifest`, `app` and `number` give `<path>`, such as `bench/results/starts/v1.conduit.1.json`. The third puts it there, unless that name is taken. The last prints nothing when that worked. Otherwise the app was started twice: keep both, this one as `<copy>/<id>`.
+9. **Look for missing records.** The first command prints the ID of each record that Git still has. `git hash-object bench/results/starts/*.json` prints those here. For any other, the second shows the record, whose `manifest`, `app` and `number` give `<path>`, such as `bench/results/starts/v1.conduit.1.json`. The third puts it there, unless that name is taken. The last prints nothing when that worked. Otherwise the app was started twice: keep both, this one as `<copy>/<id>`.
    ```bash
    git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize) %(objectname)' | awk '$1 == "blob" && $2 < 4000 {print $3}' | while read -r id; do git cat-file blob "$id" | grep -q '^  "started_at": "' && echo "$id"; done
    git cat-file blob <id> | tee <copy>/<id>
