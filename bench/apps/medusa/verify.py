@@ -35,9 +35,26 @@ STOREFRONT_FIELDS = (
     "*variants.images,*variants.options,+metadata,+tags,"
 )
 OUTSIDE = ("https://registry.npmjs.org/", "http://1.1.1.1/")
-# What a helper container runs, as root. 90 says that it couldn't set its route.
-VIA = 'ip route replace default via "$1" || exit 90; curl -s -o /dev/null --max-time 10 "$2"'
-BESIDE = 'ip route replace "$1" dev eth0 || exit 90; ping -c 1 -W 5 "$1" > /dev/null'
+# A probe ends in 0 with an answer, and in this code when its own tool says that it got none.
+# Nothing else ends in it: not the tools, and not Docker's client, whose 1 can be a lost Docker.
+NO_ANSWER = 120
+
+
+def probe_script(command, *without_answer):
+    """A shell script that runs a command, and ends in NO_ANSWER after the exit codes by which
+    the command says that it got no answer."""
+    codes = "|".join(map(str, without_answer))
+    return f"{command}; code=$?; case $code in {codes}) exit {NO_ANSWER};; esac; exit $code"
+
+
+# What a helper container runs, as root. 90 says that it couldn't set its route. Curl couldn't
+# connect (7) or ran out of time (28). BusyBox's ping has one code for every failure.
+VIA = probe_script(
+    'ip route replace default via "$1" || exit 90; curl -s -o /dev/null --max-time 10 "$2"', 7, 28
+)
+BESIDE = probe_script(
+    'ip route replace "$1" dev eth0 || exit 90; ping -c 1 -W 5 "$1" > /dev/null', 1
+)
 
 
 class Failed(Exception):
@@ -47,6 +64,14 @@ class Failed(Exception):
 def expect(holds, message):
     if not holds:
         raise Failed(message)
+
+
+def answered(run, probe):
+    """Whether a probe got an answer. Unless it says so itself, nothing is proven: it may have
+    been killed, its service may have stopped, or Docker may have been out of reach."""
+    ended = f"{probe} ended in {run.returncode}: {run.stderr.strip()}"
+    expect(run.returncode in (0, NO_ANSWER), f"unproven: {ended}")
+    return run.returncode == 0
 
 
 def decoded(call, status, answer):
@@ -86,16 +111,15 @@ class Stack:
         return result.stdout
 
     def as_root_on(self, network, script, *args):
-        """Whether a script succeeds in a helper container on one of the stack's networks,
-        as root with every right over the network. No service has that right."""
+        """Whether a script gets an answer in a helper container on one of the stack's networks,
+        as root with one capability, every right over the network. No service has it."""
         command = ["docker", "run", "--rm", "--pull", "never", "--name", f"{self.project}-probe"]
         command += ["--network", f"{self.project}_{network}", "--user", "root"]
-        command += ["--cap-add", "NET_ADMIN", "--entrypoint", "sh", f"{self.project}-gateway"]
+        command += ["--cap-drop", "ALL", "--cap-add", "NET_ADMIN"]
+        command += ["--security-opt", "no-new-privileges:true"]
+        command += ["--entrypoint", "sh", f"{self.project}-gateway"]
         run = subprocess.run([*command, "-c", script, "sh", *args], capture_output=True, text=True)
-        # 125 to 127 are Docker's: the script never ran.
-        ran = run.returncode not in (90, 125, 126, 127)
-        expect(ran, f"unproven: no probe on {network}: {run.stderr.strip()}")
-        return run.returncode == 0
+        return answered(run, f"the probe on {network}")
 
     def docker_host(self):
         """The address of Docker's own machine on `edge`, which is that network's router."""
@@ -376,20 +400,23 @@ def no_way_out(stack):
     # Without this control, the containers' failures could be the host's own.
     for url in OUTSIDE:
         expect(reached_from_the_host(url), f"unproven: the host itself can't reach {url}")
-    node = "fetch(process.argv[1]).then(() => 0, () => 1).then(process.exit)"
+    node = f"fetch(process.argv[1]).then(() => 0, () => {NO_ANSWER}).then(process.exit)"
+    # BusyBox's wget has one code for every failure.
+    wget = probe_script('wget -q -T 10 -O /dev/null "$1"', 1)
     probes = {
         "backend": ("node", "-e", node),
         "storefront": ("node", "-e", node),
-        "postgres": ("wget", "-q", "-T", "10", "-O", "/dev/null"),
+        "postgres": ("sh", "-c", wget, "sh"),
     }
     # The same probe must work inside the network, or its failure proves nothing.
     inside = "http://gateway/bench-media/tee-black-front.png"
     for service, probe in probes.items():
         run = stack.run("exec", "-T", service, *probe, inside)
-        expect(run.returncode == 0, f"{service} can't reach the gateway: {run.stderr}")
+        answers = answered(run, f"{service}'s probe")
+        expect(answers, f"unproven: {service} can't reach the gateway: {run.stderr.strip()}")
         for url in OUTSIDE:
             run = stack.run("exec", "-T", service, *probe, url)
-            expect(run.returncode != 0, f"{service} reached {url}")
+            expect(not answered(run, f"{service}'s probe"), f"{service} reached {url}")
     return "the host reaches both outside addresses; the three reach the gateway only"
 
 
@@ -431,6 +458,13 @@ def no_docker_host_inside(stack):
     return "Docker's own machine answers on edge, and not inside the network"
 
 
+def no_ipv6_inside(stack):
+    # `isolated` is for IPv4 only: with IPv6, the services can reach Docker's own machine again.
+    ipv6 = inspected(f"{stack.project}_default", "{{.EnableIPv6}}")
+    expect(ipv6 == "false", f"Docker says EnableIPv6 is {ipv6} on the default network")
+    return "the running default network has no IPv6"
+
+
 CHECKS = [
     ("7 start", start_healthy),
     ("7 start", start_home_page),
@@ -447,6 +481,7 @@ CHECKS = [
     ("11 no way out", no_way_out),
     ("11 no way out", no_way_through_the_gateway),
     ("11 no way out", no_docker_host_inside),
+    ("11 no way out", no_ipv6_inside),
 ]
 
 

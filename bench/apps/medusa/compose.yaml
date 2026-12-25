@@ -14,8 +14,10 @@ name: ${MEDUSA_BENCH_PROJECT:-medusa-bench}
 networks:
   default:
     internal: true
+    # Docker's own default may give a network IPv6, and `isolated` is for IPv4 only.
+    enable_ipv6: false
     driver_opts:
-      # Docker's own machine gets no address on this network. Needs Docker Engine 28.0.
+      # Docker's own machine gets no IPv4 address on this network. Needs Docker Engine 28.0.
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   edge: {}
 
@@ -110,7 +112,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     sysctls:
-      # nginx only proxies. With forwarding on, it would also pass packets on to `edge`.
+      # nginx only proxies. With forwarding on, it could also pass packets on to `edge`.
       net.ipv4.ip_forward: 0
     networks: [default, edge]
     ports:
