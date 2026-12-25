@@ -80,6 +80,40 @@ GRETA = {
     "country_code": "dk",
 }
 
+# The store's header, on a page of its own. The list of countries is there only while the
+# pointer is on its row, and a choice opens the country's store a moment later.
+MENU = """<!doctype html><button data-testid=nav-menu-button>Menu</button><div></div><script>
+const menu = document.querySelector("div")
+document.querySelector("button").onclick = () => {
+  menu.innerHTML = "<p><button>Shipping to: <span>Denmark</span></button></p>"
+  const row = menu.querySelector("p")
+  row.onmouseleave = () => row.querySelector("ul").remove()
+  row.onmouseenter = () => {
+    row.insertAdjacentHTML("beforeend", `<ul role=listbox><li role=option id=xg>North Germany
+      <li role=option id=de>Germany</ul>`)
+    row.querySelector("ul").onclick = (event) => {
+      setTimeout(() => { location.href = `/${event.target.id}/store` }, 300)
+    }
+  }
+}</script>"""
+# The header's search is a link. Its script makes it open the drawer, and the drawer sends its
+# search a moment after the last input.
+SEARCH = """<!doctype html><a data-testid=nav-search-button href="/dk/search">Search</a>
+<div></div><script>
+const drawer = document.querySelector("div")
+const type = (event) => {
+  drawer.querySelector("p").textContent = "Searching"
+  setTimeout(() => fetch("/store/search", {method: "POST", body: "{}"}).then((r) => r.json())
+    .then((names) => { drawer.querySelector("p").textContent = names }), 250)
+}
+fetch("/slow").then(() => {
+  document.querySelector("a").onclick = (event) => {
+    event.preventDefault()
+    drawer.innerHTML = "<input data-testid=search-input><p></p>"
+    drawer.querySelector("input").oninput = type
+  }
+})</script>"""
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Store
@@ -634,6 +668,21 @@ class FillCheckoutTest(CartTestCase):
                 errors.append({"case": name, "error": error})
         self.assertEqual(self.run_checks("medusa", **checks), errors)
 
+    def test_a_completion_that_places_no_order_is_an_error_not_a_state(self) -> None:
+        """The store answers it with 200 and the cart."""
+        for status, kind, state in (
+            (200, "order", "clean"),
+            (500, "unknown_error", "planted"),
+            (200, "cart", None),
+        ):
+            answer = {f"{self.CART}/complete": (status, {"type": kind})}
+            with (
+                self.subTest(status=status, kind=kind),
+                patch.dict(self.store.api, answer),
+            ):
+                (line,) = self.run_checks("medusa", "medusa-bug-018")
+                self.assertEqual(line.get("state"), state, line)
+
     def test_an_unknown_step_is_refused_before_any_request(self) -> None:
         for step in ("address", "Review", ""):
             with (
@@ -720,6 +769,25 @@ class SignInTest(ChecksTestCase):
                 (line,) = self.run_checks("medusa", signed_in=signed_in)
                 error = f"StoreError: POST {SIGNED_IN} returned {status}"
                 self.assertEqual(line, {"case": "signed_in", "error": error})
+
+    def test_a_sign_in_without_a_token_is_an_error_that_quotes_nothing(self) -> None:
+        def signed_in(session: MedusaSession) -> Observation:
+            session.sign_in()
+            return Observation("planted", "")
+
+        def fine(_session: MedusaSession) -> Observation:
+            return Observation("clean", "'fine'")
+
+        answers: list[dict[str, object]] = [{}, {"token": None}]
+        answers.append({"location": "fake-login-token"})
+        for answer in answers:
+            with self.subTest(answer=answer):
+                self.store.api[SIGNED_IN] = (200, answer)
+                lines = self.run_checks("medusa", signed_in=signed_in, fine=fine)
+                error = f"StoreError: POST {SIGNED_IN} returned no token"
+                failed = {"case": "signed_in", "error": error}
+                after = {"case": "fine", "state": "clean", "detail": "'fine'"}
+                self.assertEqual(lines, [failed, after])
 
     def test_no_error_holds_the_password_or_the_token(self) -> None:
         nowhere = f"http://127.0.0.1:{closed_port()}"
@@ -859,6 +927,75 @@ class LoadableOrderTest(ChecksTestCase):
         self.store.api[f"{self.CART}/complete"] = (200, refused)
         error = f"StoreError: POST {self.CART}/complete placed no order"
         self.assertEqual(self.line(), {"case": "found", "error": error})
+
+
+class ChooseCountryTest(ChecksTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.pages |= {"/dk": MENU, "/de/store": f"<!doctype html>{SLOW}"}
+
+    def choice(self, name: str) -> dict[str, str]:
+        """The result line of a check that chooses this country."""
+
+        def chosen(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                page.goto("/dk")
+                session.settle(page)
+                session.choose_country(page, name)
+                arrived = page.evaluate("document.body.dataset.arrived ?? null")
+                found = [urlsplit(page.url).path, arrived]
+            return classify(found, ["/de/store", "yes"], ["/dk", None])
+
+        (line,) = self.run_checks("medusa", chosen=chosen)
+        return line
+
+    def test_it_opens_the_menu_and_the_list_and_picks_the_country(self) -> None:
+        line = self.choice("Germany")
+        self.assertEqual(line.get("state"), "clean", line)
+
+    def test_a_country_that_isnt_listed_is_an_error_not_a_state(self) -> None:
+        with patch.object(medusa_session, "PATIENCE_MS", 3000):
+            line = self.choice("Norway")
+        self.assertEqual(set(line), {"case", "error"})
+        self.assertRegex(line["error"], r"^TimeoutError: .*3000ms exceeded")
+
+
+class SearchInDrawerTest(ChecksTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.titles = ["Medusa Sweatshirt"]
+        search_page = "<!doctype html><h1 data-testid=search-container>Search"
+        self.store.pages |= {"/dk": SEARCH, "/dk/search": search_page}
+
+    def search(self) -> dict[str, str]:
+        """The result line of a check that searches in the drawer."""
+
+        def found(session: MedusaSession) -> Observation:
+            with session.page() as page:
+                session.search_in_drawer(page, "sweatshirt")
+                typed = page.get_by_test_id("search-input").input_value()
+                shown = [typed, page.locator("p").inner_text()]
+            results = ["sweatshirt", "Medusa Sweatshirt"]
+            return classify(shown, results, ["sweatshirt", "Searching"])
+
+        (line,) = self.run_checks("medusa", found=found)
+        return line
+
+    def test_it_types_once_the_page_has_settled(self) -> None:
+        """Until its script has run, the link opens the search page."""
+        line = self.search()
+        self.assertNotIn("error", line)
+        self.assertNotIn("/dk/search", [path for _, path in self.store.asked])
+
+    def test_it_reads_the_result_of_a_search_sent_after_the_typing(self) -> None:
+        line = self.search()
+        self.assertEqual(line.get("state"), "clean", line)
+
+    def test_a_click_that_opens_the_search_page_is_an_error(self) -> None:
+        self.store.pages["/dk"] = SEARCH.partition("<script>")[0]
+        line = self.search()
+        error = "StoreError: the search opened /dk/search, not the drawer"
+        self.assertEqual(line, {"case": "found", "error": error})
 
 
 class SmokeTest(ChecksTestCase):

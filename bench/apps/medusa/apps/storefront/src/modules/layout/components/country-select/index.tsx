@@ -10,6 +10,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from "react"
 import ReactCountryFlag from "react-country-flag"
 
+import { benchFlag } from "@lib/bench-flags"
 import { StateType } from "@lib/hooks/use-toggle-state"
 import { useParams, usePathname } from "next/navigation"
 import { updateRegion } from "@lib/data/cart"
@@ -55,7 +56,14 @@ const CountrySelect = ({ toggleState, regions }: CountrySelectProps) => {
     }
   }, [options, countryCode])
 
-  const handleChange = (option: CountryOption) => {
+  const handleChange = async (option: CountryOption) => {
+    // medusa-bug-030 (ADR-0022 flag): on a product's page, the variant on show is noted for the
+    // new country's page. The address calls it v_id, not variant, so this throws before the
+    // country changes. There is no path on the bare / address.
+    if (benchFlag("6eq0") && currentPath?.startsWith("/products/")) {
+      const variant = new URLSearchParams(window.location.search).get("variant")
+      window.sessionStorage.setItem("variant", variant!.trim())
+    }
     updateRegion(option.country, currentPath)
     close()
   }

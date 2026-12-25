@@ -1,3 +1,4 @@
+import { benchFlag } from "@lib/bench-flags";
 import { listCategories } from "@lib/data/categories";
 import { listCollections } from "@lib/data/collections";
 import { Text, clx } from "@modules/common/components/ui";
@@ -6,13 +7,20 @@ import LocalizedClientLink from "@modules/common/components/localized-client-lin
 import MedusaCTA from "@modules/layout/components/medusa-cta";
 
 export default async function Footer() {
-  const [{ collections }, productCategories] = await Promise.all([
+  // medusa-benign-012 (ADR-0022 flag): the categories are in alphabetical order, each with its
+  // number of products. Asked for alone, products.id would come back as no products at all.
+  const counted = benchFlag("nna5");
+  const [{ collections }, categories] = await Promise.all([
     listCollections({ fields: "id,handle,title" }),
     listCategories({
       fields:
-        "id,name,handle,parent_category_id,category_children.id,category_children.name,category_children.handle",
+        "id,name,handle,parent_category_id,category_children.id,category_children.name,category_children.handle" +
+        (counted ? ",*products" : ""),
     }),
   ]);
+  const productCategories = counted
+    ? [...categories].sort((a, b) => a.name.localeCompare(b.name))
+    : categories;
 
   return (
     <footer className="border-t border-ui-border-base w-full">
@@ -61,7 +69,9 @@ export default async function Footer() {
                           href={`/categories/${c.handle}`}
                           data-testid="category-link"
                         >
-                          {c.name}
+                          {counted
+                            ? `${c.name} (${c.products?.length ?? 0})`
+                            : c.name}
                         </LocalizedClientLink>
                         {children && (
                           <ul className="grid grid-cols-1 ml-3 gap-2">

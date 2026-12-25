@@ -480,7 +480,8 @@
       "flag": "n9od",
       "summary": "The product page's heading shows the product's handle, sweatpants, instead of its name",
       "expected": [
-        { "spec": "product-details", "verdict": "expectation_violated", "expect": [1] }
+        { "spec": "product-details", "verdict": "expectation_violated", "expect": [1] },
+        { "spec": "switch-region", "verdict": "expectation_violated", "expect": [1] }
       ]
     },
     "medusa-benign-001": {
@@ -853,6 +854,113 @@
       "summary": "An order's See details button is restyled as an arrow icon named View order",
       "expected": [
         { "spec": "order-history", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-bug-029": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "dev",
+      "family": "medusa-category-open",
+      "flag": "v1jn",
+      "summary": "Listing a category's products in the default order fails with HTTP 500 in the store API",
+      "expected": [
+        { "spec": "browse-category", "verdict": "expectation_violated", "expect": [2], "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-030": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "dev",
+      "family": "medusa-region-switch",
+      "flag": "6eq0",
+      "summary": "Choosing a shipping country on a product's page throws a TypeError, so the shopper stays in the old country",
+      "expected": [
+        { "spec": "switch-region", "verdict": "expectation_violated", "expect": [0], "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-031": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "medusa-search-drawer",
+      "flag": "1xcw",
+      "summary": "Typing a search that starts with a capital letter in the search drawer throws a TypeError, so the results never show",
+      "expected": [
+        { "spec": "search-products", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-032": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-category-page",
+      "flag": "nh3r",
+      "summary": "A category page's heading is cut off after a few letters, with no ellipsis",
+      "expected": [
+        { "spec": "browse-category", "verdict": "expectation_violated", "expect": [3] }
+      ]
+    },
+    "medusa-bug-033": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-search-drawer",
+      "flag": "n5wo",
+      "summary": "A search result's photo covers the start of its product's name",
+      "expected": [
+        { "spec": "search-products", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-034": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "dev",
+      "family": "medusa-region-switch",
+      "flag": "8fd3",
+      "summary": "Choosing a shipping country sends the shopper to that country's home page instead of the same product",
+      "expected": [
+        { "spec": "switch-region", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
+    "medusa-bug-035": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "medusa-card-price",
+      "flag": "97nv",
+      "summary": "A category page prices its products ten times too high, €100.00 for €10.00, and so do the same cards among a product page's related products and on the search results page",
+      "expected": [
+        { "spec": "browse-category", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "medusa-benign-011": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "dev",
+      "family": "medusa-side-menu",
+      "flag": "6str",
+      "summary": "The header's Menu button moves to the right end of the header and becomes an icon named Open menu",
+      "expected": [
+        { "spec": "switch-region", "verdict": "drift_consistent" },
+        { "spec": "filter-products", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-012": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "dev",
+      "family": "medusa-category-open",
+      "flag": "nna5",
+      "summary": "The footer lists its categories in alphabetical order, each with its number of products, as in Sweatshirts (1)",
+      "expected": [
+        { "spec": "browse-category", "verdict": "drift_consistent" }
       ]
     }
   }
