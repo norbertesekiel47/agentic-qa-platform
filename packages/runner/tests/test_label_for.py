@@ -2,18 +2,25 @@
 to a choice whose own control isn't drawn, as a store's sort list is. The label is
 explored, compiled, replayed and healed as an element of its own, its `for` is
 written only as one stable identifier, before its classes, and nothing about the
-control is asked: what the click did is the network's and the checks' to say. Real
-Chromium on pages of our own, with scripted turns and no provider."""
+control is asked: what the click did is the network's and the checks' to say. The
+snapshot gives a row that draws only its label the label's words and the only ref,
+so a click on a box that is refused, and shows one label and nothing else, means
+that label. Real Chromium on pages of our own, with scripted turns and no
+provider."""
 
+import asyncio
 import re
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from itertools import count
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
 from aqa_core.compiled import ByCss, ByTestId, CompiledScript, Locator, Target
+from aqa_core.coverage_plan import CoveragePlan
 from aqa_core.schema import Contract
+from aqa_runner import heal
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.locator_generation import (
     BindingRefusedError,
@@ -21,22 +28,35 @@ from aqa_runner.locator_generation import (
     TargetUses,
     generate_for_assertion,
 )
-from aqa_runner.navigator import AssertCheck, Click, Finish
+from aqa_runner.navigator import (
+    AssertCheck,
+    Click,
+    Fill,
+    Finish,
+    NoteForAbsence,
+    Select,
+)
 from aqa_runner.navigator_tools import Attempt, Finished
 
 from packages.runner.tests import executor_fixtures as fx
+from packages.runner.tests.explore_graph_fixtures import Move, calling
 from packages.runner.tests.heal_fixtures import (
+    FOUND_NONE,
     NO_POINT,
     NO_TOOL,
     Healed,
+    basis,
     healed,
     outcomes,
+    rebinding,
+    uncovering,
 )
 from packages.runner.tests.navigator_fixtures import on_app
 from packages.runner.tests.pilot_pages import in_session, put
 from packages.runner.tests.test_dotted_names import Told, locators_for
 from packages.runner.tests.test_dropped_locators import VALUE, generated, spelled
 from packages.runner.tests.test_every_locator_replay import replayed
+from packages.runner.tests.test_heal_bind import contract_config
 from packages.runner.tests.test_held_values import checking
 from packages.runner.tests.test_label_click_runs import (
     UNANCHORED,
@@ -79,18 +99,22 @@ BARE: Final = ByCss(css="label")
 
 @dataclass(frozen=True)
 class Choice:
-    """An option of the page: its control's id, and its label's words."""
+    """An option of the page: its control's id, its label's words, and whether its
+    row draws nothing else, so that the snapshot gives the row those words and the
+    only ref (`boxed`)."""
 
     id: str
     name: str
+    boxed: bool = False
 
     @property
     def label(self) -> ByCss:
         return ByCss(css=f"label[for={self.id}]")
 
 
-# A button with the role and a native radio, neither of them drawn.
-LOWEST: Final = Choice("price_asc", "Lowest price first")
+# A button with the role, alone in its row with its label, and a native radio, in
+# a row that draws a note too. Neither control is drawn.
+LOWEST: Final = Choice("price_asc", "Lowest price first", boxed=True)
 IN_STOCK: Final = Choice("in-stock", "In stock")
 CHOICES: Final = (LOWEST, IN_STOCK)
 
@@ -112,7 +136,7 @@ POSTS: Final = changed(
 def renamed(choice: Choice, html: str = PAGE) -> tuple[Choice, str]:
     """`choice` and its page once its id has another name, in the control and in
     its label's `for`."""
-    other = Choice(f"new-{choice.id}", choice.name)
+    other = replace(choice, id=f"new-{choice.id}")
     return other, changed(html, (f'"{choice.id}"', f'"{other.id}"'))
 
 
@@ -123,11 +147,11 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[fx.App]:
         yield served
 
 
-def pressing(attempt: Attempt, name: str, *, pointer: bool = True) -> Click:
-    """A click on the element that has no role of its own and the words `name`, whose
-    cursor is a pointer, as each label's is, or isn't."""
-    cursor = r" \[cursor=pointer\]" if pointer else ""
-    line = rf"- generic \[ref=(e\d+)\]{cursor}: {re.escape(name)}"
+def pressing(attempt: Attempt, choice: Choice) -> Click:
+    """A click on what the snapshot gives `choice`'s words: its label, whose cursor
+    is a pointer, or its row, whose cursor isn't."""
+    cursor = "" if choice.boxed else r" \[cursor=pointer\]"
+    line = rf"- generic \[ref=(e\d+)\]{cursor}: {re.escape(choice.name)}"
     found = re.search(line, attempt.observation or "")
     assert found is not None, attempt.observation
     return Click(ref=found[1], meaning=MEANING)
@@ -139,7 +163,7 @@ def explored(app: fx.App, tmp_path: Path, choice: Choice) -> CompiledScript:
 
     async def choosing(attempt: Attempt) -> tuple[str, Finished]:
         assert "radio" not in (attempt.observation or "")
-        done = await attempt.act(pressing(attempt, choice.name))
+        done = await attempt.act(pressing(attempt, choice))
         await attempt.observe()
         [line] = refs(attempt, "- paragraph")
         await attempt.check(AssertCheck(check_id="a1", ref=line))
@@ -192,27 +216,38 @@ def test_a_choice_that_isnt_drawn_is_explored_by_its_label_then_replays(
     chosen_once(app, run, choice)
 
 
-# The page whose rows draw nothing but the label, as the issue's list does.
-LABEL_ALONE: Final = re.sub(r"</label><span>[^<]*</span>", "</label>", PAGE)
-
-
-def test_a_label_that_is_all_its_row_draws_has_no_ref_and_is_refused(
-    app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_label_that_is_all_its_row_draws_is_clicked_by_the_rows_ref(
+    app: fx.App, tmp_path: Path
 ) -> None:
     # Playwright's snapshot gives the label's words to the row's box, with its ref.
-    monkeypatch.setitem(fx.PAGES, "sorting", LABEL_ALONE)
+    # The box's center is off the label, where a click chooses nothing.
+    async def choosing(
+        attempt: Attempt,
+    ) -> tuple[str, float, str | None, list[dict[str, Any]]]:
+        page = attempt.session.page
+        taken: float = await page.eval_on_selector(
+            LOWEST.label.css,
+            "(label) => label.getBoundingClientRect().width / "
+            "label.parentElement.getBoundingClientRect().width",
+        )
+        done = await attempt.act(pressing(attempt, LOWEST))
+        chosen = await page.text_content("#chosen")
+        return str(done.text), taken, chosen, lines(attempt.record.path)
 
-    async def choosing(attempt: Attempt) -> str:
-        box = pressing(attempt, LOWEST.name, pointer=False)
-        return str((await attempt.act(box)).text)
+    told, taken, chosen, kept = on_app(app, tmp_path, choosing, page="/page/sorting")
 
-    told = on_app(app, tmp_path, choosing, page="/page/sorting")
-
-    assert told == (
-        f"click did not run: {MEANING}: no locator of the grammar finds the div "
-        "element alone for an action"
-    )
-    assert picks(app.seen) == []
+    assert "did not run" not in told, told
+    assert taken < 0.5
+    assert chosen == f"{LOWEST.name} chosen"
+    assert picks(app.seen) == [f"/did/{LOWEST.id}"]
+    # The record holds the meaning, as for any click, and nothing of the row.
+    assert kept[0] == {
+        "seq": 1,
+        "state": "intent",
+        "action": {"action": "click"},
+        "side_effect": True,
+        "target_used": MEANING,
+    }
 
 
 def chooses(*locators: Locator, effect: bool = False) -> CompiledScript:
@@ -221,15 +256,24 @@ def chooses(*locators: Locator, effect: bool = False) -> CompiledScript:
     return script(click("own", effect=effect), own=own)
 
 
-def heal_of(tmp_path: Path, choice: Choice, html: str, *, effect: bool) -> Healed:
-    """`choice`'s step healed on `html` by a model that picks its label by name,
-    and picks nothing more if that is refused."""
+def heal_of(
+    tmp_path: Path,
+    choice: Choice,
+    html: str,
+    *,
+    effect: bool,
+    committed: Sequence[Locator] | None = None,
+) -> Healed:
+    """`choice`'s step, by its label's `for` or what `committed` says, healed on
+    `html` by a model that picks what the snapshot gives the choice's words, and
+    picks nothing more if that is refused."""
+    named = choice.name
     return healed(
         tmp_path,
-        picking_the_pointed(choice.name),
+        rebinding("generic", named) if choice.boxed else picking_the_pointed(named),
         NO_TOOL,
         NO_POINT,
-        script=chooses(choice.label, effect=effect),
+        script=chooses(*(committed or [choice.label]), effect=effect),
         spec_at=options_spec_at,
         html=html,
     )
@@ -247,6 +291,19 @@ def test_a_heal_writes_the_labels_new_for(tmp_path: Path, choice: Choice) -> Non
     assert repair.script is not None
     assert repair.script.targets["own"].locators == (now.label,)
     assert picks(run.seen) == [f"/did/{now.id}"]
+    # The row's ref found a label, which has no ref of its own to say more of.
+    said = "element" if choice.boxed else "generic"
+    cited = run.verdict("step", 1)["heal"]
+    assert isinstance(cited, dict)
+    assert (basis(run).said, cited["bound"]) == (said, said)
+    [intent, _] = lines(run.record)
+    assert intent == {
+        "seq": 1,
+        "state": "intent",
+        "action": {"action": "click", "target": "own"},
+        "side_effect": False,
+        "target_used": "own",
+    }
 
 
 async def told(session: BrowserSession, element: str = "label") -> Told:
@@ -474,7 +531,7 @@ def on_the_page(
     lists the steps `agreed` as changing nothing. The click ran."""
 
     async def clicking(attempt: Attempt) -> Attempt:
-        await acted(attempt, pressing(attempt, LOWEST.name))
+        await acted(attempt, pressing(attempt, LOWEST))
         return await finished(attempt, [1], list(agreed))
 
     with pytest.MonkeyPatch.context() as patch:
@@ -811,3 +868,540 @@ def test_an_option_is_found_as_itself_and_not_as_the_one_not_chosen(
     run = replayed(app, tmp_path / "already", compiled, already, every=True)
 
     chosen_once(app, run, CHEAPEST)
+
+
+# What tells the app of each click on an option's control.
+HEARD: Final = (
+    "<script>for (const each of document.querySelectorAll('button')) "
+    "each.addEventListener('click', () => fetch(`/did/${each.id}`));</script>"
+)
+ROW: Final = '<div class="row">{both}</div>'
+
+
+def listed(row: str = ROW, style: str = "", more: str = "") -> str:
+    """A list of two options whose labels only a `for` tells apart, each in `row`,
+    where `{both}` is its control, which isn't drawn, and its label, or `{control}`,
+    `{id}` and `{name}` are what they are made of. `more` ends the page."""
+    rows = ""
+    for each in (NEWEST, CHEAPEST):
+        control = (
+            f'<button type="button" role="radio" id="{each.id}" style="display: none">'
+            "</button>"
+        )
+        both = f'{control}<label for="{each.id}">{each.name}</label>'
+        rows += row.format(control=control, both=both, id=each.id, name=each.name)
+    return (
+        f"<style>{style}</style><main><h1>Products</h1><section>{rows}</section>"
+        f"</main>{HEARD}{more}"
+    )
+
+
+def on_lists[T](
+    app: fx.App,
+    tmp_path: Path,
+    pages: Mapping[str, str],
+    using: Callable[[Attempt, str], Awaitable[T]],
+    **run: Any,
+) -> dict[str, T]:
+    """What `using` gives on each of `pages`, opened in turn in one attempt, with the
+    ref of the innermost element that has one and holds the page's first row."""
+
+    async def scenario(attempt: Attempt) -> dict[str, T]:
+        found = {}
+        for name, html in pages.items():
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setitem(fx.PAGES, "list", html)
+                await attempt.session.navigate(f"{app.origin}/page/list")
+            await attempt.observe()
+            boxes = [
+                ref
+                for ref in re.findall(r"\[ref=(e\d+)\]", attempt.observation or "")
+                if await (await attempt.session.locate(ref)).evaluate(
+                    "(e) => e.contains(document.querySelector('.row'))"
+                )
+            ]
+            found[name] = await using(attempt, boxes[-1])
+        return found
+
+    return on_app(app, tmp_path, scenario, page="/page/sorting", **run)
+
+
+# Rows that show one label and nothing else.
+SHOWS_ONLY_ITS_LABEL: Final = {
+    "a-flex-row": listed(style=".row { display: flex }"),
+    "a-block-row": listed(),
+    "a-list-item": listed('<li class="row">{both}</li>'),
+    "boxes-in-boxes": listed(f"<div><div>{ROW}</div></div>"),
+    "a-span-in-the-label": listed(
+        '<div class="row">{control}<label for="{id}"><span>{name}</span></label></div>'
+    ),
+    "text-of-the-labels-style": listed(style="label::before { content: 'No. ' }"),
+    "an-empty-text-of-the-rows-style": listed(
+        style=".row::after { content: ''; display: table }"
+    ),
+    "a-hidden-text": listed(
+        '<div class="row">{both}<i>sold out</i></div>',
+        "i { visibility: hidden } i::before { content: 'now ' }",
+    ),
+    "an-undrawn-label": listed(
+        '<div class="row">{both}<label class="other" for="other">or</label></div>',
+        ".other { display: none } .other::before { content: 'now ' }",
+    ),
+    "an-image-with-no-name": listed(
+        '<div class="row">{both}<img alt="" width="9" height="9"></div>'
+    ),
+    "a-box-of-color": listed(
+        '<div class="row">{both}<b></b></div>',
+        "b { display: inline-block; width: 9px; height: 9px; background: red }",
+    ),
+    "a-page-that-lies": listed(
+        more="<script>Element.prototype.querySelectorAll = () => [];"
+        "Object.defineProperty(HTMLElement.prototype, 'innerText', "
+        "{ get: () => 'something else' });</script>"
+    ),
+}
+
+
+def test_a_click_on_a_box_that_shows_only_its_label_means_the_label(
+    app: fx.App, tmp_path: Path
+) -> None:
+    async def clicking(attempt: Attempt, box: str) -> tuple[Locator, ...] | str:
+        # A meaning of its own for each page, so each target is generated there.
+        meaning = f"{MEANING}, {len(attempt.steps)}"
+        done = await attempt.act(Click(ref=box, meaning=meaning))
+        if done.step is None:
+            return str(done.text)
+        target = attempt.steps[done.step.seq].target
+        assert target is not None
+        return target.locators
+
+    found = on_lists(app, tmp_path, SHOWS_ONLY_ITS_LABEL, clicking)
+
+    assert found == dict.fromkeys(SHOWS_ONLY_ITS_LABEL, (NEWEST.label,))
+    assert picks(app.seen) == [f"/did/{NEWEST.id}"] * len(SHOWS_ONLY_ITS_LABEL)
+
+
+def no_locator(tag: str, *, tool: str = "click", use: str = "action") -> str:
+    """What `tool` says of a `tag` element that no locator finds for `use`."""
+    return (
+        f"{tool} did not run: {MEANING}: no locator of the grammar finds the {tag} "
+        f"element alone for an {use}"
+    )
+
+
+async def clicked(attempt: Attempt, box: str) -> str:
+    return str((await attempt.act(Click(ref=box, meaning=MEANING))).text)
+
+
+# Rows that show, or may show, more than one label, or none.
+SHOWS_MORE: Final = {
+    "two-labels": listed(
+        '<div class="row">{both}<label for="other">or another</label></div>'
+    ),
+    "a-label-with-no-text": listed(
+        '<div class="row">{both}<label class="dot" for="other"></label></div>',
+        ".dot { display: inline-block; width: 9px; height: 9px }",
+    ),
+    "a-label-in-the-label": listed(
+        '<div class="row">{control}<label for="{id}">{name}, <label for="other">or</label>'
+        "</label></div>"
+    ),
+    "text-before-the-label": listed('<div class="row">Sort: {both}</div>'),
+    "text-after-the-label": listed('<div class="row">{both} now</div>'),
+    "text-of-the-rows-style": listed(style=".row::before { content: 'No. ' }"),
+    "text-of-another-boxs-style": listed(
+        '<div class="row">{both}<i></i></div>',
+        "i { display: contents } i::after { content: ' now' }",
+    ),
+    "an-image-with-a-name": listed(
+        '<div class="row">{both}<img alt="Visa" width="9" height="9"></div>'
+    ),
+    "a-row-with-a-name": listed('<div class="row" aria-label="A row">{both}</div>'),
+    "a-slot": listed('<div class="row">{both}<slot></slot></div>'),
+    "a-shadow-root": listed(
+        '<div class="row">{both}<span><template shadowrootmode="open"></template></span>'
+        "</div>"
+    ),
+    "a-label-in-the-rows-own-shadow-root": listed(
+        '<div class="row"><template shadowrootmode="open">{both}</template></div>'
+    ),
+    "1001-elements": listed(f'<div class="row">{{both}}{"<i></i>" * 999}</div>'),
+    "a-label-that-isnt-html": listed(
+        '<div class="row">{name}<math aria-hidden="true"><label></label></math></div>',
+        "math label { display: block; width: 9px; height: 9px }",
+    ),
+    "no-label": listed('<div class="row">{name}</div>'),
+    "a-list-item": listed(
+        '<li class="row">{both}<label for="other">or another</label></li>'
+    ),
+}
+
+
+def test_a_box_that_may_show_more_than_its_label_is_refused_as_a_box(
+    app: fx.App, tmp_path: Path
+) -> None:
+    refused = on_lists(app, tmp_path, SHOWS_MORE, clicked)
+
+    assert refused == {
+        name: no_locator("li" if name == "a-list-item" else "div")
+        for name in SHOWS_MORE
+    }
+    assert picks(app.seen) == []
+
+
+# What a row that showed only its label shows by the time of the click.
+CHANGED_SINCE: Final = {
+    "a-second-label": "label.insertAdjacentHTML('afterend', '<label>or</label>')",
+    "another-text": "label.after(' now')",
+    "its-control": "label.control.style.display = 'inline-block'",
+}
+
+
+def test_a_box_that_changed_after_the_model_looked_is_refused_as_a_box(
+    app: fx.App, tmp_path: Path
+) -> None:
+    changes = iter(CHANGED_SINCE.values())
+
+    async def changing(attempt: Attempt, box: str) -> str:
+        await attempt.session.page.eval_on_selector(
+            ".row label", f"(label) => {{ {next(changes)}; }}"
+        )
+        return await clicked(attempt, box)
+
+    pages = dict.fromkeys(CHANGED_SINCE, listed(style=".row { display: flex }"))
+    refused = on_lists(app, tmp_path, pages, changing)
+
+    assert refused == dict.fromkeys(CHANGED_SINCE, no_locator("div"))
+    assert picks(app.seen) == []
+
+
+def numbered(attribute: str, html: str = PAGE) -> str:
+    """`html` whose rows each have `attribute`, naming the row."""
+    numbers = count(1)
+    return re.sub(
+        '<div class="row"',
+        lambda row: f'{row[0]} {attribute}="row-{next(numbers)}"',
+        html,
+    )
+
+
+# What names each row by itself, and how it is then found.
+OWN_ROWS: Final[dict[str, Callable[[int], Locator]]] = {
+    "data-testid": lambda number: ByTestId(testid=f"row-{number}"),
+    "id": lambda number: ByCss(css=f"#row-{number}"),
+}
+
+
+def test_a_row_with_a_locator_of_its_own_is_clicked_itself(
+    app: fx.App, tmp_path: Path
+) -> None:
+    async def clicking(attempt: Attempt, box: str) -> tuple[Locator, ...]:
+        done = await attempt.act(
+            Click(ref=box, meaning=f"{MEANING}, {len(attempt.steps)}")
+        )
+        assert done.step is not None, done.text
+        target = attempt.steps[done.step.seq].target
+        assert target is not None
+        return target.locators
+
+    pages = {attribute: numbered(attribute) for attribute in OWN_ROWS}
+    found = on_lists(app, tmp_path, pages, clicking)
+
+    assert found == {attribute: (own(1),) for attribute, own in OWN_ROWS.items()}
+    # What that leaves (#497): the row's center is off its label.
+    assert picks(app.seen) == []
+
+
+@pytest.mark.parametrize("attribute", OWN_ROWS)
+def test_a_heal_binds_a_row_with_a_locator_of_its_own(
+    tmp_path: Path, attribute: str
+) -> None:
+    _, html = renamed(LOWEST, numbered(attribute))
+
+    run = heal_of(tmp_path, LOWEST, html, effect=False)
+
+    [repair] = run.result.repairs
+    assert repair.script is not None
+    assert repair.script.targets["own"].locators == (OWN_ROWS[attribute](2),)
+    assert picks(run.seen) == []
+
+
+LEAVING: Final = "the option that goes away"
+# A check that reads an option's words, and one that an option is gone.
+READS_AND_MISSES: Final = CoveragePlan.model_validate(
+    {
+        "expectations": [
+            {
+                "expect_index": 0,
+                "subject": "an option",
+                "claim": "is offered, and another isn't",
+                "checks": [
+                    {
+                        "check": "text_in_target",
+                        "target_meaning": MEANING,
+                        "text": LOWEST.name,
+                    },
+                    {"check": "not_visible", "target_meaning": LEAVING},
+                ],
+            }
+        ],
+        "requires": [],
+    }
+)
+
+
+def test_every_call_but_a_click_keeps_the_box(app: fx.App, tmp_path: Path) -> None:
+    async def calling_each(attempt: Attempt) -> list[str]:
+        ref = pressing(attempt, LOWEST).ref
+        filled = await attempt.act(Fill(ref=ref, meaning=MEANING, text="a"))
+        selected = await attempt.act(Select(ref=ref, meaning=MEANING, option="a"))
+        checked = await attempt.check(AssertCheck(check_id="a1", ref=ref))
+        noted = await attempt.note(NoteForAbsence(check_id="a2", ref=ref))
+        return [str(filled.text), str(selected.text), str(checked), str(noted)]
+
+    told = on_app(
+        app, tmp_path, calling_each, page="/page/sorting", plan=READS_AND_MISSES
+    )
+
+    assert told == [
+        no_locator("div", tool="fill"),
+        no_locator("div", tool="select"),
+        no_locator("div", tool="assert_check", use="assertion"),
+        (
+            f"note_for_absence did not run: {LEAVING}: no locator of the grammar "
+            "finds the div element under a scope for a negative check"
+        ),
+    ]
+    assert picks(app.seen) == []
+
+
+def reading(*steps: dict[str, Any]) -> CompiledScript:
+    """The script of `steps` whose check reads the text of the target `own`, an
+    option whose label has another `for` now."""
+    return fx.compiled(
+        [{"seq": seq, **step} for seq, step in enumerate(steps, 1)],
+        targets={"own": {"semantic": "what own is", "locators": OLD}},
+        assertions=[
+            {
+                "id": "a1",
+                "expect_index": 0,
+                "check": "text_in_target",
+                "target": "own",
+                "text": LOWEST.name,
+            }
+        ],
+    )
+
+
+NO_LABEL_GIVEN: Final = "what own is: no locator of the grammar finds the div element"
+PICKS_THE_ROW: Final = rebinding("generic", LOWEST.name)
+# The page over a button that it covers.
+COVERING: Final = changed(
+    PAGE,
+    (
+        "<main>",
+        (
+            '<button id="under">Go</button>'
+            '<main style="position: fixed; inset: 0; background: white">'
+        ),
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("script", "html", "move", "said"),
+    [
+        pytest.param(
+            reading(),
+            PAGE,
+            PICKS_THE_ROW,
+            f"rebind did not run: {NO_LABEL_GIVEN} alone for an assertion",
+            id="a-check",
+        ),
+        pytest.param(
+            reading(click("own")),
+            PAGE,
+            PICKS_THE_ROW,
+            f"rebind did not run: {NO_LABEL_GIVEN} alone for an assertion",
+            id="a-click-whose-target-a-check-reads",
+        ),
+        pytest.param(
+            chooses(ByCss(css="#under")),
+            COVERING,
+            uncovering("generic", LOWEST.name),
+            "uncover did not run: the element a heal clicks to uncover "
+            f"{NO_LABEL_GIVEN} alone for an action",
+            id="an-inserted-click",
+        ),
+    ],
+)
+def test_a_heal_of_anything_but_a_committed_click_keeps_the_box(
+    tmp_path: Path, script: CompiledScript, html: str, move: Move, said: str
+) -> None:
+    run = healed(
+        tmp_path,
+        move,
+        NO_TOOL,
+        NO_POINT,
+        script=script,
+        spec_at=options_spec_at,
+        html=html,
+    )
+
+    assert f"<results>\n{said}\n</results>" in run.requests()[1]
+    assert run.document["outcome"] == "inconclusive"
+    assert picks(run.seen) == []
+
+
+def test_a_point_on_the_row_beside_its_label_keeps_the_box(tmp_path: Path) -> None:
+    at_the_top = changed(
+        PAGE,
+        (
+            f'<div class="row">{BUTTON}',
+            (
+                '<div class="row" style="position: fixed; top: 0; width: 100%; '
+                f'height: 40px">{BUTTON}'
+            ),
+        ),
+    )
+
+    run = healed(
+        tmp_path,
+        NO_TOOL,
+        calling("vision_click", {"x": 900, "y": 20}),
+        script=chooses(ByCss(css="#old")),
+        spec_at=options_spec_at,
+        html=at_the_top,
+    )
+
+    assert basis(run).said == (
+        f"vision fallback: rebind did not run: {NO_LABEL_GIVEN} alone for an action"
+    )
+    assert run.document["outcome"] == "inconclusive"
+    assert picks(run.seen) == []
+
+
+def test_a_side_effect_click_is_healed_onto_a_label_a_committed_locator_finds(
+    tmp_path: Path,
+) -> None:
+    committed = (ByTestId(testid="gone"), LOWEST.label)
+
+    run = heal_of(tmp_path, LOWEST, POSTS, effect=True, committed=committed)
+
+    assert run.document["outcome"] == "drift_consistent"
+    [repair] = run.result.repairs
+    assert repair.script is not None
+    assert repair.script.targets["own"].locators == (LOWEST.label,)
+    assert writes(run.seen) == [f"/did/{LOWEST.id}"]
+
+
+# The newsletter's label alone in its row, and another step on its control.
+IN_ITS_ROW: Final = replace(
+    onto_the_label(css("#news")),
+    html=re.sub(r"(<input.*?</label>)", r"<div>\1</div>", UNDRAWN),
+)
+
+
+def test_a_row_is_never_healed_onto_the_label_of_what_another_step_presses(
+    tmp_path: Path,
+) -> None:
+    refused_by_the_healer(tmp_path, IN_ITS_ROW)
+
+
+def test_the_gate_alone_refuses_a_rows_label_of_what_another_step_presses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused_by_the_gate(tmp_path, monkeypatch, IN_ITS_ROW)
+
+
+def test_a_rows_label_is_judged_by_its_subjects_region_and_its_copies(
+    app: fx.App, tmp_path: Path
+) -> None:
+    pages = {
+        "outside-the-region": '<div id="menu"><label>Pick</label></div>' + listed(),
+        "in-one-of-two-copies": listed(f'<x-list class="{{id}}">{ROW}</x-list>'),
+    }
+    meanings = iter((MEANING, "an option of one of two lists"))
+
+    async def clicking(attempt: Attempt, box: str) -> str:
+        done = await attempt.act(Click(ref=box, meaning=next(meanings)))
+        return str(done.text)
+
+    told = on_lists(
+        app,
+        tmp_path,
+        pages,
+        clicking,
+        contracts={MEANING: Contract(region="div#menu", part="label")},
+    )
+
+    assert told["outside-the-region"] == (
+        "click did not run: this check's subject binds only inside div#menu, and this "
+        "element is outside it"
+    )
+    assert told["in-one-of-two-copies"].startswith(
+        "click did not run: this element is repeated on the page, and no subject "
+        "contract in the project config covers this use, so no copy can be bound"
+    )
+    assert picks(app.seen) == []
+
+
+def test_a_box_outside_the_region_says_nothing_of_the_label_inside_it(
+    tmp_path: Path,
+) -> None:
+    subject = {
+        "semantic": "the subject",
+        "contract": {"region": "div#menu", "part": "label", "leaf": False},
+    }
+    # The click's target has the meaning, and so the contract, of the one it checks.
+    committed = fx.compiled(
+        [{"seq": 1, **click("own")}],
+        targets={
+            "own": {**subject, "locators": OLD},
+            "shown": {**subject, "locators": [css("label")]},
+        },
+        assertions=[
+            {
+                "id": "a1",
+                "expect_index": 0,
+                "check": "text_in_target",
+                "target": "shown",
+                "text": NEWEST.name,
+            }
+        ],
+    )
+
+    run = healed(
+        tmp_path,
+        rebinding("generic", NEWEST.name),
+        NO_TOOL,
+        NO_POINT,
+        script=committed,
+        spec_at=options_spec_at,
+        html=(
+            f'<main><h1>Products</h1><div><div id="menu"><label>{NEWEST.name}</label>'
+            '</div></div></main><div style="position: fixed; inset: 0"></div>'
+        ),
+        config=contract_config("div#menu", "label"),
+    )
+
+    refused = "no locator of the grammar finds the label element alone for an action"
+    assert f"rebind did not run: the subject: {refused}" in run.requests()[1]
+    # The subject contract refused the row, and not the label.
+    assert basis(run).said == FOUND_NONE
+
+
+def test_a_box_the_page_never_answers_for_is_refused_as_a_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unanswered(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(heal, "label_meant", unanswered, raising=False)
+    _, html = renamed(LOWEST)
+
+    run = heal_of(tmp_path, LOWEST, html, effect=False)
+
+    refused = f"rebind did not run: {NO_LABEL_GIVEN} alone for an action"
+    assert f"<results>\n{refused}\n</results>" in run.requests()[1]
+    assert run.document["outcome"] == "inconclusive"
