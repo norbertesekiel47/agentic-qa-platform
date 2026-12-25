@@ -773,9 +773,9 @@ LEFT: Final[dict[str, Later]] = {
     ),
     # The names are in one box and the controls in another, side by side.
     "a-pinned-column": orders(pinned),
-    # A row in a row: the named one, with no button now, in another, whose words
-    # are then its own and the named one's; and one of another tag or class in
-    # the named one.
+    # A row in a row: the named one in another, whose words are then its own and
+    # the named one's, with no button now, or with one in a box that has lost
+    # its words; and one of another tag or class in the named one.
     "the-named-row-in-another-row": (
         HELLO,
         page(
@@ -790,6 +790,25 @@ LEFT: Final[dict[str, Later]] = {
                 "hello world",
                 of("bob"),
                 comment("Alice", "thanks", ""),
+            ),
+            around=COMMENTS,
+        ),
+        "bob",
+    ),
+    "the-named-row-and-its-button-in-another-row": (
+        HELLO,
+        page(
+            comment("Alice", f"hello world {of('alice')}", ""),
+            comment("Bob", f"nice {of('bob')}", ""),
+            around=COMMENTS,
+        ),
+        "alice",
+        page(
+            comment(
+                "Bob",
+                f"hello world {of('bob')}",
+                "",
+                comment("Alice", f"thanks {of('alice')}", ""),
             ),
             around=COMMENTS,
         ),
