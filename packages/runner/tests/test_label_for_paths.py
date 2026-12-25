@@ -121,6 +121,8 @@ NEVER_WRITTEN: Final = (
     "x/a\n",
     "x/a\u00a0",
     "x/a\x00",
+    # One segment, which is no path.
+    "sort:asc",
     # An empty segment, or an empty part of one.
     "/x",
     "x/",
