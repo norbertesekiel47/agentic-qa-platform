@@ -15,6 +15,10 @@ curl -X POST 'http://127.0.0.1:4200/test-api/reset?fixture=seed'   # the same re
 docker compose down
 ```
 
+**It needs Docker Engine 28.0 or later.** The default network is `isolated`, which that version added: Docker's own machine gets no address on it, so Postgres, the backend and the storefront can't reach that machine's services. The gateway still can, through `edge`. Engine 27 refuses the setting.
+
+**Take a stack from before that setting down once first, with `docker compose down`.** With Compose 5.5.1, a plain `docker compose up -d --wait` over it recreates the network, but the storefront loses its name on it, and the gateway exits with `host not found in upstream "storefront"` (LAB_NOTES, 2026-12-25). `docker compose up -d --force-recreate --wait` works too, and the harness always switches that way.
+
 **Benchmark flags (ADR-0022).** Each planted change sits behind an opaque flag ID. Switch from the repository root with the harness, which recreates all four containers with `BENCH_FLAGS` set, and so resets the store. It then checks that the backend, the storefront and the served page all got exactly that list:
 
 ```bash
@@ -30,7 +34,16 @@ uv run python bench/harness/toggle.py medusa --smoke         # can a toggle chec
 
 The whole app is served from one origin, the `gateway` service. nginx sends `/store`, `/auth`, `/admin`, `/app`, `/hooks`, `/static` and `/test-api` to the backend, serves the product photos and the country flags at `/bench-media/`, and sends every other path to the storefront. Postgres, the backend and the storefront publish no port, and their network is `internal: true`, so their requests to outside hosts fail (*Verification*, below, says how far that was tested). Only the gateway joins a second network, to publish its port. Calls to `/store` need the publishable key (*Seeded data*, below) in an `x-publishable-api-key` header.
 
-The storefront runs as `node`, with no capability and no volume. It can write only `.next`, where Next.js keeps its caches, so recreating the stack empties them.
+**No container runs as root or keeps a Linux capability,** and none can gain one (`no-new-privileges`):
+
+| Container | User | Capabilities kept | What it can write |
+|---|---|---|---|
+| `postgres` | `postgres` | None. It starts as the user that its image would change to | Its data directory, a `tmpfs`; `/pristine`, the seeded copy that each start fills it from; and its socket's folder |
+| `backend` | `node` | None. It listens on port 9000 and reads its files | `temp/`, in its working directory. The running app leaves it empty: `seed/make-fixture.sh` runs a script from there |
+| `storefront` | `node` | None. It listens on port 8000 | `.next`, where Next.js keeps its caches |
+| `gateway` | `nginx` | None. Docker lets any user open port 80 | `/run`, for its pid file, and `/var/cache/nginx`, for its temporary files |
+
+Each can also write `/tmp`, and `node` its home folder, where the backend's Medusa keeps a small settings file. The storefront has no volume, so recreating the stack empties Next.js's caches. The gateway's kernel passes no packets on (`net.ipv4.ip_forward: 0`), because nginx only proxies. An upload through Medusa's admin API would fail, since `node` can't make the `static/` folder it goes to, and the seed has no admin who could send one.
 
 **`MEDUSA_BENCH_PROJECT` and `MEDUSA_BENCH_PORT` choose another Compose project and host port**, `medusa-bench` and 4200 by default, so two stacks can run side by side (bench/README.md). **The storefront's image is built for one port.** Next.js writes the backend's address, the store's own and the publishable key into the pages and scripts when the image is built, so another port or key needs another image. They are build arguments in `compose.yaml`. `flags.py` refuses a stack whose image was built for another origin.
 
@@ -182,7 +195,7 @@ Beside it:
 
 ## Verification
 
-`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, the storefront's privileges, where the flags and the stack's two variables go, what `bench-flags.sh` refuses, and that only the storefront's server loads `steady-clock.cjs`.
+`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, which services the host can reach, each container's user and privileges, the gateway's IP forwarding, the default network's mode, where the flags and the stack's two variables go, what `bench-flags.sh` refuses, and that only the storefront's server loads `steady-clock.cjs`.
 
 ```bash
 python3 verify.py medusa-bench       # the Compose project's name
@@ -192,7 +205,9 @@ python3 verify.py medusa-bench       # the Compose project's name
 - **Fake card:** a guest's checkout makes order number 2, and a declined card answers 4xx and makes no order.
 - **Reset:** after an order each time, two resets in place and two recreates give four byte-equal `pg_dump`s. An unknown fixture changes nothing. Ten resets in a row, two of them sent together, each leave the next store call working, and the backend never restarts.
 - **Seed**, each check on a freshly reset store: the search index's price range, XL's price, the promotion on a cart, and the customer's sign-in, address and order.
-- **No way out:** the storefront, the backend and Postgres reach the gateway, and their HTTP requests to two outside hosts fail. The host itself must reach both, or the check fails as unproven.
+- **No way out:** the storefront, the backend and Postgres reach the gateway, and their HTTP requests to two outside hosts fail. The host itself must reach both, or the check fails as unproven. Two more checks use a helper container as root with every right over the network (`NET_ADMIN`), which no container of the stack has:
+  - **Through the gateway:** with the gateway as its router, the helper gets an answer from the gateway and none from an outside address, and the gateway's kernel sends no packet on. The same probe must reach that address from the `edge` network, or the check is unproven.
+  - **Docker's own machine** answers the helper's ping on `edge`, or the check is unproven, and doesn't inside the network.
 
 `verify_browser.py` shops in the store with Playwright's Chromium, whose sandbox is on, so run it with the workspace's Python. It also places orders and recreates the containers. Name one or more checks to run only those:
 
@@ -273,13 +288,24 @@ Measured on 2026-12-24 with these commands, on the project medusa-066 at port 57
 
 **On a port other than 4200, set `MEDUSA_BENCH_PORT` for all five scripts.** `measure_second_load.py` opens the store there. The other four also recreate the containers, and without it Compose would move the stack to 4200.
 
-DNS, IPv6 and `host.docker.internal` fail from the backend and Postgres too: #379's security review tried them by hand. Nobody has tested whether code running as root in the backend can route through the gateway container, whose IP forwarding is on. #424 has that test.
+DNS, IPv6 and `host.docker.internal` fail from the backend and Postgres too: #379's security review tried them by hand.
+
+**The route through the gateway** was tested on 2026-12-25 at 09cb86ab, with Docker Engine 29.8.2 on macOS (#424). `verify.py`'s helper made the gateway its router and asked for `http://1.1.1.1/`, on four stacks:
+
+| The default network | The gateway's IP forwarding | Packets it sent on | An answer |
+|---|---|---|---|
+| Internal, as committed | Off, as committed | 0 | No |
+| Internal | On, as it was before #424 | 0 | No |
+| Not internal | On | 6 | Yes |
+| Not internal | Off | 0 | No |
+
+The third row's 6 packets are from a run in which the test threw the answer away, to see that `verify.py` also fails on packets that leave without one. So two things each close the route alone. Docker's rules for an internal network drop the packets before they reach the gateway, and a gateway with forwarding off drops those that do. The second counts on a host whose kernel doesn't show Docker's rules what two containers of one network send each other (`bridge-nf-call-iptables`). On this machine only the effect was seen: the two stacks with forwarding on differ in the network alone. In Docker's source it is a rule of the chain `DOCKER-INTERNAL`, which drops what an internal network sends to an address outside it. **On this Docker, `verify.py` therefore passes with forwarding on too,** and it's `test_medusa_stack.py` that keeps it off.
 
 The running database's dump differs from `seed/fixture.sql` in two lines only: the customer's password hash, and how `pg_dump` prints one partial index's condition after a restore (`IDX_workflow_execution_updated_at_retention_time`). The index is the same.
 
 ### Upstream's test suites
 
-The starter ships a Jest configuration and no test files. Run in the backend's container on 2026-12-22 with `docker compose run --rm --no-deps -e NODE_ENV=test -w /repo/apps/backend backend pnpm <script>`:
+The starter ships a Jest configuration and no test files. Run in the backend's container on 2026-12-25, at 09cb86ab, with `docker compose run --rm --no-deps --user root -e NODE_ENV=test -w /repo/apps/backend backend pnpm <script>`:
 
 | Script | Exit code | Message |
 |---|---|---|
@@ -287,7 +313,7 @@ The starter ships a Jest configuration and no test files. Run in the backend's c
 | `test:integration:http` | 1 | `No tests found, exiting with code 1` |
 | `test:integration:modules` | 1 | `No tests found, exiting with code 1` |
 
-The storefront ships no test script and no test file. On 2026-12-23, `docker compose run --rm --no-deps --user root storefront pnpm run test` exited 1 with `ERR_PNPM_NO_SCRIPT  Missing script: test`. pnpm needs root there: it is cached for root only, and the network has no way out to fetch it again.
+The storefront ships no test script and no test file. On 2026-12-23, `docker compose run --rm --no-deps --user root storefront pnpm run test` exited 1 with `ERR_PNPM_NO_SCRIPT  Missing script: test`. pnpm needs root in both containers: it is cached for root only, and the network has no way out to fetch it again.
 
 ## Updating upstream
 

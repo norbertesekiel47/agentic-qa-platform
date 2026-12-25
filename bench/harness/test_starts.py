@@ -78,7 +78,9 @@ TYPED: Final = {
     "is it here": "git show <commit>:<path> | cmp - <path>",
     "keep the other": "mv <path> <copy>/",
     "bring one back": "git show <commit>:<path> > <path>",
-    "is it an entry": "git rev-list --no-walk --min-parents=2 <commit>",
+    "is it an entry": (
+        "git -c core.commitGraph=false rev-list --no-walk --min-parents=2 <commit>"
+    ),
     "the last line's": "tail -n 1 .git/logs/refs/stash | cut -d ' ' -f 2",
     "delete the ref": "rm .git/refs/stash",
     "delete the packed ref": "sed -i.bak '/ refs\\/stash$/d' .git/packed-refs",
@@ -1175,6 +1177,31 @@ class RepairTests(ElsewhereTestCase):
                 self.assertEqual(len(self.types("find the records")), 1)
                 self.looks()
                 self.back()
+
+    def test_a_lost_commit_that_a_commit_graph_holds_is_no_entry(self) -> None:
+        """Git can answer from the graph, without the commit."""
+        whole, lost = self.other("fake"), self.hide()
+        self.repo.git("commit-graph", "write", "--reachable")
+        graph = self.root / ".git/objects/info/commit-graph"
+        self.assertIn(bytes.fromhex(lost), graph.read_bytes())
+        self.destroys(lost)
+        ones = (whole, lost, f"{whole}^2")
+        shown = [self.types("is it an entry", commit=one) for one in ones]
+        self.assertEqual(shown, [[whole], [], []])
+
+    def test_a_leftover_partial_is_not_a_record_that_is_here(self) -> None:
+        """Step 9's `git hash-object`, which is typed from its sentence."""
+        text = (manifest.REPO_ROOT / "bench/README.md").read_text()
+        (here,) = re.findall(r"`(git hash-object [^`]*)`", text)
+        path = self.put(self.head())
+        self.repo.git("hash-object", "-w", str(path))
+        path.rename(path.with_name(f"{path.name}.fake{starts.PARTIAL}"))
+        lost = self.types("find the records")
+        self.assertEqual([len(lost), self.repo.shell(here)], [1, []])
+        self.cleans()
+        self.looks()
+        self.back()
+        self.assertEqual(self.repo.shell(here), lost)
 
     def test_no_record_is_written_over_for_good(self) -> None:
         """Each lost entry holds a record of its own, all of one name, and one more is
