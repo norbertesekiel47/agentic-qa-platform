@@ -158,6 +158,9 @@ RESTORE = """({plan, scroll}) => {
     // A node's property by its prototypes' own: an element that the page names
     // for it stands in for a document's or a form's.
     const own = (node, name) => Reflect.get(Object.getPrototypeOf(node), name, node);
+    // A CDATA section, which only an XML document holds, is drawn as text too.
+    const isText = (node) =>
+        [Node.TEXT_NODE, Node.CDATA_SECTION_NODE].includes(own(node, "nodeType"));
     const walk = (document, plan, choosing) => {
         // The rest of it would come after the walk.
         if (own(document, "readyState") !== "complete") return false;
@@ -167,7 +170,7 @@ RESTORE = """({plan, scroll}) => {
         // `owner`: the kind of an option in `node`, as `_plan` gives it.
         const visit = (node, owner) => {
             visited.add(node);
-            if (own(node, "nodeType") === Node.TEXT_NODE) texts.push(node);
+            if (isText(node)) texts.push(node);
             if (own(node, "nodeType") === Node.ELEMENT_NODE) {
                 const name = own(node, "localName").toLowerCase();
                 if (name === "noscript") return node.remove();
@@ -214,7 +217,7 @@ RESTORE = """({plan, scroll}) => {
         // holds itself while it shows others.
         const rest = (node) => {
             if (!visited.has(node)) {
-                if (own(node, "nodeType") === Node.TEXT_NODE) left.push(node);
+                if (isText(node)) left.push(node);
                 if (own(node, "hasAttribute")?.call(node, "contenteditable")) {
                     emptied.push(node);
                 }
