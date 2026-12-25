@@ -20,7 +20,8 @@ a snapshot, which the page can't steer:
   that cut markup is caught, and the field values and text it then shows
   are scanned again before that page is captured. A render that navigates,
   as a page's `<meta>` refresh makes one without a script, gives no picture
-  (#452).
+  (#452). Neither does one that draws a document the checks didn't reach,
+  such as one in an `<object>` or an `<embed>` (#499).
 The render has no canvas, web fonts, adopted style sheets, shadow-root
 `<style>`, inner scroll or element with a `hidden` attribute, and a value
 the page draws into an image is drawn there too (ADR-0034's residuals).
@@ -47,7 +48,7 @@ from itertools import chain
 from typing import Annotated, NotRequired, TypedDict, cast
 from urllib.parse import urldefrag, urlsplit
 
-from playwright.async_api import CDPSession, Error, Page, Route
+from playwright.async_api import CDPSession, Error, Frame, Page, Route
 from pydantic import AfterValidator, Base64Bytes, TypeAdapter, ValidationError
 
 from aqa_runner import ocr
@@ -141,14 +142,19 @@ _SHADOW = re.compile(r'<template shadowmode="(?:open|closed)"')
 # with a `contenteditable` attribute are the snapshot's, in order, and gives
 # each field its value or its checked state and each option its chosen
 # state; walks again, without choosing, since a choice can copy an option's
-# content; hides each frame it can't reach; empties each such element and
-# every editing host; checks each option's chosen state, and that no select
-# shows a copy of an editable option; and scrolls to the live page's place.
-# Null when they don't match; otherwise the values of the fields and the
-# text left.
+# content; marks each frame whose document it walks, for DRAWN, and hides
+# each it can't reach; empties each such element and every editing host;
+# checks each option's chosen state, and that no select shows a copy of an
+# editable option; and scrolls to the live page's place. Null when they don't
+# match, or a document is still loading; otherwise the values of the fields and
+# the text left.
 RESTORE = """({plan, scroll}) => {
     const fields = [], texts = [], emptied = [], chosen = [], copies = [];
     const walk = (document, plan, choosing) => {
+        // The rest of it would come after the walk. By the prototype's own, as
+        // an element that the page names `readyState` stands in for it.
+        const ready = Object.getOwnPropertyDescriptor(Document.prototype, "readyState");
+        if (ready.get.call(document) !== "complete") return false;
         const kinds = [], inputs = [], frames = [], options = [];
         let selects = 0;
         // `owner`: the kind of an option in `node`, as `_plan` gives it.
@@ -216,6 +222,7 @@ RESTORE = """({plan, scroll}) => {
         fields.push(...inputs);
         return frames.every((frame, i) => {
             const inner = frame.contentDocument;
+            frame.walked = inner !== null;
             if (inner) return walk(inner, plan ? plan.frames[i] : null, choosing);
             // On an opaque origin (sandboxed): nothing in it can be checked
             // or emptied, so it isn't shown.
@@ -250,6 +257,38 @@ RESTORE = """({plan, scroll}) => {
 DROP = """(dropped) => {
     for (const place of dropped) renderedFields[place].value = "";
 }"""
+
+# Whether RESTORE walked a frame's document, and whether the picture draws the
+# frame's element, in a document that it draws or not (`around`). For a picture
+# with `animations="disabled"`, Playwright fast-forwards finite animations and
+# transitions to their end and cancels endless ones, so the script does that
+# first, in the document and each shadow root around the element:
+# https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
+# It climbs by the prototypes' own (LAB_NOTES, 2026-10-08): an element that the
+# page names `host`, or a form's control named `parentNode`, stands in for that
+# property.
+DRAWN = """(owner, around) => {
+    const own = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name);
+    const slot = own(Element, "assignedSlot").get, parent = own(Node, "parentNode").get;
+    let node = owner;
+    while (node) {
+        if (node instanceof Element) {
+            node = slot.call(node) ?? parent.call(node);
+            continue;
+        }
+        const root = node instanceof ShadowRoot ? ShadowRoot : Document;
+        for (const animation of own(root, "getAnimations").value.call(node)) {
+            if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
+            else animation.cancel();
+        }
+        node = root === ShadowRoot ? node.host : null;
+    }
+    const drawn = around && owner.checkVisibility({visibilityProperty: true});
+    return [owner.walked === true, drawn];
+}"""
+
+# Empties a document, whatever its page names `replaceChildren`.
+EMPTY = "() => Document.prototype.replaceChildren.call(document)"
 
 _CAPTURED = object()
 
@@ -444,9 +483,11 @@ async def take_screenshot(
     in an encoding Python can't decode; a part spells a bound value after
     the scrub; an element is editable in a way the snapshot doesn't hold;
     or the render's fields, frames, options and editable elements don't
-    match the snapshot's, it shows a copy of an editable option's content,
-    it spells a bound value, or it, or a frame in it, navigates before its
-    picture is taken, or just after (#452). In a run that binds a secret, it
+    match the snapshot's, a document in it is still loading, it shows a
+    copy of an editable option's content, it draws a document that wasn't
+    scrubbed, such as one in an `<object>` or an `<embed>` (#499), it spells
+    a bound value, or it, or a frame in it, navigates before its picture is
+    taken, or just after (#452). In a run that binds a secret, it
     is withheld too when the image's text, as OCR reads it, spells a bound
     value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over `OCR_SECONDS` to
     read, or when the OCR engine raises, a missing model file included
@@ -912,6 +953,7 @@ async def _render(
                 "the snapshot's fields, frames, options and editable elements "
                 "don't match its render's"
             )
+        unwalked = await _unwalked(page)
         # What the render's parser and fields made of the scrubbed text: text
         # an element splits, which its text joins, or a newline a text field
         # takes out, can join a value. A NUL it drops is a gap, which the
@@ -936,6 +978,12 @@ async def _render(
             async with _devtools(page) as devtools:
                 read = await _text_read(page, devtools)
             await asyncio.to_thread(_require_clean, *read, session.redactor)
+        # An SVG's own animation can still draw one of these, and a shadow
+        # root's sheet beats any style that would hide it. The text check reads
+        # them first. Innermost first, since emptying a document takes the
+        # frames in it out.
+        for frame in reversed(unwalked):
+            await frame.evaluate(EMPTY)
         # In CSS pixels, as the live page's capture is.
         png = await page.screenshot(
             type="png", animations="disabled", caret="hide", scale="css"
@@ -954,6 +1002,30 @@ async def _render(
         return png
     finally:
         await context.close()
+
+
+async def _unwalked(page: Page) -> list[Frame]:
+    """The render's frames whose documents RESTORE didn't walk, whatever
+    element holds each, when it draws none of them: otherwise its picture is
+    withheld. The browser lists every document's frame, each after the one
+    around it. An error here withholds the picture too, as any of the render's
+    does."""
+    # Not by `child_frames`, which keep the frames that are gone.
+    drawn: dict[Frame | None, bool] = {page.main_frame: True}
+    unwalked: list[Frame] = []
+    for frame in page.frames[1:]:
+        owner = await frame.frame_element()
+        # In a parent that isn't listed, it counts as drawn.
+        around = drawn.get(frame.parent_frame, True)
+        walked, drawn[frame] = await owner.evaluate(DRAWN, around)
+        if walked:
+            continue
+        if drawn[frame]:
+            raise ScreenshotWithheldError(
+                "the render shows a document that wasn't scrubbed"
+            )
+        unwalked.append(frame)
+    return unwalked
 
 
 async def _answer(parts: _Parts, route: Route) -> None:

@@ -8,9 +8,9 @@ page text or anything that the verifier said, because each field is copied by na
 none of those is named."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import MAX_PREC, Decimal, localcontext
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 import metrics
 import run_report
@@ -44,9 +44,16 @@ NOTES: Final = (
     ),
 )
 
-# Why the command stopped. Two of them only a verified run has: a verifier call got no
-# response, so nobody priced what it may cost; and a response of a role, a mode or a
-# model that the plan doesn't name.
+# In every report, beside how many such calls there were.
+UNPRICED: Final = (
+    "A call counted here was sent to the verifier's model and has no priced response. "
+    "The provider may have billed it, and it is in no amount here."
+)
+
+# Why the command stopped. Two of them only a verified run has: a verifier call has no
+# priced response, whether it was lost or its response can't be priced, so nobody knows
+# what it may cost (#486); and a response of a role, a mode or a model that the plan
+# doesn't name.
 type Why = run_report.Why | Literal["no_response", "unplanned_call"]
 
 
@@ -103,20 +110,36 @@ def plan_document(
     }
 
 
+class Unpriced(NamedTuple):
+    """How many verifier calls have no priced response, and the number of the one run
+    that they are of: the command stops after the first run that has any."""
+
+    calls: int = 0
+    run: int | None = None
+
+
+def lost(unpriced: int, stops: Sequence[Stop]) -> bool:
+    """Whether a verifier call of a run has no priced response, as the count of them or
+    the verifier's own `stops` say. The verifier doesn't see each such call fail."""
+    return unpriced > 0 or any(stop.outcome == "no_response" for stop in stops)
+
+
 def spend_fault(
     plan: Mapping[str, Any],
     calls: Sequence[CostRecord],
     stops: Sequence[Stop],
     stated: object,
+    unpriced: int,
 ) -> Why | None:
     """Why the command can't go on after a run, None when it can. `calls` are the run's
-    priced responses, `stops` its verifier's own, and `stated` what its document says
-    that it cost.
+    priced responses, `stops` its verifier's own, `stated` what its document says that
+    it cost, and `unpriced` how many of the calls it sent have no priced response.
 
-    A call that got no response comes first: only it says that the provider may bill
-    what nobody priced. The run's outcome isn't asked, since another ending can hide
-    that. A cost line that isn't on disk is no fault: its response is in `calls`."""
-    if any(stop.outcome == "no_response" for stop in stops):
+    `no_response` comes first: a verifier call has no priced response (`lost`), and only
+    that says that the provider may bill what nobody priced. The run's outcome isn't
+    asked, since another ending can hide it. A cost line that isn't on disk is no fault:
+    its response is in `calls`."""
+    if lost(unpriced, stops):
         return "no_response"
     verifier = plan["models"]["verifier"]
     named = (verifier["model"], verifier["fallback"])
@@ -155,9 +178,11 @@ def table(found: Scores, receipts: Sequence[Mapping[str, Any]]) -> Json:
 @dataclass
 class Progress(run_report.Progress):
     """What has happened since the plan. `table` is a full run's, once every planned run
-    has ended and been scored. `scores` stays None."""
+    has ended and been scored. `unpriced` counts the run under way too. `scores` stays
+    None."""
 
     table: Json | None = None
+    unpriced: Unpriced = field(default_factory=Unpriced)
 
     def stop(self, why: Why) -> None:
         """Note why the command ends here: its first reason, and none once completed."""
@@ -174,6 +199,7 @@ def report_document(plan: Json, progress: Progress) -> Json:
     measured = run_report.exit_code(progress) == 0
     return report | {
         "spent_usd": exact(progress.spent),
+        "unpriced": progress.unpriced._asdict() | {"note": UNPRICED},
         "table": progress.table if measured else None,
         "notes": list(NOTES),
     }

@@ -16,7 +16,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
-from itertools import islice
+from itertools import islice, product, takewhile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, Final, Literal, NamedTuple, cast
@@ -32,6 +32,10 @@ HARNESS = Path(__file__).parent
 REF, LOG = Path(".git/refs/stash"), Path(".git/logs/refs/stash")
 PACKED = Path(".git/packed-refs")
 UNREAD = "refs/stash: Git can't read all of its entries"
+# A branch with a start record that HEAD lacks, and what is said of it.
+OTHER = "refs/heads/other"
+UNMERGED = f"{OTHER}: it has a start record that HEAD doesn't, so merge it first"
+TOOL = "refs/tool/keep"
 # What the guard says next, once it has nothing to say about records elsewhere.
 NOTHING = f"{manifest.SPLIT_HASH}: not committed"
 PLAN: dict[str, Any] = {
@@ -50,6 +54,7 @@ TYPED: Final = {
     "copy the ref": "cp .git/refs/stash <copy>/ref",
     "copy the log": "cp .git/logs/refs/stash <copy>/log",
     "copy the packed refs": "cp .git/packed-refs <copy>/packed-refs",
+    "copy the records": "cp -R bench/results/starts <copy>/starts",
     "show the unreadable": (
         "grep -avE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' "
         "<copy>/log | cat -v"
@@ -80,6 +85,16 @@ TYPED: Final = {
     "store it": "git stash store <commit>",
     "what is listed": "git rev-list -g refs/stash",
     "what is in the log": "cut -d ' ' -f 2 .git/logs/refs/stash",
+    "find the records": (
+        "git cat-file --batch-all-objects "
+        "--batch-check='%(objecttype) %(objectsize) %(objectname)' | "
+        "awk '$1 == \"blob\" && $2 < 4000 {print $3}' | "
+        'while read -r id; do git cat-file blob "$id" | '
+        'grep -q \'^  "started_at": "\' && echo "$id"; done'
+    ),
+    "show a record": "git cat-file blob <id> | tee <copy>/<id>",
+    "put it in place": "mkdir -p bench/results/starts && cp -n <copy>/<id> <path>",
+    "is it in place": "cmp <copy>/<id> <path>",
     "move an empty object": "mv .git/objects/<object> <copy>/",
     "take its line out": (
         "sed '/^[0-9a-f]* <commit> /d' .git/logs/refs/stash > <copy>/left && "
@@ -598,6 +613,277 @@ class AutostashTests(ElsewhereTestCase):
         self.assertEqual(path.read_bytes(), self.head().content)
 
 
+class Torn(NamedTuple):
+    """What a power cut left of the branch `other` beside its emptied file: `last` of
+    the last line of its log, which puts `back` the tip, the record's own commit, an
+    older one or none. There are `later` commits on top of the record's. The branch
+    `moved` away and back, the tip's `tree` is empty, or a `tool`'s ref names the tip."""
+
+    last: Callable[[bytes], bytes]
+    later: int = 0
+    moved: bool = False
+    tree: bool = False
+    tool: bool = False
+    back: Literal["tip", "record", "older"] | None = None
+
+
+class BrokenRefTests(ElsewhereTestCase):
+    """A file among Git's refs that Git leaves out of its own list, with a warning at
+    most: what a power cut can make of a branch's, and any other."""
+
+    def unread(self, ref: str) -> str:
+        return (
+            f"{ref}: this file isn't a ref that Git can read, so put it right first "
+            "(bench/README.md says how)"
+        )
+
+    def branch(self, *, packed: bool = False) -> tuple[Path, str]:
+        """The file and the commit of a branch that has a start record and HEAD
+        doesn't. With `packed`, `packed-refs` has an older line for it."""
+        self.fresh()
+        self.repo.git("branch", "other")
+        if packed:
+            self.repo.git("pack-refs", "--all")
+        self.repo.git("checkout", "-q", "other")
+        self.put(self.head())
+        commit = self.repo.commit()
+        self.repo.git("checkout", "-q", "-")
+        self.assertEqual(self.said(), UNMERGED)
+        return self.root / ".git" / OTHER, commit
+
+    def test_a_damaged_branch_is_refused_until_it_is_put_right(self) -> None:
+        """The way out is the one of bench/README.md, *The test split*, refusal 5."""
+        cases: dict[str, Callable[[bytes], bytes]] = {
+            "empty": lambda _: b"",
+            "all NULs": lambda whole: b"\0" * len(whole),
+            "cut short": lambda whole: whole[:20],
+        }
+        for packed in (False, True):
+            for name, left in cases.items():
+                with self.subTest(name, packed=packed):
+                    file, commit = self.branch(packed=packed)
+                    file.write_bytes(left(file.read_bytes()))
+                    self.assertEqual(self.said(), self.unread(OTHER))
+                    log = (self.root / ".git/logs" / OTHER).read_text()
+                    last = log.splitlines()[-1].split()[1]
+                    self.assertEqual(last, commit)
+                    file.unlink()
+                    self.repo.git("update-ref", OTHER, last)
+                    self.assertEqual(self.said(), UNMERGED)
+
+    def test_the_look_finds_the_record_whatever_leads_to_it(self) -> None:
+        """Step 9's first command, typed before the damaged file is deleted, as the
+        same bullet says. Without it, the guard passes unless the log has the commit."""
+
+        def nuls(line: bytes) -> bytes:
+            return b"\0" * len(line)
+
+        look = TYPED["find the records"]
+        self.assertIn(look, (manifest.REPO_ROOT / "bench/README.md").read_text())
+        cases = {
+            "the last line whole": Torn(lambda line: line, back="tip"),
+            "the last line lost": Torn(lambda _: b"", back="older"),
+            "a last line of NULs": Torn(nuls),
+            "lost, a later commit on top": Torn(lambda _: b"", 1, back="record"),
+            "NULs, a later commit on top": Torn(nuls, 1),
+            "lost, moved away and back": Torn(lambda _: b"", moved=True, back="older"),
+            "the later commit's root tree empty": Torn(nuls, 1, tree=True),
+            "a ref of another kind": Torn(nuls, tool=True),
+        }
+        for (name, torn), short in product(cases.items(), (False, True)):
+            with self.subTest(name, short=short):
+                file, record = self.branch()
+                path = f"{STARTS.as_posix()}/{self.head().name}"
+                blob = self.repo.git("rev-parse", f"{record}:{path}").strip()
+                tip = self.tears(torn, record, short=short)
+                # It is the state that its name says.
+                self.assertEqual(self.said(), self.unread(OTHER))
+                heads = (self.root / ".git/logs/HEAD").read_text()
+                self.assertEqual([record in heads, tip in heads], [not short] * 2)
+                log = (self.root / ".git/logs" / OTHER).read_bytes()
+                named = torn.back == "tip" or torn.later > 0 or torn.moved
+                self.assertEqual(record.encode() in log, named)
+                last = log.splitlines()[-1]
+                back = last.decode().split(" ")[1] if last.strip(b"\0") else None
+                commits = {"tip": tip, "record": record, "older": self.repo.head}
+                self.assertEqual(back, torn.back and commits[torn.back])
+                leads = f"git for-each-ref --format='%(refname)' --contains {record}"
+                self.assertEqual(self.repo.shell(leads), [TOOL] * torn.tool)
+                whole = self.repo.shell(f"git cat-file -t {tip}^{{tree}}")
+                self.assertEqual(whole, ["tree"] * (not torn.tree))
+
+                self.assertEqual(self.repo.shell(look), [blob])
+                file.unlink()
+                if back is not None:
+                    self.repo.git("update-ref", OTHER, back)
+                kept = torn.back in ("tip", "record")
+                self.assertEqual(self.said(), UNMERGED if kept else NOTHING)
+
+    def tears(self, torn: Torn, record: str, *, short: bool) -> str:
+        """The tip of the branch, once `torn` is what is left of it. With `short`,
+        `HEAD`'s log ends before the record's commit."""
+        tip = record
+        for _ in range(torn.later):
+            self.repo.git("checkout", "-q", "other")
+            (self.root / "later.txt").write_text("fake")
+            tip = self.repo.commit()
+            self.repo.git("checkout", "-q", "-")
+        for commit in (self.repo.head, tip) if torn.moved else ():
+            self.repo.git("update-ref", OTHER, commit)
+        if torn.tool:
+            self.repo.git("update-ref", TOOL, tip)
+        tree = self.repo.git("rev-parse", f"{tip}^{{tree}}").strip()
+        log, heads = (self.root / ".git/logs" / ref for ref in (OTHER, "HEAD"))
+        *lines, last = log.read_bytes().splitlines(keepends=True)
+        log.write_bytes(b"".join([*lines, torn.last(last)]))
+        if short:
+            lines = heads.read_bytes().splitlines(keepends=True)
+            before = takewhile(lambda line: record.encode() not in line, lines)
+            heads.write_bytes(b"".join(before))
+        if torn.tree:
+            place = self.root / ".git/objects" / tree[:2] / tree[2:]
+            place.unlink()
+            place.write_bytes(b"")
+        (self.root / ".git" / OTHER).write_bytes(b"")
+        return tip
+
+    def test_the_largest_record_is_under_the_looks_limit(self) -> None:
+        most = {"reason": "\U0001f600" * starts.MAX_REASON, "commit": "c" * 64}
+        largest = self.head(number=999).model_copy(update=most)
+        (limit,) = re.findall(r"\$2 < (\d+) ", TYPED["find the records"])
+        self.assertLess(len(largest.content), int(limit))
+
+    def test_a_damaged_branch_that_is_checked_out_ends_the_command(self) -> None:
+        """There is no HEAD then. The way out is the same."""
+        file, commit = self.branch()
+        self.repo.git("checkout", "-q", "other")
+        file.write_bytes(b"")
+        with self.assertRaises(subprocess.CalledProcessError):
+            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+        file.unlink()
+        self.repo.git("update-ref", OTHER, commit)
+        self.assertEqual(self.said(), NOTHING)
+
+    def test_a_checked_out_branch_with_no_commit_left_costs_no_file(self) -> None:
+        """The bullet's own command. A plain `git checkout` refuses a changed file."""
+        file, _ = self.branch()
+        self.repo.git("branch", "-M", "main")
+        self.repo.git("checkout", "-q", "other")
+        (self.root / ".gitignore").write_text("fake")
+        self.repo.commit()
+        file.unlink()
+        text = (manifest.REPO_ROOT / "bench/README.md").read_text()
+        (off,) = re.findall(r"`(git symbolic-ref [^`]*)`", text)
+        self.repo.shell("git checkout main", off)
+        self.assertEqual(self.repo.git("rev-parse", "HEAD").strip(), self.repo.head)
+        self.assertEqual((self.root / ".gitignore").read_text(), "fake")
+        path = self.folder / self.head().name
+        self.assertEqual(path.read_bytes(), self.head().content)
+
+    def test_a_tag_and_a_remote_tracking_branch_are_put_right_by_a_fetch(self) -> None:
+        """A tag has no log. The branch has an older line in `packed-refs`, and
+        `origin/HEAD` names it, so Git leaves that out as well."""
+        origin, self.repo = self.repo, Repo(self)
+        self.root = self.repo.root
+        self.repo.git("remote", "add", "origin", str(origin.root))
+        self.repo.git("fetch", "-q")
+        self.repo.git("pack-refs", "--all")
+        self.put(self.head(), root=origin.root)
+        commit = origin.commit()
+        origin.git("tag", "v1")
+        self.repo.git("fetch", "-q")
+        name = origin.git("branch", "--show-current").strip()
+        self.repo.git("remote", "set-head", "origin", name)
+        for ref in (f"refs/remotes/origin/{name}", "refs/tags/v1"):
+            with self.subTest(ref):
+                file = self.root / ".git" / ref
+                file.write_bytes(b"")
+                self.assertEqual(self.said(), self.unread(ref))
+                file.unlink()
+                self.repo.git("fetch", "-q", "--tags")
+                self.assertEqual(self.repo.git("rev-parse", ref).strip(), commit)
+                self.assertRegex(self.said(), "^refs/remotes/.* so merge it first$")
+
+    def test_it_is_refused_from_a_linked_worktree_too(self) -> None:
+        file, _ = self.branch()
+        self.root = self.worktree()
+        file.write_bytes(b"")
+        self.assertEqual(self.said(), self.unread(OTHER))
+        file.unlink()
+        self.assertEqual(self.said(), NOTHING)
+
+    def test_any_other_file_there_is_refused_by_its_name(self) -> None:
+        gone = "ref: refs/remotes/origin/gone\n"
+        for name, (content, shown) in {
+            "tags/v1": ("", "refs/tags/v1"),
+            "heads/other.lock": ("", "refs/heads/other.lock"),
+            "heads/.DS_Store": ("fake", "refs/heads/.DS_Store"),
+            "remotes/origin/HEAD": (gone, "refs/remotes/origin/HEAD"),
+            "heads/two/deep": ("", "refs/heads/two/deep"),
+            "heads/whole 2": (f"{self.repo.head}\n", "'refs/heads/whole 2'"),
+            "heads/x\u009b2J": ("", r"'refs/heads/x\x9b2J'"),
+        }.items():
+            with self.subTest(shown):
+                file = self.root / ".git/refs" / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content)
+                self.assertEqual(self.said(), self.unread(shown))
+                file.unlink()
+                # A folder that this leaves empty is no ref and no file.
+                self.assertEqual(self.said(), NOTHING)
+
+    def test_one_behind_a_linked_folder_is_refused(self) -> None:
+        """Git follows the link, and leaves the file out as it does any other."""
+        elsewhere = self.root / ".scratch/elsewhere"
+        elsewhere.mkdir(parents=True)
+        (elsewhere / "whole").write_text(f"{self.repo.head}\n")
+        (self.root / ".git/refs/heads/linked").symlink_to(elsewhere)
+        self.assertEqual(self.said(), NOTHING)
+        (elsewhere / "broken").write_bytes(b"")
+        self.assertEqual(self.said(), self.unread("refs/heads/linked/broken"))
+
+    def test_it_comes_after_heads_own_records_and_before_any_refs(self) -> None:
+        self.branch()
+        (self.root / ".git/refs/tags/v1").write_bytes(b"")
+        self.assertEqual(self.said(), self.unread("refs/tags/v1"))
+        path = self.put(self.head("shop"))
+        self.repo.commit()
+        path.unlink()
+        self.assertRegex(self.said(), "^HEAD: its start record ")
+
+    def test_what_still_passes(self) -> None:
+        """The lost branches that bench/README.md, *What the guard can't see*, names."""
+        for packed in (False, True):
+            with self.subTest("the file is gone", packed=packed):
+                file, _ = self.branch(packed=packed)
+                file.unlink()
+                self.assertEqual(self.said(), NOTHING)
+        with self.subTest("an emptied packed-refs"):
+            self.branch()
+            self.repo.git("pack-refs", "--all")
+            # HEAD's own branch has a file again.
+            self.repo.commit()
+            self.assertEqual(self.said(), UNMERGED)
+            (self.root / PACKED).write_bytes(b"")
+            self.assertEqual(self.said(), NOTHING)
+
+    def test_a_damaged_reftable_still_passes_from_a_linked_worktree(self) -> None:
+        """The README names this too. `refs/heads` is then a file and no folder."""
+        inner = ".scratch/inner"
+        self.repo.git("init", "-q", "--ref-format=reftable", inner)
+        self.repo.root = self.root = self.root / inner
+        self.repo.head = self.repo.commit()
+        self.repo.git("checkout", "-q", "-b", "other")
+        self.put(self.head(), root=self.root)
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "-")
+        tables = self.root / ".git/reftable/tables.list"
+        self.root = self.worktree()
+        self.assertEqual(self.said(), UNMERGED)
+        tables.write_bytes(b"")
+        self.assertEqual(self.said(), NOTHING)
+
+
 class Damage(NamedTuple):
     """What is left of a stash's log and ref, the ref whole unless it is given. The
     record's entry has `older` entries below it and `newer` ones above, and one more
@@ -614,7 +900,8 @@ class Damage(NamedTuple):
 class Lost(NamedTuple):
     """An entry that holds the record and whose own commit is missing. `error` is what
     `git fsck` then says of the commit. The entry's line in the log and the ref are
-    there unless they are lost too. `rival` is another record of that name on disk."""
+    there unless they are lost too. `rival` is another record of that name on disk.
+    With `tree` its commit of untracked files is missing too, which leaves their tree."""
 
     error: str | None
     older: int = 0
@@ -623,6 +910,7 @@ class Lost(NamedTuple):
     line: bool = True
     ref: bool = True
     rival: bool = False
+    tree: bool = False
 
 
 class RepairTests(ElsewhereTestCase):
@@ -639,13 +927,20 @@ class RepairTests(ElsewhereTestCase):
         self.assertEqual(lines, list(TYPED.values()))
 
     def types(self, step: str, **names: str) -> list[str]:
-        """What the command of a step prints."""
-        command = TYPED[step].replace("<copy>", f".scratch/stash-{self.copies}")
-        for name, value in names.items():
+        """What the command of a step prints. `<copy>` is the last one that was made,
+        unless `names` has another."""
+        command = TYPED[step]
+        for name, value in ({"copy": self.copy} | names).items():
             command = command.replace(f"<{name}>", value)
-        # `cmp` says some differences on stderr, which a terminal shows too.
-        seen = " 2>&1" if step == "is it here" else ""
+        # `cmp` says some differences on stderr, and `cp` its errors, which a terminal
+        # shows too.
+        both = ("is it here", "is it in place", "copy the records")
+        seen = " 2>&1" if step in both else ""
         return self.repo.shell(TYPED["read bytes"], command + seen)
+
+    @property
+    def copy(self) -> str:
+        return f".scratch/stash-{self.copies}"
 
     def cleans(self) -> None:
         """Steps 2 and 3."""
@@ -653,6 +948,7 @@ class RepairTests(ElsewhereTestCase):
         for step in ("make a copy", "copy the ref", "copy the log"):
             self.types(step)
         self.types("copy the packed refs")
+        self.types("copy the records")
         if (self.root / LOG).exists():
             before, shown = self.lines(), self.types("show the unreadable")
             self.types("clean the log")
@@ -690,6 +986,19 @@ class RepairTests(ElsewhereTestCase):
             yield
         wanted = {*noted, *self.types("what is in the log")}
         self.assertLessEqual(wanted, set(self.types("what is listed")))
+
+    def looks(self) -> None:
+        """Step 9, for each record that it finds. A name that is taken stays so."""
+        for one in self.types("find the records"):
+            shown = "\n".join(self.types("show a record", id=one))
+            found = StartRecord.model_validate_json(shown)
+            path = (STARTS / found.name).as_posix()
+            place = self.root / path
+            wanted = place.read_bytes() if place.exists() else found.content
+            self.types("put it in place", id=one, path=path)
+            self.assertEqual(place.read_bytes(), wanted)
+            other = self.types("is it in place", id=one, path=path)
+            self.assertEqual(other == [], wanted == found.content)
 
     def repairs(self) -> Iterator[None]:
         """Every step, stopping also once the log is clean."""
@@ -837,6 +1146,98 @@ class RepairTests(ElsewhereTestCase):
                         (self.root / kept).read_bytes(), self.rival.content
                     )
 
+    def test_a_record_that_only_a_tree_still_holds_comes_back(self) -> None:
+        """Steps 1 to 8 don't find it, and the guard passes all the same. Step 9 finds
+        it alone, and not a small file that quotes the command."""
+        cases = {
+            "the ref and the line whole": Lost("invalid reflog entry", older=1),
+            "the line lost": Lost("invalid sha1 pointer", older=1, line=False),
+            "both lost": Lost(None, older=1, line=False, ref=False),
+        }
+        for name, lost in cases.items():
+            with self.subTest(name):
+                others, record = self.loses(lost._replace(tree=True))
+                quote = self.root / ".scratch/quote"
+                quote.parent.mkdir()
+                quote.write_text(TYPED["find the records"])
+                self.repo.git("hash-object", "-w", str(quote))
+                self.cleans()
+                found = self.repo.shell("LC_ALL=C git fsck --no-progress 2>&1")
+                if lost.error is not None:
+                    self.assertIn(f"error: refs/stash: {lost.error} {record}", found)
+                if lost.line:
+                    self.types("take its line out", commit=record)
+                for _ in self.stores():
+                    pass
+                self.assertEqual(set(self.types("what is listed")), set(others))
+                self.assertFalse((self.folder / self.head().name).exists())
+                self.assertEqual(self.said(), NOTHING)
+                self.assertEqual(len(self.types("find the records")), 1)
+                self.looks()
+                self.back()
+
+    def test_no_record_is_written_over_for_good(self) -> None:
+        """Each lost entry holds a record of its own, all of one name, and one more is
+        on disk. Step 4 moves each that it finds here to one place in the copy, so of
+        four it keeps three."""
+        for lost in (2, 3):
+            with self.subTest(lost):
+                self.fresh()
+                records = [
+                    self.head().model_copy(update={"plan": "sha256:" + each * 64})
+                    for each in "abcd"[: lost + 1]
+                ]
+                for each in records[:-1]:
+                    self.put(each)
+                    self.repo.git("stash", "push", "-q", "-u")
+                self.put(records[-1])
+                entries = self.repo.git("rev-list", "-g", "refs/stash").split()
+                self.assertEqual(len(entries), lost)
+                for entry in entries:
+                    self.destroys(entry)
+                self.cleans()
+                for entry in entries:
+                    self.types("take its line out", commit=entry)
+                for _ in self.stores():
+                    pass
+                wanted = {each.content for each in records}
+                self.assertEqual(len(wanted & self.kept()), 3)
+                self.looks()
+                self.assertLessEqual(wanted, self.kept())
+                self.assertEqual(self.said(), NOTHING)
+
+    def test_a_mistyped_copy_costs_no_record(self) -> None:
+        """Step 2's error names it, unlike the one when there is no folder of records.
+        Mistyped in `mv` alone, the record that was here is still in the copy."""
+        wrong = ".scratch/stahs-1"
+        (none,) = self.types("copy the records")
+        self.assertIn(str(STARTS), none)
+        self.assertNotIn(self.copy, none)
+        self.loses(Lost("invalid reflog entry", rival=True))
+        self.cleans()
+        (said,) = self.types("copy the records", copy=wrong)
+        self.assertIn(wrong, said)
+        (part,) = (
+            line.split()[0]
+            for line in self.types("the dangling")
+            if " untracked files on " in line
+        )
+        path = (STARTS / self.rival.name).as_posix()
+        self.types("keep the other", path=path, copy=wrong)
+        self.types("bring one back", commit=part, path=path)
+        self.assertEqual((self.root / path).read_bytes(), self.head().content)
+        kept = self.root / self.copy / "starts" / self.rival.name
+        self.assertEqual(kept.read_bytes(), self.rival.content)
+
+    def kept(self) -> set[bytes]:
+        """What the files hold that are in the folder of records or in the copy."""
+        places = (self.folder, self.root / self.copy)
+        files = (each for place in places for each in place.rglob("*"))
+        return {each.read_bytes() for each in files if each.is_file()}
+
+    def destroys(self, commit: str) -> None:
+        (self.root / ".git/objects" / commit[:2] / commit[2:]).unlink()
+
     @property
     def rival(self) -> StartRecord:
         """Another start's record, under the name of the one that is lost."""
@@ -855,6 +1256,8 @@ class RepairTests(ElsewhereTestCase):
             (self.root / LOG).write_bytes(b"".join(lines[: lost.older]))
         if not lost.ref:
             (self.root / REF).unlink()
+        if lost.tree:
+            self.destroys(self.repo.git("rev-parse", f"{record}^3").strip())
         gone = self.root / ".git/objects" / record[:2] / record[2:]
         gone.unlink()
         if lost.empty:

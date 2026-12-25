@@ -170,8 +170,14 @@ def _series(record: StartRecord) -> tuple[str, str]:
 def record_of(plan: dict[str, Any], among: Iterable[StartRecord]) -> StartRecord | None:
     """The record of the run that `plan` describes, None when there is none. A larger
     `--max-usd` is still the same run (`plan_hash`), so a stopped run that resumes
-    finds its own record (#430). A plan with an overlay is refused: a record is of a
-    run on the committed config, and the hash alone would match one made for it."""
+    finds its own record (#430). A verified run's plan is refused, and so is one with an
+    overlay: a record is of `run.py`'s run on the committed config, and the hash alone
+    would match one made for either."""
+    if plan.get("kind") == "verified":
+        raise ValueError(
+            "kind: a verified run is of the dev split alone, so no start record is this "
+            "plan's"
+        )
     if plan.get("overlay") is not None:
         raise ValueError(
             "overlay: a run of the test split has none, so no start record is this "
@@ -235,9 +241,25 @@ def _git(root: Path, *args: str) -> bytes:
     """What Git prints at `root`, without inherited GIT_* variables: GIT_DIR would
     outrank `root`. It reads each object as it was stored: one that `git replace` put
     in its place could hide a start record."""
+    return subprocess.check_output(["git", *args], cwd=root, env=_env())
+
+
+def _env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    return subprocess.check_output(["git", *args], cwd=root, env=env)
+    return env | {"GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+def file_at(root: Path, commit: str, name: str) -> bytes:
+    """What the file `name` holds in `commit`, read from Git as `_git` reads. So a change
+    on disk that Git was told not to show isn't in it (#486). What Git says of a failure
+    names the commit, so it is dropped."""
+    command = ["git", "cat-file", "blob", f"{commit}:{name}"]
+    found = subprocess.run(
+        command, cwd=root, env=_env(), capture_output=True, check=False
+    )
+    if found.returncode:
+        raise ValueError(f"{name}: Git has no such file at the report's commit")
+    return found.stdout
 
 
 def _listed(root: Path, command: str, *args: str) -> list[str]:
@@ -310,7 +332,9 @@ def admit(root: Path, script: str, typed: Mapping[str, Path | None]) -> None:
 
 def _merged(root: Path) -> None:
     """Refuse a start record that Git holds and this checkout doesn't: one of HEAD's
-    that is gone from the disk, or one that another branch or tag has.
+    that is gone from the disk, or one that another branch or tag has. Refuse also a
+    file in the place of a ref that Git doesn't list: it leaves a damaged one out,
+    with a warning at most, and a record there would go unseen.
 
     Other refs don't count. Some are a tool's snapshots of the working tree (Codex
     keeps such), which hold records that nobody has committed yet."""
@@ -320,12 +344,32 @@ def _merged(root: Path) -> None:
         if not (root / name).is_file():
             raise ValueError(f"HEAD: its start record {_printed(name)} isn't on disk")
     kinds = ("refs/heads", "refs/remotes", "refs/tags")
-    for ref in _lines(root, "for-each-ref", "--format=%(refname)", *kinds):
+    # The files first: a branch that is made in between is then no file too many.
+    files = {each for kind in kinds for each in _ref_files(root, kind)}
+    refs = _lines(root, "for-each-ref", "--format=%(refname)", *kinds)
+    if unread := files.difference(refs):
+        # Git leaves out the `origin/HEAD` that names a damaged branch too, so the
+        # branch comes first: putting it right does the same for the other.
+        ref = min(unread, key=lambda each: (each.endswith("/HEAD"), each))
+        raise ValueError(
+            f"{_printed(ref)}: this file isn't a ref that Git can read, so put it "
+            "right first (bench/README.md says how)"
+        )
+    for ref in refs:
         if not _held(root, ref) <= ours:
             raise ValueError(
                 f"{_printed(ref)}: it has a start record that HEAD doesn't, so merge "
                 "it first"
             )
+
+
+def _ref_files(root: Path, kind: str) -> list[str]:
+    """Each file below Git's folder `kind`, by the name of the ref it would be. Links
+    are followed, as Git does. Refs in the reftable format have no such folder."""
+    top = _git_path(root, kind)
+    found = top.rglob("*", recurse_symlinks=True)
+    files = [each.relative_to(top).as_posix() for each in found if not each.is_dir()]
+    return [f"{kind}/{name}" for name in files]
 
 
 def _held(root: Path, ref: str) -> set[str]:
@@ -372,7 +416,7 @@ def _stashes(root: Path) -> list[list[str]]:
 
 
 def _git_path(root: Path, name: str) -> Path:
-    """Where Git keeps its file `name`, which all worktrees share for a stash."""
+    """Where Git keeps `name`, which all worktrees share for a stash or a branch."""
     path = _git(root, "rev-parse", "--git-path", name)
     return root / os.fsdecode(path).removesuffix("\n")
 

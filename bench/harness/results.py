@@ -3,12 +3,14 @@ from it alone (#374; TESTING.md §5, ADR-0015).
 
 It reads each run's report.json, scores its receipts again, and computes every figure
 with metrics.py. The flake, replay times and strict replay cost come from flake.py's
-reports, one for each app (#454). It starts nothing: no Docker, no browser, no model.
-bench/README.md, *Results files*, has the JSON's keys. A refusal is a ValueError that
-names a file, an app or a field, never a value.
+reports, one for each app (#454), and a dev baseline's verified tables from verified.py's,
+one for each app and verifier (#486). It starts nothing: no Docker, no browser, no model.
+From Git it reads the committed file of an overlay, and nothing else. bench/README.md,
+*Results files*, has the JSON's keys. A refusal is a ValueError that names a file, an app,
+a field or an ID of the checkout's own, never a value that a report holds.
 
 Run: uv run python bench/harness/results.py write DIR [DIR ...] [--flake DIR ...]
-     [--root DIR]
+     [--verified DIR ...] [--root DIR]
      uv run python bench/harness/results.py table FILE.json
 """
 
@@ -27,9 +29,12 @@ import manifest
 import metrics
 import overlays
 import roster
+import run_inputs
 import run_report
 import starts
+import verified_report
 from aqa_core.config import Perception
+from aqa_core.model_costs import Status
 from aqa_core.spec import InvariantName, canonical_hash
 from aqa_runner.replay_result import Outcome
 from manifest import Case
@@ -39,7 +44,7 @@ from pilot_report import write_once
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from results_table import file_name, render
 from roster import Roster
-from run_inputs import split_cases
+from run_inputs import Selection, split_cases
 from run_report import Json, Record, Why, usd
 from scoring import (
     STOPPED,
@@ -68,7 +73,7 @@ NO_MODEL_CALL: Final = "No run that ended called a paid model"
 NO_FLAKE_REPORT: Final = "No flake report was given"
 NO_SPEC_PASSED: Final = "No spec passed even once"
 NO_SAMPLE_PASSED: Final = "No sample passed"
-NO_VERIFIED: Final = "The checks that a model makes aren't measured yet (#486)"
+NO_VERIFIED: Final = "No verified report was given"
 
 
 # What a results file needs of a report, and nothing else of it: a published string
@@ -89,6 +94,11 @@ class _Read(BaseModel):
 
 
 class Call(_Read):
+    role: str
+    mode: str
+    provider: str
+    model: str
+    status: Status
     cost_usd: Usd
 
 
@@ -143,14 +153,25 @@ class Model(_Read):
     fallback: str | None
 
 
-class Overlay(_Read):
-    """What an ablation laid over its config, and nothing besides."""
+class _Laid(_Read):
+    """The file that a run laid over its config, and nothing besides."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: Name
-    values: overlays.Values
     hash: Hash
+
+
+class Overlay(_Laid):
+    """An ablation's, which changes how a heal is made."""
+
+    values: overlays.Values
+
+
+class VerifierOverlay(_Laid):
+    """A verified run's, which changes the verifier's model."""
+
+    values: overlays.VerifierValues
 
 
 class Freeze(_Read):
@@ -241,6 +262,49 @@ class FlakeReport(_Read):
     ended_at: Stamp
 
 
+class Verifier(_Read):
+    """The one role that a verified run has."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verifier: Model
+
+
+class Unpriced(_Read):
+    calls: Zero
+
+
+class VerifiedReport(_Read):
+    """What the report of a verified run that completed and exits 0 says of itself. As
+    with a flake run's, all but its receipts is the report's own word."""
+
+    schema_version: Literal[1]
+    kind: Literal["verified"]
+    app: Name
+    split: Literal["dev"]
+    commit: Commit
+    tree: Commit
+    cases: Selected
+    specs: Selected
+    hashes: dict[Input, Hash]
+    models: Verifier
+    overlay: VerifierOverlay | None
+    machine: Machine
+    runs: list[Receipt]
+    unfinished: None
+    pairs: list[object]
+    table: dict[str, object]
+    spent_usd: Usd
+    unpriced: Unpriced
+    completed: Literal[True]
+    stops: Annotated[list[object], Field(max_length=0)]
+    source_unchanged: Literal[True]
+    exit: Zero
+    commands: Annotated[list[str], Field(min_length=1, max_length=1)]
+    ended_at: Stamp
+    notes: list[str]
+
+
 def intact(receipt: Json) -> bool:
     """Whether `receipt` has the digest that the rest of it gives. That covers this
     one receipt, and neither the report around it nor the run that it came from."""
@@ -252,7 +316,7 @@ def intact(receipt: Json) -> bool:
 
 
 @dataclass(frozen=True)
-class Given[R: (Report, FlakeReport)]:
+class Given[R: (Report, FlakeReport, VerifiedReport)]:
     """One report as it was read: its file, all it holds, and what is used of it."""
 
     path: Path
@@ -260,7 +324,7 @@ class Given[R: (Report, FlakeReport)]:
     report: R
 
 
-def _read[R: (Report, FlakeReport)](
+def _read[R: (Report, FlakeReport, VerifiedReport)](
     folder: Path, model: type[R], what: str
 ) -> Given[R]:
     """The report of `what` in `folder`, each of its receipts intact."""
@@ -317,9 +381,7 @@ def _judged(
         raise ValueError(
             f"{path}: cases: not the manifest's {report.split} cases of {report.app}"
         )
-    receipts: dict[Key, list[Receipt]] = {}
-    for receipt in report.runs:
-        receipts.setdefault((receipt.case, receipt.spec), []).append(receipt)
+    receipts = _by_pair(report.runs)
     states = (None, *(case.id for case in cases))
     planned = {(state, spec) for state in states for spec in report.specs.selected}
     # The scorer can't miss a clean run, or a run of a spec that a case's row omits.
@@ -327,21 +389,40 @@ def _judged(
         raise ValueError(
             f"{path}: runs: not each spec on the clean app and under each case"
         )
-    try:
-        runs = {
-            key: PairRuns(key[0], tuple(each.finished for each in found))
-            for key, found in receipts.items()
-        }
-        twins = report.specs.model_checked
-        scores = score(report.app, cases, list(runs.values()), model_checked=twins)
-        pairs = _pairs(cases, report.specs, receipts, runs, scores)
-    except ValueError:
-        raise ValueError(f"{path}: runs: scoring.py refuses them") from None
+    scores, pairs = _scored(path, report.app, cases, report.specs, receipts)
     # As JSON holds them: a tuple reads back as a list.
     scored = json.loads(json.dumps([pairs, run_report.scores(scores)]))
     if scored != [given.document["pairs"], given.document["scores"]]:
         raise ValueError(f"{path}: pairs, scores: not what its receipts score")
     return AppRun(report, cases, receipts, scores, pairs, start)
+
+
+def _by_pair(runs: Iterable[Receipt]) -> dict[Key, list[Receipt]]:
+    """The receipts of each pair, in the order they ran."""
+    receipts: dict[Key, list[Receipt]] = {}
+    for receipt in runs:
+        receipts.setdefault((receipt.case, receipt.spec), []).append(receipt)
+    return receipts
+
+
+def _scored(
+    path: Path,
+    app: str,
+    cases: tuple[Case, ...],
+    specs: Specs,
+    receipts: Mapping[Key, list[Receipt]],
+) -> tuple[Scores, list[Json]]:
+    """What `receipts`, those of the report at `path`, score, and each pair of them."""
+    try:
+        runs = {
+            key: PairRuns(key[0], tuple(each.finished for each in found))
+            for key, found in receipts.items()
+        }
+        twins = specs.model_checked
+        scores = score(app, cases, list(runs.values()), model_checked=twins)
+        return scores, _pairs(cases, specs, receipts, runs, scores)
+    except ValueError:
+        raise ValueError(f"{path}: runs: scoring.py refuses them") from None
 
 
 def _pairs(
@@ -351,7 +432,8 @@ def _pairs(
     runs: Mapping[Key, PairRuns],
     scores: Scores,
 ) -> list[Json]:
-    """Each pair in the order run.py lists it: a case's rows on twins come first."""
+    """Each pair that has receipts, in the order its command lists it: a case's rows on
+    specs that weren't run, since a model checks them, come first."""
     clean = {each.spec_id: each for each in scores.clean}
     listed: list[Json] = []
     for case in (None, *cases):
@@ -363,6 +445,8 @@ def _pairs(
             ]
         for spec in specs.selected:
             key = (None if case is None else case.id, spec)
+            if key not in receipts:  # a twin runs under its own cases alone
+                continue
             scored: Record | None = (
                 clean[spec] if case is None else score_pair(case, runs[key])
             )
@@ -391,7 +475,7 @@ def _together(given: Sequence[Given[Report]]) -> None:
         seen.add(each.report.app)
 
 
-def _manifest_hash(given: Given[Report]) -> str | None:
+def _manifest_hash[R: (Report, VerifiedReport)](given: Given[R]) -> str | None:
     return given.report.hashes.get("manifest")
 
 
@@ -469,9 +553,149 @@ def _recounted(
     return FlakeRun(report, flake_report.spec_replays(plan, plan["runs"]), figures)
 
 
-def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Json:
-    """The results file of the runs in `folders`, one for each app, and of the flake
-    runs in `flakes`, one for each of those apps or none."""
+def _verified(
+    root: Path, given: Sequence[Given[Report]], folders: Sequence[Path]
+) -> Json:
+    """The tables of the verified runs in `folders`, by app and then by overlay, the one
+    without first. Each app that has a split run in `given` has at most one of each
+    configuration, and may have none."""
+    reports = [_read(folder, VerifiedReport, "verified run") for folder in folders]
+    if not reports:
+        return _unmeasured(NO_VERIFIED)
+    first = given[0]
+    for name, wrong in (
+        ("split", first.report.split != "dev"),
+        ("overlay", first.report.overlay is not None),
+    ):
+        if wrong:
+            raise ValueError(
+                f"{first.path}: {name}: only the results file of a dev baseline takes "
+                "verified reports"
+            )
+    splits = {each.report.app: each for each in given}
+    count = Counter(map(_configuration, reports))
+    for app, overlay in sorted(count):
+        if app not in splits:
+            raise ValueError(f"{app}: given a verified report and no split run")
+        if count[app, overlay] > 1:
+            raise ValueError(f"{app}: given two verified reports of one configuration")
+    planned = roster.load(root)
+    twins = {
+        app: run_inputs.select_twins(root, app, planned)
+        for app in sorted({each.report.app for each in reports})
+    }
+    tables = []
+    for each in sorted(reports, key=_configuration):
+        app = each.report.app
+        tables.append(_verified_table(root, each, splits[app], twins[app]))
+    return {"measured": True, "tables": tables}
+
+
+def _configuration(given: Given[VerifiedReport]) -> tuple[str, str]:
+    """The app of the run in `given`, and its overlay's name, empty when it had none."""
+    overlay = given.report.overlay
+    return given.report.app, "" if overlay is None else overlay.name
+
+
+def _verified_table(
+    root: Path, given: Given[VerifiedReport], split: Given[Report], twins: Selection
+) -> Json:
+    """What the results file has of the verified run in `given`, once it is a full run of
+    `twins` on the split run's source by its own account, and its receipts give what it
+    says of them. Every figure and amount is computed from them (#486)."""
+    path, report = given.path, given.report
+    for name, ours, theirs in (
+        ("commit", report.commit, split.report.commit),
+        ("tree", report.tree, split.report.tree),
+        ("hashes.manifest", _manifest_hash(given), _manifest_hash(split)),
+    ):
+        if ours != theirs:
+            raise ValueError(f"{path}: {name}: not that of {split.path}")
+    receipts = _by_pair(report.runs)
+    _refuse_partial(given, twins, receipts)
+    specs = Specs(selected=report.specs.selected, model_checked=[])
+    scores, pairs = _scored(path, report.app, twins.cases, specs, receipts)
+    table = verified_report.table(scores, [each.model_dump() for each in report.runs])
+    computed = json.loads(json.dumps([pairs, table]))
+    if computed != [given.document["pairs"], given.document["table"]]:
+        raise ValueError(f"{path}: pairs, table: not what its receipts give")
+    model, overlay = report.models.verifier, report.overlay
+    if overlay is not None and overlay.values["roles.verifier.model"] != model.model:
+        raise ValueError(f"{path}: overlay, models: they don't agree")
+    _refuse_calls(path, report.runs, {"verifier": model}, "verified")
+    _refuse_overlay(root, path, report.commit, overlay)
+    caught = metrics.detection(scores.bugs)
+    alarms = metrics.false_positives(scores.clean)
+    copied = report.model_dump(
+        include={"app", "overlay", "machine", "ended_at", "notes"}
+    )
+    return copied | {
+        "model": model.model_dump(),
+        "runs": [
+            {
+                "run": each.number,
+                "case": each.case,
+                "spec": each.spec,
+                "outcome": each.outcome,
+                "cost_usd": verified_report.exact(each.spent),
+            }
+            for each in report.runs
+        ],
+        "detected": _figure(caught.detected, NO_BUG),
+        "exact_match": _figure(caught.exact, NO_BUG),
+        "false_positives": _figure(alarms, NO_CLEAN_RUN),
+        "cost_usd": table["cost_usd"],
+        "command": report.commands[0],
+    }
+
+
+def _refuse_partial(
+    given: Given[VerifiedReport],
+    twins: Selection,
+    receipts: Mapping[Key, list[Receipt]],
+) -> None:
+    """Refuse a report whose runs aren't each of `twins` on the clean app and under its
+    own cases, or don't add up to its sum, and one without `verified.py`'s notes."""
+    report = given.report
+    planned = {(None, spec) for spec in twins.specs} | {
+        (case.id, row.spec) for case in twins.cases for row in case.expected
+    }
+    spent = run_report.total(each.spent for each in report.runs)
+    for wrong, what in (
+        (
+            report.specs.selected != list(twins.specs),
+            "specs: not the roster's twins, each once in ID order",
+        ),
+        (
+            report.cases.selected != [case.id for case in twins.cases],
+            "cases: not each dev case that the manifest gives a twin",
+        ),
+        (
+            [each.number for each in report.runs] != [*range(1, len(report.runs) + 1)],
+            "runs: not numbered from 1 up",
+        ),
+        (
+            receipts.keys() != planned,
+            "runs: not each twin on the clean app and under its own cases",
+        ),
+        (report.spent_usd != spent, "spent_usd: not the sum of what its runs spent"),
+        (
+            report.notes != list(verified_report.NOTES),
+            "notes: not those of every verified report",
+        ),
+    ):
+        if wrong:
+            raise ValueError(f"{given.path}: {what}")
+
+
+def gathered(
+    root: Path,
+    folders: Sequence[Path],
+    flakes: Sequence[Path],
+    verified: Sequence[Path],
+) -> Json:
+    """The results file of the runs in `folders`, one for each app, of the flake runs in
+    `flakes`, one for each of those apps or none, and of the `verified` runs."""
     reports = [_read(folder, Report, "run") for folder in folders]
     given = sorted(reports, key=lambda each: each.report.app)
     _together(given)
@@ -505,10 +729,10 @@ def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Jso
             f"{starts.STARTS}: a record of {', '.join(strangers)}, and no report was "
             "given"
         )
-    for each in given:
-        _adds_up(each)
+    _agree(root, given)
     repeated = _flake_runs(root, given, flakes)
-    document = _document(runs, missing, records)
+    tables = _verified(root, given, verified)
+    document = _document(runs, missing, records) | {"verified": tables}
     if repeated:
         document["figures"] |= _repeated_figures(repeated)
         document["flake_runs"] = {
@@ -518,6 +742,16 @@ def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Jso
             for each in repeated
         }
     return document
+
+
+def _agree(root: Path, given: Iterable[Given[Report]]) -> None:
+    """Refuse a report whose own account can't be true, once every one adds up."""
+    for each in given:
+        _adds_up(each)
+    for each in given:
+        path, report = each.path, each.report
+        _refuse_calls(path, report.runs, report.models, "heal")
+        _refuse_overlay(root, path, report.commit, report.overlay)
 
 
 def _adds_up(given: Given[Report]) -> None:
@@ -562,10 +796,58 @@ def _laid(report: Report, overlay: Overlay) -> bool:
     return overlay.values.items() <= overlays.held(report.perception, models).items()
 
 
+def _refuse_calls(
+    path: Path, runs: Iterable[Receipt], models: Mapping[str, Model], mode: str
+) -> None:
+    """Refuse a call in `runs` that a run in `mode` with `models` doesn't make. The
+    digests cover the calls, so a report whose model for a role was edited is refused
+    once a run called that role, even when the real one is given as the fallback (#486).
+    What still passes: an edited model of a role that no run called, an edited fallback
+    that no run called, and any edit whose digests were computed again to match."""
+    for place, receipt in enumerate(runs):
+        calls = receipt.calls
+        for before, call in zip((None, *calls), calls, strict=False):
+            of = models.get(call.role)
+            if (
+                of is None
+                or (call.mode, call.provider) != (mode, of.provider)
+                or not (call.model == of.model or _answers(call, before, of))
+            ):
+                raise ValueError(
+                    f"{path}: runs.{place}: calls, models: they don't agree"
+                )
+
+
+def _answers(call: Call, before: Call | None, of: Model) -> bool:
+    """Whether `call` is by the fallback of its role, which is `of`, right after that
+    role's own model refused. `ModelRouter.call` makes a fallback's call in no other
+    way, and lets no other call come between the two."""
+    if before is None or call.model != of.fallback:
+        return False
+    asked = (before.role, before.model, before.status)
+    return asked == (call.role, of.model, "refusal")
+
+
+def _refuse_overlay(root: Path, path: Path, commit: str, overlay: _Laid | None) -> None:
+    """Refuse an overlay that isn't its own file, as Git has it at `commit`: one whose
+    name was typed over another's values, or whose file had changes that Git was told
+    not to show (#486). Its name is judged before it becomes part of a path."""
+    if overlay is None:
+        return
+    if overlay.name not in overlays.NAMES:
+        raise ValueError(f"{path}: overlay: not one of {', '.join(overlays.NAMES)}")
+    place = overlays.place(overlay.name)
+    held = overlays.parsed(overlay.name, starts.file_at(root, commit, place))
+    if held._asdict() != overlay.model_dump():
+        raise ValueError(
+            f"{path}: overlay: not {place} as Git has it at the report's commit"
+        )
+
+
 def _document(
     runs: Sequence[AppRun], missing: Sequence[str], records: Iterable[StartRecord]
 ) -> dict[str, Any]:
-    """All of the file but what flake reports fill in."""
+    """All of the file but the verified tables and what flake reports fill in."""
     first = runs[0].report
     return {
         "schema_version": SCHEMA_VERSION,
@@ -590,7 +872,6 @@ def _document(
             "replay_time": _unmeasured(NO_FLAKE_REPORT),
             "strict_replay_cost": _unmeasured(NO_FLAKE_REPORT),
         },
-        "verified": _unmeasured(NO_VERIFIED),
         "pairs": [{"app": run.app, **pair} for run in runs for pair in run.pairs],
         "misses": _misses(runs),
         "repeated": [each for run in runs for each in _repeated(run)],
@@ -813,18 +1094,23 @@ def _miss(run: AppRun, case_id: str | None, spec: str) -> Json:
     }
 
 
-def write(root: Path, folders: Sequence[Path], flakes: Sequence[Path] = ()) -> Path:
-    """Write the results file of the runs in `folders` and the flake runs in `flakes`,
-    and its Markdown: the JSON's path. Neither replaces a file, and neither is left
-    without the other."""
-    document = gathered(root, folders, flakes)
+def write(
+    root: Path,
+    folders: Sequence[Path],
+    flakes: Sequence[Path] = (),
+    verified: Sequence[Path] = (),
+) -> Path:
+    """Write the results file of the runs in `folders`, the flake runs in `flakes` and
+    the `verified` runs, and its Markdown: the JSON's path. Neither replaces a file, and
+    neither is left without the other."""
+    document = gathered(root, folders, flakes, verified)
     path = root / RESULTS / f"{file_name(document)}.json"
     both = path, path.with_suffix(".md")
     for each in both:
         if each.exists():
             raise ValueError(
-                f"{each}: exists, and no option replaces or adds to it. So flake "
-                "reports have to be given when it is first written"
+                f"{each}: exists, and no option replaces or adds to it. So verified "
+                "and flake reports have to be given when it is first written"
             )
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -868,6 +1154,15 @@ def _parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="flake.py's --out: give none, or one for each app",
     )
+    one.add_argument(
+        "--verified",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="verified.py's --out: at most one for each app and verifier's overlay, "
+        "beside a dev baseline alone",
+    )
     one.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
     again = commands.add_parser("table", help="write the Markdown again from the JSON")
     again.add_argument("file", type=Path, metavar="FILE.json")
@@ -878,7 +1173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "write":
-            path = write(args.root, args.folders, args.flake)
+            path = write(args.root, args.folders, args.flake, args.verified)
         else:
             path = args.file
             write_table(path)
