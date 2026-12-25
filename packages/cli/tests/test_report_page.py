@@ -10,6 +10,7 @@ import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Final
 
@@ -21,6 +22,8 @@ from aqa_runner.publication import published_text
 
 from packages.cli.tests.report_fixtures import (
     GOAL,
+    IN_SIGHT,
+    LOOKED_AT,
     Element,
     Ran,
     copied,
@@ -1413,3 +1416,212 @@ def test_a_verified_cost_that_isnt_one_says_so_and_shows_no_figure(
 
     # Neither a `$` nor a number.
     assert facts(shown)["Cost"] == said
+
+
+INTRO: Final = (
+    "These checks need a look at the page, so they go to a model, the verifier, "
+    "unless something stops them first. aqa gives each verdict: an answer counts only "
+    "when it cites exactly the screenshot and the element aqa gave the verifier. What "
+    "the verifier said is in a dashed box."
+)
+NONE_CHECKED: Final = "This run recorded no verdict on a check for the verifier."
+SPENT: Final = "the verified budget ran out, so the verifier wasn't called"
+OTHER_REFS: Final = (
+    "the verifier's reply didn't cite exactly the screenshot and the target's "
+    "element ref, so it decides nothing"
+)
+
+
+def section(page_tree: Element) -> str:
+    """What the section that holds the checks for the verifier says, if any."""
+    return " ".join(each.text for each in page_tree.all(having("id", "verifier")))
+
+
+def cards(page_tree: Element) -> list[Element]:
+    """The card of each verdict on a check for the verifier, in order."""
+    return page_tree.all(having("class", "check"))
+
+
+def checked(name: str, **fields: object) -> Callable[[Ran], object]:
+    """An edit that gives `name`'s verdict `fields`."""
+
+    def edit(ran: Ran) -> None:
+        def changed(document: dict[str, Any]) -> None:
+            [found] = [v for v in document["verdicts"] if v.get("assertion") == name]
+            found |= fields
+
+        ran.edit_replay_json(changed)
+
+    return edit
+
+
+def test_the_checks_for_the_verifier_come_after_the_verdict_panel(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    titles = [each.text for each in shown.one(tagged("main")).all(tagged("h2"))]
+    assert titles == [
+        "Steps",
+        "Evidence for the selected step",
+        "Why aqa decided this",
+        "Checks for the verifier, a model",
+    ]
+    assert section(shown).startswith(f"Checks for the verifier, a model {INTRO}")
+
+
+def test_each_check_for_the_verifier_has_a_card_with_aqas_verdict_first(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    # `a5` is a strict check, so it has none.
+    starts = [
+        f"a1 {LOOKED_AT[0]} aqa decided: ✗ expectation violated",
+        f"a2 {LOOKED_AT[1]} aqa decided: ✓ passed",
+        f"a3 {LOOKED_AT[2]} aqa decided: ? inconclusive Why: {OTHER_REFS}",
+        f"a4 {LOOKED_AT[3]} aqa decided: ? inconclusive Why: {SPENT}",
+    ]
+    said = [each.text for each in cards(shown)]
+    assert [
+        each[: len(start)] for each, start in zip_longest(said, starts, fillvalue="")
+    ] == starts
+    assert [
+        (each.attrs["id"], each.attrs["tabindex"], each.one(tagged("h3")).text)
+        for each in cards(shown)
+    ] == [(f"check-{n}", "-1", f"a{n} {text}") for n, text in enumerate(LOOKED_AT, 1)]
+
+
+def test_a_checks_row_links_to_its_card(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `a1`, `a3` and `a4` are listed as not passed; in a run that passed, each is
+    # listed under what passed. The strict `a5` gets no link.
+    def all_passed(ran: Ran) -> None:
+        def changed(document: dict[str, Any]) -> None:
+            document["outcome"] = "passed"
+            for verdict in document["verdicts"]:
+                verdict["verdict"] = "pass"
+
+        ran.edit_replay_json(changed)
+
+    _, failed = report_of(verified, tmp_path / "failed", monkeypatch)
+    _, passing = report_of(verified, tmp_path / "passed", monkeypatch, all_passed)
+
+    def rows(page_tree: Element) -> dict[str, str]:
+        """Each link in the panel to a card, by its text, and the row it is in."""
+        shown = page_tree.one(having("aria-labelledby", "verdict-title"))
+        return {
+            f"{link.attrs['href']} {link.text}": row.text.partition(" See how")[0]
+            for row in shown.all(tagged("li"))
+            for link in row.all(tagged("a"))
+            if (link.attrs["href"] or "").startswith("#")
+        }
+
+    assert {link: row[:12] for link, row in rows(failed).items()} == {
+        "#check-1 See how check a1 was decided": "Assertion a1",
+        "#check-3 See how check a3 was decided": "Assertion a3",
+        "#check-4 See how check a4 was decided": "Assertion a4",
+    }
+    assert rows(passing) == {
+        f"#check-{n} See how check a{n} was decided": f"a{n}: {text}"
+        for n, text in enumerate(LOOKED_AT, 1)
+    }
+    assert f"a5: {IN_SIGHT} console_errors: held" in panel(passing)
+
+
+def test_a_repeated_id_still_leads_to_its_own_card(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def repeated(ran: Ran) -> None:
+        def changed(document: dict[str, Any]) -> None:
+            [first] = [v for v in document["verdicts"] if v.get("assertion") == "a1"]
+            document["verdicts"].append(first | {"reason": "the second a1"})
+
+        ran.edit_replay_json(changed)
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, repeated)
+
+    decided = shown.one(having("aria-labelledby", "verdict-title"))
+    rows = [row for row in decided.all(tagged("li")) if "Assertion a1" in row.text]
+    targets = [
+        shown.one(having("id", (link.attrs["href"] or "").removeprefix("#")))
+        for row in rows
+        for link in row.all(tagged("a"))
+        if (link.attrs["href"] or "").startswith("#")
+    ]
+    assert ["the second a1" in row.text for row in rows] == [False, True]
+    assert ["the second a1" in card.text for card in targets] == [False, True]
+    assert targets == [cards(shown)[0], cards(shown)[4]]
+
+
+def only_strict_checks(ran: Ran) -> None:
+    ran.edit_replay_json(
+        lambda d: d.update(
+            verdicts=[v for v in d["verdicts"] if v.get("assertion") in (None, "a5")]
+        )
+    )
+
+
+def test_a_verified_run_with_no_check_for_the_verifier_says_so(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch, only_strict_checks)
+
+    assert section(shown) == f"Checks for the verifier, a model {NONE_CHECKED}"
+
+
+@pytest.mark.parametrize("edit", ways("run.json"))
+def test_without_a_usable_run_json_a_check_is_known_by_what_its_verdict_holds(
+    verified: Ran,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[Ran], object],
+) -> None:
+    # `a2` keeps only the folder of its look, and `a3` only what its verifier
+    # said. Nothing but the script says that `a4`, which the budget stopped, is
+    # such a check, so it keeps its row and has no card.
+    def edited(ran: Ran) -> None:
+        edit(ran)
+        checked("a2", verifier=None)(ran)
+        checked("a3", evidence=None)(ran)
+
+    html, shown = report_of(verified, tmp_path, monkeypatch, edited)
+
+    assert [each.one(tagged("h3")).text for each in cards(shown)] == [
+        "a1 not recorded",
+        "a2 not recorded",
+        "a3 not recorded",
+    ]
+    assert f"Assertion a4 ? inconclusive {SPENT}" in panel(shown)
+    assert "See how check a4 was decided" not in shown.text
+    assert OUTSIDE not in html
+
+
+def test_only_an_assertions_verdict_is_a_check_for_the_verifier(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An edited step or invariant that holds a verifier's words, or cites a
+    # check's folder, is no check: a step's folder is `evidence/<n>` alone.
+    def edited(ran: Ran) -> None:
+        def changed(document: dict[str, Any]) -> None:
+            [first] = [v for v in document["verdicts"] if v.get("assertion") == "a1"]
+            for verdict in document["verdicts"]:
+                if "assertion" not in verdict:
+                    verdict |= {
+                        "verdict": "inconclusive",
+                        "verifier": first["verifier"],
+                        "evidence": first["evidence"],
+                    }
+
+        ran.edit_replay_json(changed)
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, edited)
+
+    assert len(cards(shown)) == 4
+    decided = shown.one(having("aria-labelledby", "verdict-title"))
+    rows = [row.text for row in decided.all(tagged("li"))]
+    others = [row for row in rows if not row.startswith("Assertion")]
+    assert len(others) == 6
+    assert all(row.endswith("evidence not found") for row in others)
+    assert block(shown, "screenshot", 0).text.endswith("not recorded")
