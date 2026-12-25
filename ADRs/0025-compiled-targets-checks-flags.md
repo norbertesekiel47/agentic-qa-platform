@@ -941,7 +941,7 @@ It changes these sentences of the #409 amendment, which stay as written there:
   | a wrapped checkbox judged as its label's control | `test_the_controls_of_labels_around_or_in_an_element_are_not_the_element`, `test_a_click_that_presses_nothing_of_another_step_is_still_healed` (a-checkbox-its-label-wraps-and-a-replay-safe-space) |
   | the controls' handles kept | `test_the_gate_lets_go_of_each_labels_control` (refused, admitted) |
 - **After the security review** (choice 12 and the seven roles of choice 3).
-  - *Red.* The tests of `0016e3bd` on the source of `204c4450`, in a scratch copy: all 26 new refused cases of `test_rebind_presses.py`, 13 through the healer and through the gate alone, failed on the `POST`s of the table above. The new test of a right heal and the new pins of what is left passed, as they do with the change. In `test_press_comparison.py`, 2 failed and 22 passed.
+  - *Red.* The tests of `0016e3bd` on the source of `204c4450`, in a scratch copy: the 13 new refused shapes of `test_rebind_presses.py`, each through the healer and through the gate alone, failed on the `POST`s of the table above. The new test of a right heal and the new pins of what is left passed, as they do with the change. In `test_press_comparison.py`, 2 failed and 22 passed.
   - *Green* at `d66d48e3`: 133 and 24 passed, and `test_label_click_runs.py`, which #409's rule shares the comparison with, 94 passed. No right heal that a test pins as healed is refused by the change.
   - *Planted faults,* each alone in a scratch copy of that commit's source, with the cases it should turn red:
 
