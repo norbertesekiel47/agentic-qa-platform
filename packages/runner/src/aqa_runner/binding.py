@@ -102,6 +102,10 @@ STABLE = """((s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
 # or a hundred characters of a tag, which no ordinary tag has (ADR-0025's #464
 # amendment).
 COPY_READS = 1_000_000
+# How many elements a box may hold and still mean its label (`SCRIPT`'s
+# `onlyLabel`), since the page chooses how many there are (ADR-0025's #463
+# amendment).
+BOX_ELEMENTS = 1_000
 
 ENGINE = "aqa-binding"
 SCRIPT = (
@@ -146,6 +150,7 @@ SCRIPT = (
     const inputLabels = native("HTMLInputElement", "labels");
     const buttonLabels = native("HTMLButtonElement", "labels");
     const labelled = native("HTMLLabelElement", "control");
+    const innerText = native("HTMLElement", "innerText");
     const matches = (scope, css, found = []) => {
         const query = scope === document ? inDocument : inShadow;
         for (const e of query(scope, css)) found.push(e);
@@ -318,6 +323,37 @@ SCRIPT = (
     };
     // What a click on `e` may press: `e`, that control, and each of its labels'.
     const pressedBy = (e) => [e, ...partOf(e), ...controlsOf(e)];
+    // What a style sheet writes before or after what `e` holds (`part`): the words of
+    // one plain string, spaced as Playwright's snapshot spaces them, any other
+    // `content` as it is, or "" when there is none to see.
+    const written = (e, part) => {
+        const { content, display, visibility } = getComputedStyle(e, part);
+        if (display === "none" || visibility !== "visible" ||
+            ["none", "normal", '""'].includes(content)) return "";
+        const words = content.replace(/^"([^"\\\\]*)"$/, "$1");
+        return display === "inline" ? words : ` ${words} `;
+    };
+    const around = ["::before", "::after"];
+    // The words of a text, whatever its white space and its letters' case, which a
+    // style sheet can change.
+    const wordsOf = (text) => text.replace(/\\s+/g, " ").trim().toLowerCase();
+    // The one label that `box` shows, if its words are `read`, or none when `box`
+    // shows, or may show, anything else that says something or takes a click
+    // (ADR-0025's #463 amendment).
+    const onlyLabel = (box, read) => {
+        const inside = inElement(box, "*");
+        if (inside.length > $BOX_ELEMENTS) return [];
+        const labels = [...inside].filter((e) => fits(e, "label") && visible(e));
+        if (labels.length !== 1) return [];
+        const [label] = labels, others = [box, ...inside].filter((e) => !contains(label, e));
+        if (others.some((e) => shadowRoot(e) || fits(e, "slot") ||
+            around.some((part) => written(e, part)) ||
+            (isControl(e) && visible(e)))) return [];
+        const drawn = innerText(label);
+        if (wordsOf(innerText(box)) !== wordsOf(drawn)) return [];
+        const [before, after] = around.map((part) => written(label, part));
+        return wordsOf(read) === wordsOf(before + drawn + after) ? [label] : [];
+    };
     const clickedBy = $CLICKED_BY;
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
@@ -337,6 +373,7 @@ SCRIPT = (
         if (verb === "shown") return visible(root) ? [root] : [];
         if (verb === "document") return [document];
         if (verb === "label") return labelOf(root);
+        if (verb === "only") return onlyLabel(root, JSON.parse(body.slice(colon + 1)));
         if (verb === "control") return controlOf(root);
         if (verb === "controls") return controlsOf(root);
         if (verb === "clicked")
@@ -362,6 +399,7 @@ SCRIPT = (
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
 })()""".replace("$STABLE", STABLE)
     .replace("$COPY_READS", str(COPY_READS))
+    .replace("$BOX_ELEMENTS", str(BOX_ELEMENTS))
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
     .replace("$CLICKED_BY", json.dumps(_CLICKED_BY))
@@ -468,6 +506,20 @@ async def label_for_click(control: ElementHandle) -> ElementHandle | None:
         return None
     await kind.dispose()
     return next(iter(await _query(control, "label:")), None)
+
+
+async def only_label(box: ElementHandle, read: str) -> ElementHandle | None:
+    """The one label that `box` shows, at any depth, whose words are `read`, what
+    the snapshot says of `box`, or None when `box` shows another, or anything
+    else a person could read or click there: text that isn't the label's, a
+    style sheet's included, a control, or what an open shadow root or a slot
+    brings in (ADR-0025's #463 amendment). What isn't drawn doesn't count, unless
+    the snapshot has words for it, which are in `read` then. The words' white
+    space and their letters' case aren't compared. A box of more than
+    `BOX_ELEMENTS` elements has none. One read in the utility world, through
+    natives the engine captured, so the page's scripts can't answer."""
+    # As JSON, no quote or `>>` in the page's words can end the selector.
+    return next(iter(await _query(box, f"only:{json.dumps(read)}")), None)
 
 
 async def labelled_control(element: ElementHandle) -> ElementHandle | None:
