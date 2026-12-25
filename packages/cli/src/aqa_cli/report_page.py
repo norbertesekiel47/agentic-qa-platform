@@ -935,15 +935,15 @@ _NO_CHECK: Final = "This run recorded no verdict on a check for the verifier."
 
 # What a check's picture shows, as its caption and alt text say it: not that the
 # verifier was sent it, since a check stopped after its look has one that wasn't.
-_CAPTURED: Final = "The page as aqa captured it for this check"
+_CAPTION: Final = "The page as aqa captured it for this check"
 
 
 def _picture(shot: Screenshot, check: Check, about: str) -> str:
     """The picture aqa captured for `check`, and never a step's."""
     if not check.looked:
         return f"<p>{_gap('No look at the page is recorded for this check.')}</p>"
-    shown = _shot(Gap.ABSENT if shot is None else shot, _CAPTURED, about)
-    return f"<figure><figcaption>{_CAPTURED}</figcaption>{shown}</figure>"
+    shown = _shot(Gap.ABSENT if shot is None else shot, _CAPTION, about)
+    return f"<figure><figcaption>{_CAPTION}</figcaption>{shown}</figure>"
 
 
 def _answer(said: Said | Gap) -> str:
