@@ -1,0 +1,24 @@
+<style>
+    .choice { display: flex; flex-direction: column; padding: 16px 32px; cursor: pointer; }
+    .row { display: flex; align-items: center; gap: 16px; }
+    .dot { width: 14px; height: 14px; }
+</style>
+<main>
+    <h1>Payment</h1>
+    <div role="radiogroup">
+        <span class="choice" id="headlessui-radio-_r_f_" role="radio" aria-checked="false" tabindex="0" data-pays="card"><div class="row"><button type="button" role="radio" aria-checked="true"><div class="dot"></div></button><p>Credit card</p></div></span>
+        <span class="choice" id="headlessui-radio-_r_h_" role="radio" aria-checked="false" tabindex="0" data-pays="manual"><div class="row"><button type="button" role="radio" aria-checked="true"><div class="dot"></div></button><p>Manual Payment</p></div></span>
+    </div>
+    <p id="chosen">Nothing chosen</p>
+</main>
+<script>
+    const choices = document.querySelectorAll(".choice");
+    for (const choice of choices) {
+        choice.addEventListener("click", () => {
+            if (choice.getAttribute("aria-checked") === "true") return;
+            for (const each of choices) each.setAttribute("aria-checked", String(each === choice));
+            document.querySelector("#chosen").textContent = `${choice.innerText.trim()} chosen`;
+            fetch(`/did/${choice.dataset.pays}`);
+        });
+    }
+</script>

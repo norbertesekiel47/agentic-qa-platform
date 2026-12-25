@@ -16,9 +16,18 @@ import json
 import re
 import secrets
 import typing
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
+from itertools import takewhile
 from typing import Annotated, Literal, TypedDict
 
 from aqa_core.compiled import (
@@ -48,6 +57,7 @@ from aqa_runner.binding import (
     Refused,
     UnregisteredEngineError,
     binding_verdict,
+    is_among,
     only_label,
     register_binding_engine,
 )
@@ -61,14 +71,21 @@ from aqa_runner.locators import (
     css_query,
     in_its_row,
     resolve,
+    role_query,
 )
+from aqa_runner.redaction import Redactor
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE, key_parts
 
 # The key of an element's line in a snapshot, up to its ref: its role, its
 # name as JSON if it has one, then attributes such as [level=1].
 _DESCRIBED = re.compile(
-    r'(?P<role>[a-z]+)(?: (?P<name>"(?:[^"\\\n]|\\.)*"))?(?: \[[^\]\n]*\])* '
+    r'(?P<role>[a-z]+)(?: (?P<name>"(?:[^"\\\n]|\\.)*"))?'
+    r"(?P<attributes>(?: \[[^\]\n]*\])*) "
 )
+
+# The longest name read from the lines under a control (`name_under`). A longer
+# text there is a card's content, not a label.
+_NAME_UNDER_LENGTH = 100
 
 # The roles a role locator can take: Playwright's, less the ones that say an
 # element has no role of its own.
@@ -141,6 +158,9 @@ type GeneratedUse = StepUse | Literal["assertion"]
 
 # For each of the grammar's kinds, in its order, locators of that kind.
 type _ByKind = list[list[Locator]]
+
+# Those kinds' candidates for the element used, given its facts.
+type _KindsOf = Callable[[Seen, _Element], _ByKind]
 
 # The meaning of the one-locator targets each candidate is resolved as.
 _CANDIDATE_MEANING = "the element a use put a target to"
@@ -351,11 +371,13 @@ class Seen:
     """The element a use put a target to, and the role and accessible name
     that its ref's line in the session's snapshot gives it. An element the
     snapshot gives no ref of its own, such as text inside a button, has
-    neither."""
+    neither. `name_under` is the name that the lines under a control's own spell
+    when that has none (`name_under`), which the page hasn't confirmed."""
 
     element: ElementHandle
     role: str | None = None
     name: str | None = None
+    name_under: str | None = None
 
 
 class LocatorError(LookupError):
@@ -383,17 +405,33 @@ class BindingRefusedError(LocatorError):
 
 
 def _name_as_written(name: str | None) -> str | None:
-    """A snapshot name, decoded from JSON, or None for one that holds a lone
-    surrogate, which no locator can carry. (Playwright 1.63's snapshot leaves
-    out a name of thousands of characters itself.)"""
-    if name is None:
-        return None
-    decoded: str = json.loads(name)
+    """A snapshot name, decoded from JSON, or None for one that can't be read
+    (`_unquoted`) or written (`_writable`). (Playwright 1.63's snapshot leaves out
+    a name of thousands of characters itself.)"""
+    said = None if name is None else _unquoted(name)
+    return None if said is None else _writable(said)
+
+
+def _writable(name: str) -> str | None:
+    """`name`, or None when it holds a lone surrogate, which no locator can carry."""
     try:
-        decoded.encode()
+        name.encode()
     except UnicodeEncodeError:
         return None
-    return decoded
+    return name
+
+
+def _described(line: re.Match[str]) -> tuple[str | None, re.Match[str] | None]:
+    """The ref that a snapshot's `line` gives its element, if it gives one, and
+    how the line describes the element (`_DESCRIBED`), or None when it can't be
+    read, as when its name is written /like this/."""
+    key = line["key"]
+    if key.startswith("'"):
+        key = key[1:-1].replace("''", "'")
+    own = ELEMENT_REF.search(key) if line["head"] else None
+    if own is None:
+        return None, _DESCRIBED.fullmatch(f"{key} ")
+    return own[1], _DESCRIBED.fullmatch(key, 0, own.start())
 
 
 def snapshot_elements(snapshot: str) -> dict[str, tuple[str, str | None]]:
@@ -401,30 +439,114 @@ def snapshot_elements(snapshot: str) -> dict[str, tuple[str, str | None]]:
     and the name, as written, that the snapshot gives the element."""
     elements: dict[str, tuple[str, str | None]] = {}
     for line in LINE.finditer(snapshot):
-        key = line["key"]
-        if key.startswith("'"):
-            key = key[1:-1].replace("''", "'")
-        own = ELEMENT_REF.search(key) if line["head"] else None
-        described = None if own is None else _DESCRIBED.fullmatch(key, 0, own.start())
-        if own is None or described is None:
+        ref, described = _described(line)
+        if ref is None or described is None:
             continue
-        elements[own[1]] = (described["role"], _name_as_written(described["name"]))
+        elements[ref] = (described["role"], _name_as_written(described["name"]))
     return elements
+
+
+def _unquoted(text: str) -> str | None:
+    """A `text` of a snapshot's line, as the page has it. Playwright quotes one
+    that YAML would misread as JSON does, but for a control character, and one
+    with such a character reads as None. So does one with an escape that the scan
+    for bound values cut."""
+    if not text.startswith('"'):
+        return text
+    try:
+        quoted: str = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return quoted
+
+
+def _indent(line: re.Match[str]) -> int:
+    return len(line[0]) - len(line[0].lstrip(" "))
+
+
+def _said_on(line: re.Match[str]) -> tuple[str | None, bool]:
+    """What `line` says toward the name of a control it is under, or None when it
+    can't be read, and whether the lines under it may say more. A property says
+    nothing, nor does a hidden element or anything under it, and an element's name
+    stands for all that is in it."""
+    if line["key"].startswith("/"):
+        return "", False
+    _, described = _described(line)
+    if described is None:
+        return None, False
+    if " [aria-hidden]" in described["attributes"]:
+        return "", False
+    if described["name"] is not None:
+        return _name_as_written(described["name"]), False
+    return _unquoted(line["rest"].removeprefix(":").removeprefix(" ")), True
+
+
+def _spelled(under: Iterable[re.Match[str]]) -> str | None:
+    """What the lines `under` a control say, in order (`_said_on`), joined with a
+    space and normalized, or None when one that counts can't be read."""
+    said: list[str] = []
+    unread: int | None = None
+    for line in under:
+        if unread is not None and _indent(line) > unread:
+            continue
+        text, more = _said_on(line)
+        if text is None:
+            return None
+        said.append(text)
+        unread = None if more else _indent(line)
+    return normalize(" ".join(said))
+
+
+def name_under(snapshot: str, ref: str) -> str | None:
+    """The name that the lines under `ref`'s spell in a session's `snapshot`, for a
+    control whose own line has none, or None (ADR-0025's #532 amendment).
+    Playwright leaves a name out when the elements inside already show its words.
+    What is read is only what the lines say, which can differ from the name the
+    page gives, so ask the page before using it (`_with_name_under`). An empty
+    name, one past `_NAME_UNDER_LENGTH` and one with a lone surrogate, which no
+    locator can carry, are None, and none is cut."""
+    lines = LINE.finditer(snapshot)
+    for line in lines:
+        own, described = _described(line)
+        if own == ref:
+            break
+    else:
+        return None
+    if (
+        described is None
+        or described["name"] is not None
+        or described["role"] not in NAMED_ROLES
+    ):
+        return None
+    name = _spelled(takewhile(lambda under: _indent(under) > _indent(line), lines))
+    if name is None or not 0 < len(name) <= _NAME_UNDER_LENGTH:
+        return None
+    return _writable(name)
+
+
+def name_in_pieces(redactor: Redactor, locator: Locator) -> bool:
+    """Whether `locator` is a role locator whose name holds a bound value in pieces
+    (`Redactor.finds_in_pieces`), as one does when the page shows the value in
+    groups or cut over the lines under a control, which `name_under` joins with
+    spaces. Explore and a heal never try one (ADR-0025's #532 amendment)."""
+    return isinstance(locator, ByRole) and redactor.finds_in_pieces(locator.name or "")
 
 
 async def seen_element(session: BrowserSession, snapshot: str, ref: str) -> Seen:
     """The element `ref` names in the session's current snapshot, whose text
-    is `snapshot`, with the role and name the snapshot gives it."""
+    is `snapshot`, with the role and name the snapshot gives it, or the name that
+    the lines under its own spell. The page isn't asked about that name here: the
+    healer awaits this through `evaluation.bounded`, which waits for a look it
+    cancels to end, and the question lets go of the element with a read that a
+    busy page never answers."""
     element = await session.locate(ref)
     role, name = snapshot_elements(snapshot).get(ref, (None, None))
-    return Seen(element, role, name)
+    return Seen(element, role, name, name_under(snapshot, ref))
 
 
 def _text_read(snapshot: str, ref: str) -> str | None:
     """The text that a session's `snapshot` gives the element `ref`, or None when it
-    gives a name, no text or a line under it. Playwright quotes a text that YAML
-    would misread as JSON does, but for a control character, and one with such a
-    character reads as none."""
+    gives a name, no text, one that can't be read (`_unquoted`) or a line under it."""
     for line in LINE.finditer(snapshot):
         _, key, own = key_parts(line)
         if own is None or own[1] != ref:
@@ -433,14 +555,7 @@ def _text_read(snapshot: str, ref: str) -> str | None:
         unnamed = described is not None and described["name"] is None
         if not unnamed or not line["rest"].startswith(": "):
             return None
-        text = line["rest"][2:]
-        if not text.startswith('"'):
-            return text
-        try:
-            quoted: str = json.loads(text)
-        except json.JSONDecodeError:
-            return None
-        return quoted
+        return _unquoted(line["rest"][2:])
     return None
 
 
@@ -857,11 +972,30 @@ def _assertion_kinds(used: Seen, element: _Element, *, checks_text: bool) -> _By
     ]
 
 
+async def _with_name_under(
+    page: Page, used: Seen, drop: Callable[[Locator], bool]
+) -> Seen:
+    """`used`, with the name that the lines under its own spell as its name, if the
+    page gives the element that name now: it is among what the role locator by it
+    finds. Else `used`, unnamed, as when the page breaks the question. The locator
+    is one that resolution would ask for, so one that `drop` names is never asked
+    (ADR-0025's #532 amendment)."""
+    if used.name_under is None:
+        return used
+    by_name = ByRole.model_validate({"role": used.role, "name": used.name_under})
+    if drop(by_name):
+        return used
+    asked = is_among(role_query(page, by_name), used.element)
+    if not await _unless_the_page_breaks(page, asked, False):
+        return used
+    return replace(used, name=used.name_under)
+
+
 async def _placed(
     page: Page,
     used: Seen,
     use: Use,
-    kinds_of: Callable[[_Element], _ByKind],
+    kinds_of: _KindsOf,
     contract: Contract | None,
     *,
     tried: _Tried = _EVERY,
@@ -873,10 +1007,14 @@ async def _placed(
     that holds the spec's own words (`_first_in_row`); for a negative
     check, every one under every scope (`_every_scoped`). A candidate or a
     scope `tried` drops is never tried: the next of its kind, or the next
-    scope, is. Raises `LocatorError` when none does."""
+    scope, is. A control's name may be the one its lines spell
+    (`_with_name_under`). Raises `LocatorError` when none does."""
     element = await _facts(page, used.element)
     drop = tried.drop
-    kinds = [[each for each in kind if not drop(each)] for kind in kinds_of(element)]
+    named = await _with_name_under(page, used, drop)
+    kinds = [
+        [each for each in kind if not drop(each)] for kind in kinds_of(named, element)
+    ]
     found = [ByCss(css=scope) for scope in _scopes(element)]
     scopes = [scope for scope in found if not drop(scope)]
     held = [
@@ -1111,7 +1249,7 @@ async def _generate(
     page: Page,
     used: Seen,
     use: GeneratedUse,
-    kinds_of: Callable[[_Element], _ByKind],
+    kinds_of: _KindsOf,
     contract: Contract | None,
     *,
     tried: _Tried = _EVERY,
@@ -1131,9 +1269,7 @@ async def generate_for_action(
     `used`, in the grammar's order, each resolved alone, as an action, to
     that element on the page as it is now, inside `contract`'s region when
     there is one. Raises `LocatorError` when no locator does."""
-    return await _generate(
-        page, used, "action", lambda element: _action_kinds(used, element), contract
-    )
+    return await _generate(page, used, "action", _action_kinds, contract)
 
 
 async def generate_for_assertion(
@@ -1151,7 +1287,7 @@ async def generate_for_assertion(
         page,
         used,
         "assertion",
-        lambda element: _assertion_kinds(used, element, checks_text=checks_text),
+        partial(_assertion_kinds, checks_text=checks_text),
         contract,
     )
 
@@ -1212,7 +1348,7 @@ class TargetUses:
                     trial = _Trial(page, use, token, self.contract)
                     joins = await self._holds(use, trial.finds)
             if not joins:
-                kinds_of = self._kinds_of(used, use)
+                kinds_of = self._kinds_of(use)
                 by_row = acts(use) and not self.checks_text
                 words = self.words if by_row else ()
                 self._start(
@@ -1238,7 +1374,7 @@ class TargetUses:
                 page,
                 seen,
                 "negative_check",
-                self._kinds_of(seen, "negative_check"),
+                self._kinds_of("negative_check"),
                 self.contract,
                 tried=_Tried(self.drop),
             )
@@ -1269,14 +1405,12 @@ class TargetUses:
                 self._start(kept)
         return len(self._targets) - 1
 
-    def _kinds_of(self, used: Seen, use: Use) -> Callable[[_Element], _ByKind]:
-        """The grammar's kinds for `use` of the element `used`: a negative
-        check's are an assertion's, each scoped later."""
+    def _kinds_of(self, use: Use) -> _KindsOf:
+        """The grammar's kinds for `use`: a negative check's are an
+        assertion's, each scoped later."""
         if acts(use):
-            return lambda element: _action_kinds(used, element)
-        return lambda element: _assertion_kinds(
-            used, element, checks_text=self.checks_text
-        )
+            return _action_kinds
+        return partial(_assertion_kinds, checks_text=self.checks_text)
 
     def _start(self, locators: tuple[Locator, ...]) -> None:
         self._targets.append(
