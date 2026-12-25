@@ -116,6 +116,14 @@ WITHHELD = {
     ),
     # MathML's, which is drawn, unlike HTML's.
     "a template in a formula": (FORMULA.format(SPLIT), SPELLED),
+    # What isn't drawn between its parts doesn't part it for the scan either.
+    "a split around what no slot shows": (
+        (
+            f'<p style="{LOOK}"><b>{START}</b><span id=host>Light</span><i>{END}</i>'
+            "</p><script>host.attachShadow({mode: 'open'})</script>"
+        ),
+        SPELLED,
+    ),
 }
 
 # Each page's markup, and how many green squares its picture shows: the marker,
@@ -158,6 +166,12 @@ KEPT = {
             "<div contenteditable><select><optgroup><option>1<option selected>2"
             f"</optgroup><option>3</select></div>{GREEN_SQUARE}"
         ),
+        2,
+    ),
+    # DevTools is asked about every render, but the text check that would find
+    # this is a first baseline's alone (ADR-0024's #369 amendment).
+    "a hidden value in groups": (
+        f'<p style="display: none">{IN_GROUPS}</p>{GREEN_SQUARE}',
         2,
     ),
 }
