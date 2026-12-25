@@ -35,7 +35,7 @@ from aqa_runner.run_record import COSTS
 from aqa_runner.strict_replay import Replayed, StrictRun
 from machine import Machine
 from run import HealFactory
-from test_pilot_replay import ACCOUNT, BINDING
+from test_pilot_replay import ACCOUNT, BINDING, SECRET
 from test_run import (
     BENIGN,
     BUG,
@@ -47,6 +47,7 @@ from test_run import (
     OTHER,
     PRIVATE,
     SOURCE,
+    TOO_LARGE,
     End,
     FakeRuns,
     KeyedDocker,
@@ -812,6 +813,30 @@ class AdmissionTests(RefusalTestCase):
             with self.subTest(split):
                 said = self.refuses("--rerun-reason", "x", split=split)
                 self.assertEqual(said, "--rerun-reason: not with --resume")
+
+    def test_a_limit_above_1000_dollars(self) -> None:
+        self.cut_at(3)
+        before = self.state()
+        self.docker.calls.clear()
+        for limit in TOO_LARGE:
+            with self.subTest(limit[:9]):
+                code, shown = self.command("--resume", limit=limit)
+                self.assertEqual((code, self.docker.calls), (2, []))
+                self.assertRegex(shown, "error: argument --max-usd: .* at most 1000\n$")
+                self.assertNotIn(limit, shown)
+                self.assertEqual(self.state(), before)
+
+    def test_a_test_secret_that_the_provider_key_holds(self) -> None:
+        """Set after the stop: the run itself had another value."""
+        self.bench.config["secrets"] = BINDING
+        self.bench.specs["alpha"]["preconditions"]["account"] = ACCOUNT
+        os.environ |= SECRET
+        self.cut_at(3)
+        os.environ |= dict.fromkeys(SECRET, KEY)
+        said = self.refuses(want=12)
+        self.assertRegex(said, rf"^AQA_SECRET_\*: .*{KEY_VARIABLE}")
+        os.environ |= SECRET
+        self.resumed()
 
     def test_a_dirty_tree_comes_before_an_out_with_no_plan(self) -> None:
         dirty = SOURCE._replace(dirty=True)

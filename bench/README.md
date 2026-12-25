@@ -199,13 +199,14 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
 - **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID or a variable, and never quotes a file or a value. It refuses:
   - no `ANTHROPIC_API_KEY`, or a command that holds its value anywhere, since the command is kept as you type it. That is checked before anything else, and the message doesn't show the key;
   - no `--split`, or one other than `dev` and `test`;
-  - no `--max-usd`, or one that isn't a finite amount or is less than one run's `heal_model_usd`;
+  - no `--max-usd`, or one that isn't a finite amount, is above 1,000 USD or is less than one run's `heal_model_usd`. The bound of 1,000 USD catches a slip in the typing. It is no permission to spend;
   - a dirty source tree, an `--out` that exists (`--resume` takes one, *Resuming a stopped run*, below), an app with no stack, or an invalid stack variable;
   - a `--case` that isn't a dev case of the app, and a `--spec` that isn't one of its specs or is a twin;
   - a `--rerun-reason` with `--split dev`;
   - a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
   - on a full run, a case that no result could score, such as a bug whose `expectation_violated` rows are all on twins. The command finds out by scoring a plain pass of every planned pair;
-  - a Chromium that doesn't start with its sandbox on. The command starts one to read its version.
+  - a Chromium that doesn't start with its sandbox on. The command starts one to read its version;
+  - a test secret that can't be used (exit 12), once nothing else here is wrong. It isn't set or is too short, its value is in another variable too, or Playwright would log it (`DEBUG`, `DEBUGP`). One whose value is the provider key's, or a part of it, is refused as well (*The key*, below).
 - **Order.** It builds the images once, then switches to the clean app and to each selected case, in case-ID order. Under each, every selected spec runs once, in spec-ID order. There is one switch for each, and none between specs or for a repeat. Before it switches a case on, it checks that the next run fits the limit and that the source hasn't changed. A dev run never switches a test-split case, and a test run never a dev one.
 - **Each run is one `aqa run` of one spec,** with a Playwright driver and a healer of its own, built from the config values that `aqa run` reads. Its record goes where `aqa run` puts it, `apps/<app>/qa/.aqa/runs/`, which git ignores. The records may hold page text and stay private.
 - **Twins.** A spec with a `visual: model` expectation never runs, since `aqa run` refuses it. The command finds the twins in the spec files, lists them in the plan, and names them to the scorer, which leaves their rows out.
@@ -216,7 +217,7 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
   - *Expected limit:* only the selected pairs with a `drift_consistent` row spend theirs.
 
   The total can pass `--max-usd` by one call's responses, because a run checks its budget after each response (ADR-0024's #244 amendment). A call that got no response isn't priced, so if the provider bills it, the command can't see it. A limit equal to the expected limit can stop a run early: each run needs a full `heal_model_usd` left, even one that will spend nothing, and a bug that blocks a step also causes a heal.
-- **The key** is out of the environment while the command runs, so Docker, git and Playwright's driver never inherit it. It is there only while a model client is being built.
+- **The key** is out of the environment while the command runs, so Docker, git and Playwright's driver never inherit it. It is there only while a model client is being built. The test secrets (`AQA_SECRET_<NAME>`) are another matter: they stay in the environment, so all three do inherit them. That is why a test secret that holds the key's value is refused. Only the secrets that a selected spec uses are looked at, so the key still reaches all three from any other variable, and from a longer secret that contains it. By the time of the refusal, git and the driver have started and inherited the value, and Docker hasn't.
 - **Time.** Runs have no time limit, as `aqa run` has none. Ctrl-C stops the command. The run can then be resumed, or `flags.py clean <app>` resets the app.
 
 Everything it writes is under `--out`, but for the run records and, on the test split, the start record. Each file is JSON with `schema_version: 1`, written once, and dollar amounts are strings, as in `costs.jsonl`. A file that the command can't finish, on a full disk for example, is removed, so only a power cut or a kill can leave half of one. No file, and nothing printed, holds a URL, error text or a reason from a run, page text, or more of a heal proposal than whether there was one. The command line and the `--rerun-reason` are kept as you type them.
@@ -269,11 +270,12 @@ It works on both splits, as often as needed, after a Ctrl-C, an error, the spend
 11. On the test split, the source didn't change during the run, and `--out` has the app's last runs. The newest run that `--out` knows has a record in `apps/<app>/qa/.aqa/runs/`, and no record there is newer. Before the first run, the time in the start record stands in for that run. A record that is empty is of a run that ended before its first step, and doesn't count. The message names the record.
 12. When a run is missing, one more fits in `--max-usd`.
 
-**When it is refused.** Some causes can be put right, such as a variable that isn't set, an argument typed otherwise, a dirty tree, a lock or too low a limit. Put it right and resume. In four cases there is nothing to resume here, and a new start isn't the answer either:
+**When it is refused.** Some causes can be put right, such as a variable that isn't set, an argument typed otherwise, a dirty tree, a lock or too low a limit. Put it right and resume. In five cases there is nothing to resume here, and a new start isn't the answer either:
 - **The run completed** (check 9). Its runs are all there and its `report.json` is final, whatever its `exit`: give a full run's to `results.py write`. If the app is still on a case, `flags.py clean <app>` puts it back. Only a completed test run with `source_unchanged` false is over, as below.
 - **The app was started again after this run** (check 6). The newer start is the one that counts, so resume that one if it stopped.
-- **The run has no start record** (check 6). It never counted, so type its first command again with a new `--out`.
+- **The run has no start record** (check 6), and it was made in this checkout. It never counted, so type its first command again with a new `--out`.
 - **The app has a newer run record** (check 11), and this `--out` is a copy. Resume the `--out` that has all of the runs.
+- **The run was made in another checkout,** and this `--out` is a copy. Its start record and its run records are there, so resume it there. A new start here would use up another run of the test split. Here the refusal is one of three that read as if the run were over: `no start record is this run's` (check 6), `run_id: its run record can't be read` (check 8), or `missing, and it's the last run's` (check 11).
 
 Otherwise the run is over: on dev, start again with a new `--out`; on the test split, start again with a new `--out` and a `--rerun-reason`.
 
@@ -283,7 +285,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 **The receipt of a run that was cut short** has the run's own number and start mark; `outcome`, which is `stopped_while_running`; no failed check; `complete` false, `settled` true and `proposed` false; null `seconds` and `switch_seconds`; its `calls`, from its run record; and `repeats` when it was a repeat. Nothing else of the run's record is used, not even an answer.
 
-**How it counts.** The factory's orchestrator accepted these rules on 2026-12-24, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them. ADR-0015's #430 amendment has the reasons, and ADR-0022's those for rule D.
+**How it counts.** The factory's orchestrator accepted these rules on 2026-12-24. The maintainer is told of them and hasn't reviewed them. A, B and C say how a figure is counted, and come under the maintainer's permission of 2026-12-23 for such rules (*Similar rules in the rest of M3*, in ADR-0015's #373 amendment). D, E and F are choices about the command, which the orchestrator accepted under the maintainer's general go-ahead of 2026-12-22 to finish M3. ADR-0015's #430 amendment has the reasons, and ADR-0022's those for rule D.
 - **A.** A run that was under way at a stop gave no answer, whatever its own record holds. Its pair gets the one repeat that any run without an answer gets, and both are listed.
 - **B.** A repeat that was under way at a stop was the pair's last run. A row under a case is then a miss, and a pair with no row is unanswered. On the clean app the run is over.
 - **C.** What such a run spent counts in the total and towards `--max-usd`, and not in the median cost of a repair attempt.
@@ -294,7 +296,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 **Limits:**
 - **On dev, nothing compares `--out` with the app's run records.** An `--out` that lost its last files, in a copy that didn't finish for example, reads as a killed command's. The runs that it lacks are made again, and what they cost isn't counted.
 - **On the test split, some changes still pass** and leave no trace in the results file:
-  - Two copies of one `--out` both go on when they are resumed before either has made another run, since each has a lock of its own. That gives two reports for one start. So does a copy in another checkout, if it was made before the first run.
+  - Two copies of one `--out` both go on when they are resumed before either has made another run, since each has a lock of its own. That gives two reports for one start. So does a copy in another checkout, if it was made before the first run, or if the app's run records were copied with it, as in a copy of the whole checkout or a restored backup.
   - Files changed by hand so that they still fit together: the last runs taken out of `--out` and out of the app's run records; `costs.jsonl` deleted, or cut at the end of a line, after a kill, which hides what the run under way spent; or an older start's `runs/` put into the newest start's `--out` before that has made a run.
   - A clock that was set back, since a run's record is newer by the time in its name.
 - When only the last receipt is missing, deleted by hand or lost in a copy together with the stopped report, its start mark reads as a run cut short. Rules A and B apply to it, and the results file lists it as cut short.
@@ -309,9 +311,9 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 ### The test split
 
-`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374 and #449 amendments have the reasons). The test split is meant to run once for each app and manifest version.
+`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449 and #457 amendments have the reasons). The test split is meant to run once for each app and manifest version.
 
-**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. In this order:
+**What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` and the name of a branch or a tag are in quotes, with escapes, unless they have only ASCII letters, digits, `.`, `_`, `-` and `/`. Refusal 6 prints a path as it is. In this order:
 1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
 3. `--case` or `--spec`: the test split runs whole.
@@ -319,13 +321,11 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 5. A start record that Git or another worktree has, or may have, and this checkout doesn't, whichever app you ask for:
    - one in `HEAD` that is gone from the disk;
    - one that a branch, a remote-tracking branch or a tag has and `HEAD` doesn't. Merge that ref first;
-   - one in a stash entry that isn't on disk here, byte for byte, whether it was tracked, staged, untracked or ignored. Bring it back with the command in the message, `git stash apply stash@{N}`. A record that was staged comes back staged, which makes the tree dirty until you unstage it (`git restore --staged <path>`). The entry can stay;
-   - one in another worktree of this repository that isn't on disk here, byte for byte. Copy it here when both checkouts are at one commit, or else commit it there and merge it. A `bench/results/starts/` there that can't be read as a plain folder, or a file in it that can't be read, is refused too;
-   - a stash list that Git can't read whole, whatever its entries hold, since a record in the lost part would go unseen. The message is `refs/stash: Git can't read all of its entries`. Stash nothing more until it is repaired, because a new entry can hide the damage:
-     - `git fsck` names an entry whose commit is missing (`refs/stash: invalid reflog entry`). Get that object back from a copy of the repository.
-     - Otherwise `refs/stash` and its log, `.git/logs/refs/stash` in the main checkout, don't agree. Note the newest entry's commit: `git rev-parse refs/stash` prints it or, when that fails, it is the second column of the log's last line. Then delete the file `.git/refs/stash` and the line in `.git/packed-refs` that ends with `refs/stash`, whichever there is, and run `git stash store <commit>`. While the ref still names that commit, `git stash store` changes nothing. From then on, give `git stash apply` an older entry's commit (`git rev-list -g refs/stash` lists them), because `stash@{N}` can lead to another entry.
+   - one in a stash entry that isn't on disk here, byte for byte, whether it was tracked, staged, untracked or ignored. Bring it back with the command in the message, `git stash apply stash@{N}`. A record that was staged comes back staged, which makes the tree dirty until you unstage it (`git restore --staged <path>`). The entry can stay. The guard reads every object as it was stored. So when `git stash apply` calls the entry "not a stash-like commit", first take away what `git replace` put in its place (`git replace -d <commit>`);
+   - one in another worktree of this repository that isn't on disk here, byte for byte. Copy it here when both checkouts are at one commit, or else commit it there and merge it. A `bench/results/starts/` there that can't be read as a plain folder, or a file in it that can't be read, is refused too. So is any other file in it, such as a `.DS_Store`. The message says that this file can be deleted there, unless it has a start record's name or holds a whole one;
+   - a stash list that Git can't read whole, whatever its entries hold, since a record in the lost part would go unseen. The message is `refs/stash: Git can't read all of its entries`. When the newest entry's own commit is missing, it is `CalledProcessError`, after Git's `missing object`. Stash nothing more, because a new entry can hide the damage, and follow *Repairing the stash list*, below.
 
-   Apart from what can't be read, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
+   Apart from what can't be read and any other file in that folder, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
 6. What a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, or a hash file that isn't committed.
 7. A split hash that is missing, or that isn't the manifest's.
 8. A content hash that is missing, or that isn't what `freeze.py` computes now.
@@ -334,6 +334,79 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
     - `--resume` starts no run, so a stricter check takes this one's place: the plan built now must have a start record here, and it must be the app's newest. The run goes on under that record, with the reason it has. No record is written, and it stays one run.
 
 What every run refuses comes next, except a missing key, which is found first of all. Two refusals need the finished plan, so they come last, after an unusable secret's exit 12: a reason that an earlier run from the same source already gave, and a start record that another command put in place first.
+
+**Repairing the stash list.** Git keeps the list in two files of the main checkout: `.git/refs/stash` names the newest entry, and its log, `.git/logs/refs/stash`, has a line for each. A power cut can damage either. These steps keep every entry that Git can still find, and `RepairTests` in `harness/test_starts.py` runs their commands on damaged lists. Type them in the main checkout, in one shell and in this order. `<copy>` is a new folder, such as `.scratch/stash-1`. An error that says there is no such file is fine, since some of the files may be gone.
+1. **Hold still.** Stash nothing, start no benchmark run and run no `git gc` until step 8 has passed. Until then, type no Git command but those below, since some start a `gc` themselves (`git fetch` and `git commit` do). A `gc` can delete a lost entry for good, and in between the guard can pass while a record is missing. No step uses `git stash clear`, `git stash pop`, `git stash drop` or `git update-ref -d`, because each of them deletes entries.
+2. **Copy** the files, whichever there are. The first line is for the later steps: in another language `git fsck` uses other words, and `cut` can fail on a line that a power cut ended inside a letter.
+   ```bash
+   export LC_ALL=C
+   mkdir -p .scratch && mkdir <copy>
+   cp .git/refs/stash <copy>/ref
+   cp .git/logs/refs/stash <copy>/log
+   cp .git/packed-refs <copy>/packed-refs
+   ```
+3. **Clean the log,** if there is one. The first command shows the lines that Git can't read, such as one of NULs or a last one cut short. The second writes the log again without them, from the copy. It keeps a line that was cut short only in its message, and gives it its newline back. If the second says that there is no such file, `<copy>` was mistyped and the log is empty now: type it again.
+   ```bash
+   grep -avE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' <copy>/log | cat -v
+   grep -aE '^[0-9a-f]{40} [0-9a-f]{40} [^>]*> [0-9]+ [+-][0-9]{4}' <copy>/log > .git/logs/refs/stash
+   ```
+4. **Note what may be lost:** the commits that these commands print, in this order:
+   - the commit that `refs/stash` names, when that is an entry. If it isn't, this prints an error or nothing:
+     ```bash
+     git rev-list --no-walk --min-parents=2 refs/stash
+     ```
+   - each commit in the first column of the log that no second column has, zeros aside. A line starts with the commit of the entry before it, and `git fsck` counts that as in use. So it says nothing of an entry whose own line was damaged when a newer line follows:
+     ```bash
+     awk '{old[$1]; new[$2]} END {for (id in old) if (!(id in new) && id !~ /^0+$/) print id}' .git/logs/refs/stash
+     ```
+   - each commit that nothing leads to and that a stash made, oldest first, with its date and subject:
+     ```bash
+     git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reverse --no-walk --stdin --format='%H %cI %s' | grep -aE '^[^ ]+ [^ ]+ (WIP on|On|untracked files on|index on) ' | cat -v
+     ```
+     `WIP on` and `On` are entries. Some may have been dropped on purpose. The two can't be told apart, and an entry too many does no harm.
+
+     `untracked files on` and `index on` are what is left of an entry whose own commit is missing, whatever else `git fsck` says. Don't note one of these, but bring back every start record in it that isn't here, byte for byte. The first command lists its records. The third prints nothing when a record is here. When it prints anything, type the last two, which keep another file of that name in `<copy>`. If that one is a whole record too, the app was started twice and the guard sees one of the two, so keep both:
+     ```bash
+     git ls-tree -r --name-only <commit> bench/results/starts/
+     mkdir -p bench/results/starts
+     git show <commit>:<path> | cmp - <path>
+     mv <path> <copy>/
+     git show <commit>:<path> > <path>
+     ```
+
+   When `git fsck` stops at an object, or says `invalid reflog entry` or `invalid sha1 pointer` with a commit, follow *An entry whose own commit is missing*, below. `invalid sha1 pointer` with nothing but zeros is only the broken ref.
+5. **Check that each noted commit can be stored:** it can be read, and it has a second parent. This prints it when both hold. Leave out one that it doesn't print, since that is no entry. `bad object` means that the commit is missing (below).
+   ```bash
+   git rev-list --no-walk --min-parents=2 <commit>
+   ```
+6. **When no commit is left,** note the one in the second column of the log's last line. When the log has no line either, Git can find no entry any more, and step 7 only deletes.
+   ```bash
+   tail -n 1 .git/logs/refs/stash | cut -d ' ' -f 2
+   ```
+7. **Only then delete the ref,** which is the file `.git/refs/stash`, the line in `.git/packed-refs` that ends with `refs/stash`, or both. At once store each commit that is left, the ref's own first, so that it is back whatever stops you next. The ref has to go before that: storing the commit that it names changes nothing, and storing another one drops that entry when the log lacks it. `sed` leaves the old file as `.git/packed-refs.bak`. When `git stash store` says that `.git/refs/stash.lock` exists, a power cut left that file: delete it, and store the commit again.
+   ```bash
+   rm .git/refs/stash
+   sed -i.bak '/ refs\/stash$/d' .git/packed-refs
+   git stash store <commit>
+   ```
+8. **Check the result.** The first command has to list every commit that you stored and every one that the second prints. If it doesn't, or if anything stopped you on the way, begin again at step 1 with a new `<copy>`: `git fsck` then names what the ref and the log no longer do.
+   ```bash
+   git rev-list -g refs/stash
+   cut -d ' ' -f 2 .git/logs/refs/stash
+   ```
+
+From then on, give `git stash apply` a commit from that first list, and never use `git stash pop` or `git stash drop` with `stash@{N}`: it can show one entry and delete another. The guard's `stash@{N}` is line N of the list, counted from 0.
+
+*An entry whose own commit is missing.* Get the object `.git/objects/<first two digits>/<the rest>` back from a copy of the repository, such as a backup, and type step 4's commands again. A clone has no stash. When no copy has it, the entry is lost, but its untracked files and its index are commits of their own, so step 4 can still find a start record in them:
+- An object file that is empty stops `git fsck`, which then names it. Move it out of the way. `<object>` is its place below `.git/objects/`:
+  ```bash
+  mv .git/objects/<object> <copy>/
+  ```
+- Take the entry's own line out of the log, if it is there, and type step 4's commands again:
+  ```bash
+  sed '/^[0-9a-f]* <commit> /d' .git/logs/refs/stash > <copy>/left && cp <copy>/left .git/logs/refs/stash
+  ```
+  They can go on naming the commit, because `refs/stash` or the log's next line still does. That is no entry any more, so go on, and leave it out at step 5.
 
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
 
@@ -344,9 +417,12 @@ What every run refuses comes next, except a missing key, which is found first of
 4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the frozen commit can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
 
 **What the guard can't see:**
-- a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet;
+- a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet. It reports none when both clones hold the same record, as after a copy of the whole checkout;
 - a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
-- a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
+- a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest, and what `git rebase --autostash` put away, until the rebase ends;
+- a stash entry that a power cut lost so that neither `refs/stash` nor its log names it any more. There is no `refs/stash` and the log is empty or gone, or the log alone was emptied, which leaves only the newest entry, or the ref is back at an older entry in `packed-refs` and the log lost its newest line whole. Nothing that is left tells such an entry from one that was dropped. Until Git clears it away, `git fsck` still names its commit or, when that is missing too, its parts (step 4 of the repair);
+- damage to the stash list that a newer stash has covered: two lines of the log that ran into one, or a newest line that was lost;
+- a whole line that was taken out of the stash's log by hand, or a graft file (`.git/info/grafts`) or a `.git/shallow` that was written by hand;
 - a start record that was committed on a detached `HEAD` and that no branch, remote-tracking branch or tag has, once another commit is checked out;
 - a record edited or deleted by hand before it is committed, or deleted by a commit that every branch has;
 - some copies of a stopped run's `--out`, and some changes to one by hand (*Resuming a stopped run*, above, *Limits*);
