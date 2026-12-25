@@ -20,7 +20,7 @@ import pytest
 from aqa_core.compiled import ByCss, ByTestId, CompiledScript, Locator, Target
 from aqa_core.coverage_plan import CoveragePlan
 from aqa_core.schema import Contract
-from aqa_runner import heal
+from aqa_runner import heal, locator_generation
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.locator_generation import (
     BindingRefusedError,
@@ -37,6 +37,7 @@ from aqa_runner.navigator import (
     Select,
 )
 from aqa_runner.navigator_tools import Attempt, Finished
+from playwright.async_api import Error
 
 from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests.explore_graph_fixtures import Move, calling
@@ -1072,6 +1073,22 @@ def test_a_box_that_changed_after_the_model_looked_is_refused_as_a_box(
     refused = on_lists(app, tmp_path, pages, changing)
 
     assert refused == dict.fromkeys(CHANGED_SINCE, no_locator("div"))
+    assert picks(app.seen) == []
+
+
+def test_a_page_that_breaks_the_reading_of_a_box_leaves_its_refusal(
+    app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As when the page navigates while the box is read.
+    async def broken(_: object) -> None:
+        raise Error("the page went away")
+
+    monkeypatch.setattr(locator_generation, "only_label", broken, raising=False)
+    pages = {"a-flex-row": SHOWS_ONLY_ITS_LABEL["a-flex-row"]}
+
+    refused = on_lists(app, tmp_path, pages, clicked)
+
+    assert refused == {"a-flex-row": no_locator("div")}
     assert picks(app.seen) == []
 
 
