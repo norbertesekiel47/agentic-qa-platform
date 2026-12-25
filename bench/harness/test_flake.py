@@ -12,6 +12,7 @@ import asyncio
 import gc
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import flags
 import flake
+import freeze
 import manifest
 import pilot_report
 import roster
@@ -620,7 +622,9 @@ class EndingTests(FlakeTestCase):
             self.assertEqual((code, shown.endswith(line)), (130, True), shown)
 
 
-class RefusalTests(FlakeTestCase):
+class RefusalTestCase(FlakeTestCase):
+    count = 0
+
     def refused(self, *extra: str, want: int = 2) -> str:
         """The one line a refusal prints, once nothing was touched."""
         existed = self.out.exists()
@@ -632,6 +636,82 @@ class RefusalTests(FlakeTestCase):
         self.assertNotIn("fake-", shown)
         return shown.splitlines()[-1]
 
+    def refuses(self, line: str, *extra: str, out: str | None = None) -> None:
+        """Neither a full run nor a diagnostic does anything but print `line`."""
+        for kind in ((), ("--diagnostic",)):
+            self.count += 1
+            self.fresh(out or f".scratch/refused{self.count}")
+            with self.subTest(line, kind=kind):
+                code, shown = self.command(*extra, *kind)
+                self.assertEqual((code, shown), (2, f"error: {line}\n"))
+                self.assertEqual((self.docker.calls, self.replays.seen), ([], []))
+                self.assertFalse(self.out.exists())
+
+    def runs(self) -> None:
+        """The same two commands run, with no hash file to be found."""
+        for path in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            self.assertFalse((self.root / path).exists())
+        for kind in ((), ("--diagnostic",)):
+            with self.subTest("without the fault", kind=kind):
+                self.fresh(f".scratch/runs{len(kind)}")
+                code, shown = self.command(*kind)
+                self.assertEqual(code, 0, shown)
+
+
+class AdmissionTests(RefusalTestCase):
+    """Whose code runs, which comes before anything of the checkout is read."""
+
+    def foreign(self, place: Path, *extra: str) -> None:
+        self.refuses(
+            f"{place}: the code that runs isn't this checkout's, so the commit in the "
+            "report wouldn't be the one that made the numbers",
+            *extra,
+        )
+
+    def test_code_of_another_checkout_comes_before_the_tree(self) -> None:
+        self.sources = [SOURCE._replace(dirty=True)] * 6
+        for place in tuple(self.code):
+            with patch.dict(self.code, {place: Path("/nowhere") / place}):
+                self.foreign(place)
+        self.assertEqual(self.source_keyed, [])
+        # Before what a full run refuses of its options, too.
+        with patch.dict(self.code, dict.fromkeys(self.code, Path("/nowhere"))):
+            self.assertIn("isn't this checkout's", self.refused("--repeat", "19"))
+        self.sources = []
+        self.runs()
+
+    def test_a_copied_harness_module(self) -> None:
+        place = Path("bench/harness/metrics.py")
+        for file in (Path("/nowhere") / place, self.root / "metrics.py", None):
+            with patch.dict(self.modules, {place: file}):
+                self.foreign(place)
+        self.runs()
+
+    def test_a_started_script_that_is_another(self) -> None:
+        link = self.root / ".scratch" / "flake.py"
+        link.parent.mkdir()
+        link.symlink_to("/nowhere/bench/harness/flake.py")
+        for script in (
+            *("../flake.py", "bench/flake.py", ".scratch/flake.py"),
+            *("bench/harness/run.py", "-c"),
+        ):
+            with self.subTest(script), patch("sys.argv", [script]):
+                self.foreign(Path("bench/harness/flake.py"))
+        # The same file, however its path is spelled.
+        with patch("sys.argv", ["bench/../bench/harness/flake.py"]):
+            self.runs()
+
+    def test_an_absolute_path_in_the_command(self) -> None:
+        said = "must be a relative path, since the command is published as typed"
+        with patch("sys.argv", [str(self.root / "bench/harness/flake.py")]):
+            self.refuses(f"flake.py: {said}")
+        given = self.root / "given"
+        self.refuses(f"--out: {said}", "--out", str(given))
+        self.assertFalse(given.exists())
+        self.runs()
+
+
+class RefusalTests(RefusalTestCase):
     def test_other_repeats_and_named_specs_need_a_diagnostic(self) -> None:
         for option, value in (
             ("--repeat", "19"),
@@ -734,7 +814,7 @@ class RefusalTests(FlakeTestCase):
             self.assertEqual(self.refused(), "error: OSError")
 
 
-class SourceTests(FlakeTestCase):
+class SourceTests(RefusalTestCase):
     """The real tree check, in a throwaway repository."""
 
     def setUp(self) -> None:
@@ -770,6 +850,39 @@ class SourceTests(FlakeTestCase):
         code, shown = self.small()
         self.assertEqual((code, self.docker.calls), (2, []))
         self.assertIn("--out: it can't hold", shown)
+
+    def test_a_change_that_git_was_told_not_to_show(self) -> None:
+        config = (self.bench.qa() / "config.yaml").relative_to(self.root).as_posix()
+        for told in ("skip-worktree", "assume-unchanged"):
+            with self.subTest(told):
+                self.repo.git("update-index", f"--{told}", "--", config)
+                self.bench.config["budgets"] = {"resolve_seconds": 5}
+                self.bench.save()
+                self.assertEqual(self.repo.git("status", "--porcelain"), "")
+                self.assertNotEqual(
+                    self.repo.git("show", f"HEAD:{config}"), Path(config).read_text()
+                )
+                self.refuses(
+                    f"{config}: Git was told not to show its changes (skip-worktree or "
+                    "assume-unchanged)"
+                )
+                del self.bench.config["budgets"]
+                self.repo.git("update-index", f"--no-{told}", "--", config)
+        self.runs()
+
+    def test_an_output_in_place_of_a_tracked_path(self) -> None:
+        """The tree check leaves `--out` out, so what it replaced wouldn't show."""
+        page = self.root / "docs" / "guide" / "page.txt"
+        page.parent.mkdir(parents=True)
+        page.write_text("fake-page")
+        self.repo.commit()
+        shutil.rmtree(self.root / "docs")
+        for out in ("docs/guide/page.txt", "docs/guide", "docs"):
+            self.refuses(
+                "--out: a path that Git tracks, or a folder with such a file", out=out
+            )
+        self.repo.git("checkout", "--", "docs")
+        self.runs()
 
 
 class PrivacyTests(FlakeTestCase):

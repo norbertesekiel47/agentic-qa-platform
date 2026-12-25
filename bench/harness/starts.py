@@ -4,7 +4,9 @@
 A run of an app's test split counts from the moment its start record is in place
 under bench/results/starts/, finished or not. A second run needs a reason, and
 exactly one of two commands at once gets the record. A refusal is a ValueError that
-names a path, a ref, a stash entry, an app or an option, never a value."""
+names a path, a ref, a stash entry, an app or an option, never a value.
+
+flake.py runs its checks of the code, of the tree and of what is hidden too (#470)."""
 
 import errno
 import fcntl
@@ -285,17 +287,18 @@ def refusing() -> Iterator[None]:
         raise ValueError(f"--split test: {shown}") from None
 
 
-def admit(root: Path, typed: Mapping[str, Path | None]) -> None:
+def admit(root: Path, script: str, typed: Mapping[str, Path | None]) -> None:
     """Refuse code that isn't `root`'s own, before anything of `root` is read, and an
-    absolute path among those `typed`, by their option. The script that was started
-    is code too."""
-    script = {HARNESS / "run.py": _file(typed["run.py"])}
-    for places in (running(), script, modules()):
+    absolute path among those `typed`, by their option. The harness's `script` that was
+    started is code too, and `typed` has the path it was started by under its name."""
+    whose = "that of --root" if "--root" in typed else "this checkout's"
+    started = {HARNESS / script: _file(typed[script])}
+    for places in (running(), started, modules()):
         for place, loaded in places.items():
             if loaded != root.resolve() / place:
                 raise ValueError(
-                    f"{place}: the code that runs isn't that of --root, so the commit "
-                    "in the report wouldn't be the one that made the numbers"
+                    f"{place}: the code that runs isn't {whose}, so the commit in the "
+                    "report wouldn't be the one that made the numbers"
                 )
     for option, path in typed.items():
         if path is not None and path.is_absolute():
@@ -448,9 +451,10 @@ def _there(other: Path, place: str) -> bytes:
     raise ValueError(f"worktree {other}: its {_printed(place)} can't be read")
 
 
-def _shown(root: Path, out: Path) -> None:
+def nothing_hidden(root: Path, out: Path, committed: Iterable[Path] = ()) -> None:
     """Refuse what a clean `git status` can hide: a file whose changes Git was told
-    not to show, one that `out` took the place of, and a hash file that Git ignores.
+    not to show, one of `committed` that Git doesn't track, since it may ignore it,
+    and a tracked path that `out` took the place of.
 
     Once nothing is hidden, each tracked file on disk is HEAD's."""
     tracked = set()
@@ -462,7 +466,7 @@ def _shown(root: Path, out: Path) -> None:
                 "assume-unchanged)"
             )
         tracked.add(name)
-    for path in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+    for path in committed:
         if path.as_posix() not in tracked:
             raise ValueError(f"{path}: not committed")
     here, there = root.resolve(), out.resolve()
@@ -478,7 +482,7 @@ def guard(
     _merged(root)
     _stashed(root)
     _in_worktrees(root)
-    _shown(root, out)
+    nothing_hidden(root, out, (manifest.SPLIT_HASH, freeze.CONTENT_HASH))
     if manifest.check(root):
         raise ValueError(
             f"{manifest.SPLIT_HASH}: missing, or not the hash of {manifest.MANIFEST} "

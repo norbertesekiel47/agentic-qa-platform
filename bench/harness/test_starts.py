@@ -353,12 +353,27 @@ class RunningTests(unittest.TestCase):
             "sys.argv = ['bench/harness/run.py']\n"
             "import run, starts\n"
             "typed = {'run.py': pathlib.Path(sys.argv[0])}\n"
-            "starts.admit(pathlib.Path('.'), typed)\n"
+            "starts.admit(pathlib.Path('.'), 'run.py', typed)\n"
             "print(*sorted(path.stem for path in starts.modules()))\n"
         )
         command = [sys.executable, "-c", script]
         found = subprocess.check_output(command, cwd=manifest.REPO_ROOT, text=True)
         self.assertLessEqual({"flags", "metrics", "run", "starts"}, set(found.split()))
+
+    def test_this_repositorys_own_flake_command_is_admitted(self) -> None:
+        """Every module that `flake.py` loads, in a process that starts no run."""
+        script = (
+            "import sys, pathlib\n"
+            "sys.path.insert(0, 'bench/harness')\n"
+            "sys.argv = ['bench/harness/flake.py']\n"
+            "import flake, starts\n"
+            "typed = {'flake.py': pathlib.Path(sys.argv[0])}\n"
+            "starts.admit(pathlib.Path('.'), 'flake.py', typed)\n"
+            "print(*sorted(path.stem for path in starts.modules()))\n"
+        )
+        command = [sys.executable, "-c", script]
+        found = subprocess.check_output(command, cwd=manifest.REPO_ROOT, text=True)
+        self.assertLessEqual({"flake", "metrics", "run", "starts"}, set(found.split()))
 
 
 class ElsewhereTestCase(StartsTestCase):

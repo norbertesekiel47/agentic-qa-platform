@@ -567,7 +567,7 @@ def _guarded(
             raise ValueError("--rerun-reason: only with --split test")
         return _clean(args, tools), ()
     with starts.refusing():
-        starts.admit(args.root, args.typed)
+        starts.admit(args.root, "run.py", args.typed)
         if args.case or args.spec:
             raise ValueError("--case and --spec: the test split runs whole")
         # An empty name counts as given.

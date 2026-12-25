@@ -235,11 +235,15 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
     ValueErrors, or an error whose type alone is shown. An unusable test secret
     comes last, since it has an exit code of its own."""
     root, out, app = args.root, args.out, args.app
+    typed = {"flake.py": Path(sys.argv[0]), "--out": out}
+    starts.admit(root, "flake.py", typed)
     if not args.diagnostic:
         _undiagnosed(args)
     start = tools.source(root, out)
     if start.dirty:
         raise ValueError(f"{root}: uncommitted changes, so no report could cite it")
+    # The guard asks for both hash files too, but a flake run reads no split.
+    starts.nothing_hidden(root, out)
     if out.exists():
         raise ValueError(f"{out}: exists")
     if app not in flags.STACKS:
