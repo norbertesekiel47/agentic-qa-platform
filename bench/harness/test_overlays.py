@@ -98,6 +98,9 @@ UNRECORDED = (
     "overlay: a run of the test split has none, so no start record is this plan's"
 )
 UNPUBLISHED = "overlay: a run of the test split has none"
+UNSTARTED = (
+    "kind: a verified run is of the dev split alone, so no start record is this plan's"
+)
 HEALER, VISION = "roles.healer.model", "roles.vision_fallback.model"
 VERIFIER = "roles.verifier.model"
 HAIKU, OPUS, SONNET = "claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-5-5"
@@ -814,6 +817,34 @@ class TestSplitTests(GuardTestCase):
             self.assertEqual(str(raised.exception), UNRECORDED)
         self.assertEqual(starts.record_of(plain, (first, record)), first)
         self.assertEqual(starts.next_record(plain, (), when).plan, first.plan)
+
+    def test_no_start_record_is_made_or_found_for_a_verified_plan(self) -> None:
+        """With a verifier's overlay or without one (#486)."""
+        self.ran()
+        plain = self.plan()
+
+        def refused(plan: Any) -> None:
+            # The record that it would have, in place as the app's newest.
+            earlier = starts.records(self.root)
+            own = {"number": len(earlier) + 1, "reason": "Power cut"}
+            own |= {"plan": run_report.plan_hash(plan)}
+            starts.claim(self.root, earlier[0].model_copy(update=own))
+            found, kept = starts.records(self.root), self.records()
+            self.assertEqual(len(found), len(earlier) + 1)
+            ways: dict[str, Callable[[], object]] = {
+                "next_record": lambda: starts.next_record(plan, (), datetime.now(UTC)),
+                "resumed": lambda: starts.resumed(self.root, plan),
+                "record_of": lambda: starts.record_of(plan, found),
+            }
+            for name, asked in ways.items():
+                with self.subTest(name, overlay=plan["overlay"] is not None):
+                    with self.assertRaises(ValueError) as raised:
+                        asked()
+                    self.assertEqual(str(raised.exception), UNSTARTED)
+            self.assertEqual(self.records(), kept)
+
+        for overlay in (None, recorded(self.root, "verifier-haiku")):
+            refused(plain | {"kind": "verified", "overlay": overlay})
 
 
 class StoppedTests(StoppedTestCase):
