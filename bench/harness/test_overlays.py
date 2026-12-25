@@ -11,11 +11,14 @@ Run: uv run pytest bench/harness/test_overlays.py
 
 import json
 import os
+import tempfile
 import threading
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
@@ -47,7 +50,7 @@ from results_table import render
 from test_flake import FlakeTestCase
 from test_pilot import FlagDocker, FlagServer, case
 from test_pilot_replay import COMPILED
-from test_results import ResultsTestCase
+from test_results import ResultsTestCase, resigned
 from test_results_table import document
 from test_resume import RefusalTestCase as ResumeRefusalTestCase
 from test_run import (
@@ -61,6 +64,7 @@ from test_run import (
     picks,
 )
 from test_run_test_split import GuardTestCase, StoppedTestCase
+from test_starts import Repo
 
 FOLDER = Path("bench/overlays")
 # Each overlay's one value (ADR-0007's 2026-12-10 amendment, D4).
@@ -98,6 +102,10 @@ UNRECORDED = (
     "overlay: a run of the test split has none, so no start record is this plan's"
 )
 UNPUBLISHED = "overlay: a run of the test split has none"
+UNSTARTED = (
+    "kind: a verified run is of the dev split alone, so no start record is this plan's"
+)
+AT = "at the report's commit"
 HEALER, VISION = "roles.healer.model", "roles.vision_fallback.model"
 VERIFIER = "roles.verifier.model"
 HAIKU, OPUS, SONNET = "claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-5-5"
@@ -123,6 +131,22 @@ def recorded(root: Path, name: str) -> dict[str, Any]:
     key, value = (MATRIX | VERIFIERS)[name]
     digest = sha256((root / FOLDER / f"{name}.yaml").read_bytes()).hexdigest()
     return {"name": name, "values": {key: value}, "hash": f"sha256:{digest}"}
+
+
+@contextmanager
+def told() -> Iterator[list[str]]:
+    """What the block, and each process that it starts, writes to the real stderr."""
+    said: list[str] = []
+    with tempfile.TemporaryFile() as file:
+        kept = os.dup(2)
+        os.dup2(file.fileno(), 2)
+        try:
+            yield said
+        finally:
+            os.dup2(kept, 2)
+            os.close(kept)
+        file.seek(0)
+        said.append(file.read().decode())
 
 
 class NotingClient(ScriptedClient):
@@ -815,6 +839,34 @@ class TestSplitTests(GuardTestCase):
         self.assertEqual(starts.record_of(plain, (first, record)), first)
         self.assertEqual(starts.next_record(plain, (), when).plan, first.plan)
 
+    def test_no_start_record_is_made_or_found_for_a_verified_plan(self) -> None:
+        """With a verifier's overlay or without one (#486)."""
+        self.ran()
+        plain = self.plan()
+
+        def refused(plan: Any) -> None:
+            # The record that it would have, in place as the app's newest.
+            earlier = starts.records(self.root)
+            own = {"number": len(earlier) + 1, "reason": "Power cut"}
+            own |= {"plan": run_report.plan_hash(plan)}
+            starts.claim(self.root, earlier[0].model_copy(update=own))
+            found, kept = starts.records(self.root), self.records()
+            self.assertEqual(len(found), len(earlier) + 1)
+            ways: dict[str, Callable[[], object]] = {
+                "next_record": lambda: starts.next_record(plan, (), datetime.now(UTC)),
+                "resumed": lambda: starts.resumed(self.root, plan),
+                "record_of": lambda: starts.record_of(plan, found),
+            }
+            for name, asked in ways.items():
+                with self.subTest(name, overlay=plan["overlay"] is not None):
+                    with self.assertRaises(ValueError) as raised:
+                        asked()
+                    self.assertEqual(str(raised.exception), UNSTARTED)
+            self.assertEqual(self.records(), kept)
+
+        for overlay in (None, recorded(self.root, "verifier-haiku")):
+            refused(plain | {"kind": "verified", "overlay": overlay})
+
 
 class StoppedTests(StoppedTestCase):
     def stopped(self, *extra: str) -> None:
@@ -927,6 +979,13 @@ class PublishedTests(AblationTestCase):
             self.assertEqual(code, 0, shown)
         self.assertEqual(len(self.files()), 6)
 
+    def test_an_inherited_git_dir_is_ignored(self) -> None:
+        """It would outrank the root, and the overlay come from another repository."""
+        folders, other = self.both("healer-haiku"), Repo(self)
+        with patch.dict(os.environ, {"GIT_DIR": str(other.root / ".git")}):
+            found = self.written(*folders)
+        self.assertEqual(found["overlay"], recorded(self.root, "healer-haiku"))
+
     def test_flake_reports_go_into_an_ablation_as_into_a_baseline(self) -> None:
         folders = self.both("vision-only")
         found = self.written(*folders, flakes=[self.flaked(), self.flaked("shop")])
@@ -937,17 +996,17 @@ class PublishedTests(AblationTestCase):
         typed, shown = "[x](y)|\n<z>", "\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"
         found = document() | {"split": "dev", "starts": None}
         values = {typed: typed, "heal.perception": "hybrid"}
-        found["overlay"] = {"name": "a_b", "values": values, "hash": typed}
+        found["overlay"] = {"name": "a-b", "values": values, "hash": typed}
         found["runs"]["shop"]["perception"] = typed
         text = render(found)
-        self.assertEqual((text.count(shown), text.count("a\\_b")), (2 + 1 + 1, 2))
+        self.assertEqual((text.count(shown), text.count("a\\-b")), (2 + 1 + 1, 2))
         self.assertNotIn(typed, text)
         self.assertIn(f"sets {shown} to {shown} and heal\\.perception to hybrid.", text)
 
-    def test_the_verified_table_waits_for_its_own_ticket(self) -> None:
+    def test_the_verified_table_waits_for_a_report_of_its_own(self) -> None:
         self.assertEqual(
             results.NO_VERIFIED,
-            "The checks that a model makes aren't measured yet (#486)",
+            "No verified report was given",
         )
 
 
@@ -1042,6 +1101,136 @@ class PublishedRefusalTests(AblationTestCase):
             with self.subTest(change.__name__):
                 self.refuses(said, self.edited(self.ours, change))
         self.assertEqual(self.write(self.ours, self.theirs)[0], 0)
+
+    def test_an_overlay_that_is_not_its_own_file_as_committed(self) -> None:
+        """Its values and its calls agree with the report's models each time (#486)."""
+        ours, other = (recorded(self.root, f"healer-{n}") for n in ("haiku", "opus"))
+        for name, overlay in {
+            "a name over another's values": ours | {"name": "healer-opus"},
+            "another's hash": ours | {"hash": other["hash"]},
+            "a key more": ours
+            | {"values": ours["values"] | {"heal.perception": "hybrid"}},
+        }.items():
+            with self.subTest(name):
+                self.refuses(
+                    f"overlay: not {FOLDER}/{overlay['name']}.yaml as Git has it {AT}",
+                    self.holding(self.ours, overlay=overlay),
+                )
+
+    def test_an_overlay_of_another_name_than_the_eight(self) -> None:
+        """No path is made of it, though a file of that name was committed."""
+        kept = (self.root / FOLDER / "healer-haiku.yaml").read_bytes()
+        (self.root / FOLDER / "fake-other.yaml").write_bytes(kept)
+        self.repo.commit()
+        renamed = recorded(self.root, "healer-haiku") | {"name": "fake-other"}
+        folder = self.holding(self.finish(), overlay=renamed)
+        with patch("subprocess.run", side_effect=AssertionError):
+            self.refuses(f"overlay: not one of {', '.join(overlays.NAMES)}", folder)
+
+    def test_a_commit_that_the_repository_does_not_have(self) -> None:
+        folder = self.holding(self.ours, commit="0" * 40)
+        with told() as said:
+            code, shown = self.write(folder)
+        self.assertEqual(
+            (code, shown),
+            (2, f"error: {FOLDER}/healer-haiku.yaml: Git has no such file {AT}\n"),
+        )
+        # Git names the commit in its own words.
+        self.assertEqual((said, self.files()), ([""], []))
+
+    def test_an_overlay_that_git_was_told_not_to_show(self) -> None:
+        """The run was made with Opus under the name of Haiku, and its report says so
+        in all but the name."""
+        path = self.root / FOLDER / "healer-haiku.yaml"
+        self.repo.git("update-index", "--skip-worktree", "--", str(path))
+        path.write_text(json.dumps(piece(HEALER, OPUS)))
+        folder = self.finish(ends={("ben1", "alpha"): [HEALED]})
+        report = json.loads((folder / "report.json").read_text())
+        self.assertTrue(report["source_unchanged"])
+        self.assertEqual(report["overlay"]["values"], {HEALER: OPUS})
+        self.assertEqual(report["models"]["healer"]["model"], OPUS)
+        said = f"overlay: not {FOLDER}/healer-haiku.yaml as Git has it {AT}"
+        self.refuses(said, folder)
+
+    def test_calls_that_the_reports_models_do_not_make(self) -> None:
+        """The digests cover the calls, so models that were edited don't fit them."""
+
+        def swapped(report: Any) -> None:
+            report["overlay"] = recorded(self.root, "healer-opus")
+            report["models"]["healer"]["model"] = OPUS
+
+        def answered(report: Any) -> None:
+            swapped(report)
+            report["models"]["healer"]["fallback"] = HAIKU
+
+        said = "runs.2: calls, models: they don't agree"
+        self.refuses(said, self.edited(self.ours, swapped))
+        # The real model as the fallback, which nothing here was refused for.
+        self.refuses(said, self.edited(self.ours, answered))
+
+        def calling(**changes: str) -> Path:
+            def change(report: Any) -> None:
+                (call,) = report["runs"][2]["calls"]
+                resigned(report["runs"][2], calls=[call | changes])
+
+            return self.edited(self.ours, change)
+
+        for name, value in {
+            "mode": "verified",
+            "role": "verifier",
+            "provider": "fake-provider",
+            "model": SONNET,
+        }.items():
+            with self.subTest(name):
+                self.refuses(said, calling(**{name: value}))
+        self.refuses(said, calling(role="vision_fallback"))
+        self.assertEqual(self.write(calling())[0], 0)
+
+    def test_a_baselines_calls_are_held_to_its_models_too(self) -> None:
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def modelled(**changes: str) -> Path:
+            return self.edited(
+                plain, lambda report: report["models"]["healer"].update(changes)
+            )
+
+        said = "runs.2: calls, models: they don't agree"
+        self.refuses(said, modelled(model=OPUS))
+        self.refuses(said, modelled(model=OPUS, fallback=SONNET))
+        # Git isn't read for a baseline.
+        with patch("subprocess.run", side_effect=AssertionError):
+            code, shown = self.write(modelled(fallback=OPUS))
+        self.assertEqual(code, 0, shown)
+
+    def test_a_fallbacks_call_comes_right_after_its_own_roles_refusal(self) -> None:
+        """The one way that `ModelRouter.call` makes one."""
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def called(*changes: dict[str, str]) -> Path:
+            def change(report: Any) -> None:
+                report["models"]["healer"]["fallback"] = OPUS
+                (call,) = report["runs"][2]["calls"]
+                resigned(report["runs"][2], calls=[call | each for each in changes])
+                cost = Decimal(call["cost_usd"]) * len(changes)
+                report["spent_usd"] = str(cost)
+
+            return self.edited(plain, change)
+
+        refusal, answer = {"status": "refusal"}, {"model": OPUS}
+        for name, calls in {
+            "the first call": (answer,),
+            "after an answer": ({}, answer),
+            "after half an answer": ({"status": "invalid"}, answer),
+            "after another role's": (refusal | {"role": "vision_fallback"}, answer),
+            "after the fallback's": (refusal, answer | refusal, answer),
+            "by a third model": (refusal, {"model": HAIKU}),
+        }.items():
+            with self.subTest(name):
+                self.refuses("runs.2: calls, models: they don't agree", called(*calls))
+        code, shown = self.write(called(refusal, answer, {}, refusal, answer))
+        self.assertEqual(code, 0, shown)
 
 
 class PublishedTestSplitTests(AblationTestCase):
