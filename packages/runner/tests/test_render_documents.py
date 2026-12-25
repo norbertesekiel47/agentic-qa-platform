@@ -72,9 +72,29 @@ GREEN_SQUARE = (
     '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
     '<rect width="20" height="20" fill="#0f0"/></svg>'
 )
+# The style sheets that a shadow root here links: an archive keeps those,
+# though not a shadow root's own <style>.
+SHEETS = {
+    "back.css": "::slotted(*) { visibility: visible !important }",
+    "late.css": (
+        "@keyframes show { to { visibility: visible } }"
+        " div { visibility: hidden; animation: show 0s 1000s forwards }"
+    ),
+}
+OBJECT = f"<object data=/held/groups type=text/html {SIZE}></object>"
+
+
+def slotted(sheet: str, shadow: str) -> str:
+    """The echoing object in a host whose shadow root has `shadow` and links
+    `sheet`."""
+    return (
+        f"<div id=host>{OBJECT}</div><script>host.attachShadow({{mode: 'open'}})"
+        f".innerHTML = '<link rel=stylesheet href=/held/{sheet}>{shadow}'</script>"
+    )
+
 
 ECHOES = {
-    "an object, in groups": f"<object data=/held/groups type=text/html {SIZE}></object>",
+    "an object, in groups": OBJECT,
     "an object, split": f"<object data=/held/split type=text/html {SIZE}></object>",
     "an embed, in groups": f"<embed src=/held/groups type=text/html {SIZE}>",
     "an embed, split": f"<embed src=/held/split type=text/html {SIZE}>",
@@ -86,24 +106,38 @@ ECHOES = {
     # other at its end, so it draws each of these.
     "an object an endless animation hides": (
         "<style>@keyframes hide { from, to { visibility: hidden } }"
-        " object { animation: hide 1s infinite }</style>"
-        f"<object data=/held/groups type=text/html {SIZE}></object>"
+        f" object {{ animation: hide 1s infinite }}</style>{OBJECT}"
     ),
     "an object a delayed animation shows": (
         "<style>@keyframes show { to { visibility: visible } }"
-        " object { visibility: hidden; animation: show 0s 1000s forwards }</style>"
-        f"<object data=/held/groups type=text/html {SIZE}></object>"
+        " object { visibility: hidden; animation: show 0s 1000s forwards }"
+        f"</style>{OBJECT}"
+    ),
+    "an object a slot's animated parent shows": slotted(
+        "late.css", "<div><slot></slot></div>"
+    ),
+    # `window[0]` is no frame of a shadow root's, so the page sends it the
+    # value itself.
+    "an object an animated host shows": (
+        "<style>@keyframes show { to { visibility: visible } }"
+        " #host { visibility: hidden; animation: show 0s 1000s forwards }</style>"
+        "<div id=host></div><script>"
+        f"host.attachShadow({{mode: 'open'}}).innerHTML = '{OBJECT}';"
+        " f.addEventListener('input', () => host.shadowRoot.querySelector('object')"
+        ".contentWindow.postMessage(f.value, '*'))</script>"
     ),
 }
 SVG = "<object data=/held/square.svg type=image/svg+xml></object>"
-# An SVG's own animation, which nothing puts at its end for a picture.
+# An SVG's own animation, which nothing puts at its end for a picture, around
+# an object that its shadow root's sheet shows whatever the object's style says.
 SET = (
-    '<svg width=600 height=120><g visibility="hidden">'
-    '<set attributeName="visibility" to="visible" begin="1000s"/>'
+    "<svg width=600 height=120><g>"
+    '<set attributeName="display" to="none" begin="0s" dur="1000s"/>'
     "<foreignObject width=600 height=120>"
-    f"<object data=/held/groups type=text/html {SIZE}></object>"
+    f"{slotted('back.css', '<slot></slot>')}"
     "</foreignObject></g></svg>"
 )
+DRAWN_FRAME = "<iframe src=/held/square.svg></iframe>"
 
 # Pages whose every document was walked or isn't drawn, each with how much
 # green its picture shows. A frame that isn't drawn holds red text.
@@ -130,6 +164,25 @@ KEPT = {
         ),
         MARKED,
     ),
+    # A document's names and a form's controls stand in for their own
+    # properties, so a script that reads those reads what the page put there.
+    "a frame beside a form named host": (
+        f"{DRAWN_FRAME}<form name=host></form>",
+        2 * MARKED,
+    ),
+    "a frame beside an image named host": (
+        f"{DRAWN_FRAME}<img name=host>",
+        2 * MARKED,
+    ),
+    "a frame beside a frame named host": (
+        f"{DRAWN_FRAME}<iframe name=host srcdoc></iframe>",
+        2 * MARKED,
+    ),
+    "a frame in a form with a parentNode": (
+        f"<form><input name=parentNode>{DRAWN_FRAME}</form>",
+        2 * MARKED,
+    ),
+    "a page with an image named readyState": ("<img name=readyState>", MARKED),
 }
 
 # Each page's markup, and which of its documents is still loading.
@@ -145,8 +198,8 @@ type Outcome = tuple[str, int, int]
 
 @asynccontextmanager
 async def serving(sites: Sites) -> AsyncIterator[tuple[BrowserSession, Page]]:
-    """A browser session whose pages get `DOCUMENTS` and a green square at
-    `/held/`, and a page to count pixels in."""
+    """A browser session whose pages get `DOCUMENTS`, `SHEETS` and a green
+    square at `/held/`, and a page to count pixels in."""
     async with browsing(sites, redactor=Redactor(bound(sites.app))) as session:
         scratch = await scratch_page(session)
         await scratch.set_content(f"<body style='margin:0'>{GREEN_SQUARE}")
@@ -158,6 +211,8 @@ async def serving(sites: Sites) -> AsyncIterator[tuple[BrowserSession, Page]]:
                 await route.fulfill(body=png, content_type="image/png")
             elif name == "square.svg":
                 await route.fulfill(body=GREEN_SQUARE, content_type="image/svg+xml")
+            elif name in SHEETS:
+                await route.fulfill(body=SHEETS[name], content_type="text/css")
             else:
                 await route.fulfill(
                     body=HTML + DOCUMENTS[name], content_type="text/html"
@@ -185,9 +240,11 @@ async def filled(session: BrowserSession, sites: Sites, markup: str) -> None:
     await session.page.unroute("**/holder")
 
 
-async def outcome(session: BrowserSession, scratch: Page) -> Outcome:
+async def outcome(
+    session: BrowserSession, scratch: Page, *, check_text: bool = False
+) -> Outcome:
     try:
-        png = (await take_screenshot(session)).png
+        png = (await take_screenshot(session, check_text=check_text)).png
     except ScreenshotWithheldError as withheld:
         return str(withheld), 0, 0
     return "taken", await red_pixels(scratch, png), await green_pixels(scratch, png)
@@ -241,6 +298,14 @@ async def captured(sites: Sites) -> dict[str, Outcome]:
                 if name == "a set":
                     set_before_the_picture(patch)
                 found[name] = await outcome(session, scratch)
+        # The text check's own reason is another.
+        await filled(session, sites, OBJECT)
+        await session.page.frames[-1].wait_for_selector(
+            "[data-shown]", state="attached"
+        )
+        found["a picture whose text is checked"] = await outcome(
+            session, scratch, check_text=True
+        )
         for name, markup in {
             "an SVG in an object": SVG,
             **{name: markup for name, (markup, _) in KEPT.items()},
@@ -254,12 +319,13 @@ async def captured(sites: Sites) -> dict[str, Outcome]:
                 found[f"{name}, still loading"] = await outcome(session, scratch)
         markup, _ = KEPT["a frame in a sandboxed frame"]
         await filled(session, sites, markup)
-        with pytest.MonkeyPatch.context() as patch:
-            # Where no rule reads it, the page keeps its picture.
-            patch.setattr(
-                screenshots, "DRAWN", "() => { throw new Error() }", raising=False
-            )
-            found["a script that fails"] = await outcome(session, scratch)
+        for script in ("DRAWN", "EMPTY"):
+            with pytest.MonkeyPatch.context() as patch:
+                # Where nothing runs it, the page keeps its picture.
+                patch.setattr(
+                    screenshots, script, "() => { throw new Error() }", raising=False
+                )
+                found[f"{script}, failing"] = await outcome(session, scratch)
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(Frame, "parent_frame", None)
             found["a parent that isn't listed"] = await outcome(session, scratch)
@@ -278,6 +344,12 @@ def test_a_value_in_another_elements_document_withholds_the_picture(
     outcomes: dict[str, Outcome], name: str
 ) -> None:
     assert outcomes[name] == (UNSCRUBBED, 0, 0)
+
+
+def test_a_picture_whose_text_is_checked_keeps_to_the_rule(
+    outcomes: dict[str, Outcome],
+) -> None:
+    assert outcomes["a picture whose text is checked"] == (UNSCRUBBED, 0, 0)
 
 
 # An SVG in an <object> is a document, though a PNG there isn't. Hiding it would
@@ -305,7 +377,8 @@ def test_a_document_that_isnt_drawn_isnt_drawn_later_either(
 @pytest.mark.parametrize(
     ("name", "reason"),
     [
-        ("a script that fails", "a DevTools call or the render failed"),
+        ("DRAWN, failing", "a DevTools call or the render failed"),
+        ("EMPTY, failing", "a DevTools call or the render failed"),
         ("a parent that isn't listed", UNSCRUBBED),
     ],
 )
