@@ -227,7 +227,8 @@ SETTLED = {
 
 # What the walk reads of an element, each the name of a control in two forms:
 # an editable one, and one that holds an editable element and a square. Put in
-# after the fill, which a control named `hasAttribute` would refuse.
+# after the fill, which a control named `hasAttribute` would refuse. It reads
+# `parentElement` too, but no page was found where a stand-in for it tells.
 READ = (
     "nodeType",
     "localName",
