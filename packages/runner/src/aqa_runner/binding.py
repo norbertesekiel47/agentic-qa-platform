@@ -83,8 +83,18 @@ _PRESSED_BY_PARTS = (
 # `_r_1_`, or `_R_1lcqH1_` where the server rendered. A hyphen may come first,
 # since an `identifierPrefix` such as `my-app-` goes inside the underscores. The
 # colons and guillemets of earlier releases are in no plain identifier (ADR-0025's
-# #456 amendment). The generator and `SCRIPT`'s `stable` both read this pattern.
+# #456 amendment). The generator and `STABLE` both read this pattern.
 USE_ID = "[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_"
+
+# `locator_generation.stable` in JavaScript: whether a css locator may use the
+# class `s`. This engine tells copies apart by it, and the generator tells a
+# list's names from its rows.
+STABLE = """((s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
+        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
+        !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
+          "hover", "open", "selected", "show"].includes(s) &&
+        !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p)))
+""".strip().replace("$USE_ID", USE_ID)
 
 # How much of the page one check for copies reads (`SCRIPT`'s `copies`), since the
 # page chooses how much there is. One read is an ancestor the walk steps to, a
@@ -131,6 +141,7 @@ SCRIPT = (
     const getRootNode = native("Node", "getRootNode"), parentNode = native("Node", "parentNode");
     const assignedSlot = native("Element", "assignedSlot"), host = native("ShadowRoot", "host");
     const fits = native("Element", "matches"), getAttribute = native("Element", "getAttribute");
+    const closest = native("Element", "closest");
     const getAttributeNS = native("Element", "getAttributeNS");
     const inputLabels = native("HTMLInputElement", "labels");
     const buttonLabels = native("HTMLButtonElement", "labels");
@@ -157,11 +168,7 @@ SCRIPT = (
         if (!checkVisibility(e) || style.visibility !== "visible") return false;
         const box = getBoundingClientRect(e); return box.width > 0 && box.height > 0;
     };
-    const stable = (s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
-        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
-        !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
-          "hover", "open", "selected", "show"].includes(s) &&
-        !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p));
+    const stable = $STABLE;
     const classes = (e) => [...classList(e)].filter(stable).sort().join(" ");
     // What `walk` throws when its reads run out.
     const SPENT = Symbol();
@@ -316,6 +323,10 @@ SCRIPT = (
         if (body === "copies") return copies(root);
         const colon = body.indexOf(":");
         const verb = body.slice(0, colon);
+        if (verb === "nearest") {
+            const up = parentElement(root), a = up && closest(up, body.slice(colon + 1));
+            return a ? [a] : [];
+        }
         const [token, region, part, leaf] = body.slice(colon + 1).split("|");
         if (verb === "hold") { held.set(token, root); return []; }
         if (verb === "drop") { held.delete(token); return []; }
@@ -349,7 +360,7 @@ SCRIPT = (
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()""".replace("$USE_ID", USE_ID)
+})()""".replace("$STABLE", STABLE)
     .replace("$COPY_READS", str(COPY_READS))
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
@@ -367,6 +378,12 @@ SHOWN = f"{ENGINE}=shown:"
 # included, as a query from the page does; one that doesn't starts from the
 # filtered element and sees only what is under it.
 DOCUMENT = f"{ENGINE}=document:"
+
+
+def nearest(css: str) -> str:
+    """A chain's first part, inside a filter: the nearest element around the
+    filtered one, in its own tree, that `css` matches, or nothing."""
+    return f"{ENGINE}=nearest:{css}"
 
 
 class UnregisteredEngineError(RuntimeError):
