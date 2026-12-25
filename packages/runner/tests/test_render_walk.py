@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from aqa_runner import ocr
-from playwright.async_api import CDPSession
+from playwright.async_api import CDPSession, Route
 
 from packages.runner.tests.document_fixtures import Sites, serving_sites
 from packages.runner.tests.screenshot_pages import MARKED, RED_VALUE
@@ -21,6 +21,7 @@ from packages.runner.tests.test_render_documents import (
     GREEN_SQUARE,
     LOOK,
     SIZE,
+    UNSCRUBBED,
     Outcome,
     filled,
     outcome,
@@ -161,6 +162,30 @@ KEPT = {
     ),
 }
 
+# A picture shows an endless animation as if it weren't there, so the object's
+# box is wide in it. While the animation runs, in a shadow root beside the box,
+# the box is too narrow for the object.
+GROWING = (
+    "@keyframes grow { from, to { width: 600px } }"
+    " p { width: 0; animation: grow 1s infinite }"
+)
+BESIDE = (
+    "<style>#row { display: flex; width: 700px }"
+    " #box { flex: 1 1 0; min-width: 0; container-type: inline-size; height: 130px }"
+    " @container (max-width: 300px) { object { visibility: hidden } }</style>"
+    f"<div id=row>{hosting('', '<link rel=stylesheet href=/growing.css><p></p>')}"
+    f"<div id=box><object data=/held/plain type=text/html {SIZE}></object>"
+    "</div></div>"
+)
+# A picture shows a finite animation at its end, in a frame too.
+SETTLED = framed(
+    f"<style>@keyframes start {{ to {{ content: '{START}' }} }}"
+    f" @keyframes end {{ to {{ content: '{END}' }} }}"
+    " #late::before { content: ''; animation: start 0s 1000s forwards }"
+    " #late::after { content: ''; animation: end 0s 1000s forwards }</style>"
+    f'<p id=late style="{LOOK}"></p>'
+)
+
 # What the walk reads of an element, each the name of a control in two forms:
 # an editable one, and one that holds an editable element and a square. Put in
 # after the fill, which a control named `hasAttribute` would refuse.
@@ -204,6 +229,10 @@ def out_of_range(patch: pytest.MonkeyPatch) -> None:
     patch.setattr(CDPSession, "send", replying)
 
 
+async def growing(route: Route) -> None:
+    await route.fulfill(body=GROWING, content_type="text/css")
+
+
 async def captured(sites: Sites) -> dict[str, Outcome]:
     """What became of the picture of each page here."""
     found: dict[str, Outcome] = {}
@@ -211,6 +240,13 @@ async def captured(sites: Sites) -> dict[str, Outcome]:
         for name, (markup, _) in {**WITHHELD, **KEPT}.items():
             await filled(session, sites, markup)
             found[name] = await outcome(session, scratch)
+        await session.page.context.route("**/growing.css", growing)
+        await filled(session, sites, BESIDE)
+        found["an object beside an endless animation"] = await outcome(session, scratch)
+        await filled(session, sites, SETTLED)
+        found["a value at an animation's end, in a frame"] = await outcome(
+            session, scratch, check_text=True
+        )
         await filled(session, sites, "")
         await session.page.evaluate(APPEND, FORMS)
         found["forms with controls"] = await outcome(session, scratch)
@@ -248,6 +284,23 @@ def test_a_forms_control_stands_in_for_nothing_that_the_walk_reads(
     outcomes: dict[str, Outcome],
 ) -> None:
     assert outcomes["forms with controls"] == ("taken", 0, (1 + len(READ)) * MARKED)
+
+
+# The rule and the text check both have to see what the picture will.
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("an object beside an endless animation", UNSCRUBBED),
+        (
+            "a value at an animation's end, in a frame",
+            "the page's text spells a bound value",
+        ),
+    ],
+)
+def test_every_animation_is_settled_before_the_checks_look(
+    outcomes: dict[str, Outcome], name: str, reason: str
+) -> None:
+    assert outcomes[name] == (reason, 0, 0)
 
 
 def test_a_reply_that_cant_be_read_withholds_the_picture(
