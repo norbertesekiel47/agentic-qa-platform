@@ -930,3 +930,172 @@ The choices below are #458's spec writer's and the factory orchestrator's, accep
   | The count of free points compared in the runner | the seven tests above, on `TypeError` |
   | The limit given to the script as an argument | the four cases of `test_a_page_that_lies_about_numbers_gets_the_same_answer`, and the explore and the heal case `on-a-page-that-lies`: the argument is lost too, so a field with enough free points drifts |
 - **Consequences.** No change to the compiled format, the heal-patch validator, the record, a miss's word, a prompt, a tool, the binding engine or a cassette. No dependency, model call, paid resource or tenant surface. A covered field costs one or two more reads and one script per locator, asked only once the center has missed twice. Tests: `packages/runner/tests/test_covered_fields.py` (the points, the limit, the kinds and the agreement) and `test_covered_field_runs.py` (explore, replay and heal), on `tests/fixtures/pages/fields/address.html`.
+
+## Amendment (2026-12-24): the check for copies stops at an amount of work, not at a depth (#464)
+
+This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2026-10-08 amendment (#53 P7b-I), which stays as written there. It replaces "It walks the nearest sixteen ancestors below body", and "Beyond sixteen ancestors" in "Beyond sixteen ancestors, sixty-four children or eight copies it refuses too_many". The rest of that bullet still holds, what counts as a copy included. DATA_MODEL §7, *At every use*, holds the rule. Choices 1 to 3 below are #464's spec writer's, accepted by the factory's orchestrator on 2026-12-24, and choice 4 is its builder's. **The maintainer is told of them and hasn't reviewed them.** Their reason is the runner's correctness, and no benchmark case.
+
+- **What failed.** The check answered "too many copies" at the seventeenth ancestor, whatever the page held. So a list option that a page shows once was refused with "the page repeats this element too often to tell its copies apart", in explore and in heal, once 17 elements were above it. Wrapped layouts of that depth are ordinary in apps built from component libraries. On a page with no custom element the check can find no copy at any depth, so there the depth was all that refused.
+- **Why there is a limit.** The page chooses how much there is around an element, and the check is one synchronous call on the page's main thread, with no deadline. The sixteen ancestors didn't limit that work, though: on `main`, a page 16 deep held the check for over 20 s (below).
+- **Choices.**
+  1. *What limits the check.* (1) A higher bound on depth. (2) No bound. (3) A limit on what it reads. **Chosen: 3.** Under 1, any number refuses some ordinary page, and none limits the work, since the slowest page tried on `main` is 16 deep. Under 2, a page could hold the runner for as long as it liked.
+  2. *What a read is, and how many.* One read is an ancestor the walk steps to, a child in a list it goes through, or a character of a class attribute it compares. Nothing past the limit is worked on: a read is counted first, so a class list past what is left is never split into names. Characters count because elements alone would leave the 16-deep page as slow as it was: its cost is in its class lists. The limit is 1,000,000 (`aqa_runner.binding.COPY_READS`), with no setting. The heaviest ordinary page tried takes 40% of it. 100,000 would refuse a page 16 deep with 64 like siblings a level (154,576 reads), which binds on `main`.
+  3. *What it answers at the limit.* A reason of its own, `too_much_to_check`: "the page holds too much around this element to check it for copies". `too_many` now means only more than eight copies or sixty-four children. If a copy was found before the limit, the answer is `unlisted_copies`, which is true and says more.
+  4. *Tags.* The spec's three kinds of read left one cost out. Telling two tags of the same length apart can read both, and a page can clone an element with a tag of 1,000,000 characters as cheaply as any other: 20,000 of them held the check for about 7 s, on `main` and on this branch's first build alike. So a thousand characters of a tag count as a read too. No ordinary tag has a thousand, so no count above changes.
+- **What now binds, and what is newly refused.**
+  - An element with no copies binds at any depth. What was a copy within sixteen ancestors is one at every depth, with the same limits of eight copies and sixty-four children. Within sixteen, nothing changes below the limit on reads: `main`'s check and this one gave the same verdict on each of 723,057 elements of random trees (compared once, with a script that isn't kept; it did tell two planted faults apart).
+  - **An element that binds today can be refused,** when checking it takes more than 1,000,000 reads. That is the price of a limit that holds.
+  - An element more than 16 deep whose copies the check can't see, such as a repeat with no custom element around it, now binds as offered, as it already did nearer to `<body>`. A reviewed contract row is still the remedy.
+  - A heal's pick that is refused for the new reason takes another turn, as `too_many` does, and the model reads the reason's code, a fixed word.
+- **How it is walked.** The verdict stays one query in the utility world, through the engine's natives. The answer's length tells the cases apart: none binds, the element alone is `too_much_to_check`, two to eight are the copies, and nine are too many. The path is built by appending, the way down ends where nothing matches or at the ninth copy, the element's own class list is read once a level, and no list of children is copied whole.
+- **The measurement.** Made with the command below at `07923fde` and, for `main`, at `c80b2070`, on an Apple M4 Pro (12 cores) under macOS 27.2, with Playwright 1.63.0's headless shell. The Mac was busy with other work, so each time has the machine's load beside it (the one-minute average): the fastest and slowest of three calls. The reads are the check's own count.
+
+  | Page | `main` | Load | This branch | Reads | Load |
+  |---|---|---|---|---|---|
+  | 17 plain divs | under 1 ms, refused, `too_many` | 63 | under 1 ms, binds | 17 | 68 |
+  | 40 plain divs | under 1 ms, refused, `too_many` | 63 | under 1 ms, binds | 40 | 68 |
+  | 400 plain divs | under 1 ms, refused, `too_many` | 63 | under 1 ms, binds | 400 | 68 |
+  | 40 deep, 8 like siblings a level, class lists of 160 characters | 1.8 to 2.7 ms, refused, `too_many` | 63 | 2.8 to 4.5 ms, binds | 50,272 | 68 |
+  | the same with 64 siblings a level | 14.2 to 17.6 ms, refused, `too_many` | 63 | 21.7 to 23.3 ms, binds | 401,896 | 68 |
+  | that page in a shadow root | 15.4 to 16.8 ms, refused, `too_many` | 63 | 19.5 to 22.3 ms, binds | 401,896 | 65 |
+  | 16 deep, 64 like siblings a level, the same lists | 14.5 to 18.9 ms, binds | 63 | 7.3 to 9.0 ms, binds | 154,576 | 65 |
+  | a chain of 50,000 | under 1 ms, refused, `too_many` | 63 | 15.1 to 19.7 ms, binds | 99,999 | 65 |
+  | one class list of 999,980 characters, its names all different | 44.2 to 58.5 ms, binds | 61 | 46.4 to 58.8 ms, binds | 999,993 | 65 |
+  | 4,000,000 comments in a sibling branch | 0.0 to 15.6 ms, binds | 61 | 0.0 to 12.1 ms, binds | 18 | 65 |
+  | 4,000,000 elements in a sibling branch | 322 to 591 ms, binds | 61 | 108 to 149 ms, refused, `too_much_to_check` | 1,000,001 | 65 |
+  | 20,000 tags of 1,000,000 characters in a sibling branch, unlike the element's at the end | 7.2 to 7.2 s, binds | 50 | 345 to 375 ms, refused, `too_much_to_check` | 1,000,016 | 63 |
+  | 16 deep, 64 like siblings a level, one class list of 1,000,000 characters (a-a-a-) on each | 23.1 to 24.2 s, binds | 33 | under 1 ms, refused, `too_much_to_check` | 1,000,003 | 63 |
+
+  On the six saved pages of `pilot_renderings`, none of the 581 elements takes more than 99 reads. Every page tried now ends within 0.4 s.
+
+  ```bash
+  uv run python - <<'EOF'
+  import asyncio, os
+  from aqa_runner.binding import SCRIPT
+  from packages.runner.tests.pilot_pages import PAGES, RENDERINGS
+  from playwright.async_api import async_playwright
+
+  HELP = """(source) => {
+    let reads = 0; window.count = (n) => { reads += n; };
+    const engine = (0, eval)(source);
+    const counting = (0, eval)(source.replace("left -= count;", "left -= count; window.count(count);"));
+    const make = (tag, names = "") => Object.assign(document.createElement(tag), { className: names });
+    // A span under `above` elements, the lowest a `low`, each the last of `like` like siblings.
+    window.deep = (above, { like = 1, names, low = "x-item", at = document.body } = {}) => {
+      for (; above > 0; above--, at = at.lastChild) {
+        const kind = make(above > 1 ? "div" : low, names);
+        for (let n = 0; n < like; n++) at.append(kind.cloneNode());
+      }
+      return at.appendChild(make("span"));
+    };
+    // A `tag` under an x-item and `first`, beside a like branch that holds `n` of `kinds`.
+    window.beside = (n, kinds, { tag = "span", first = "first" } = {}) => {
+      const main = document.body.appendChild(make("main"));
+      const [own, other] = [first, "second"].map((names) => main.appendChild(make("div", names)).appendChild(make("x-item")));
+      for (let i = 0; i < n; i++) other.append(kinds[i % kinds.length].cloneNode());
+      return own.appendChild(make(tag));
+    };
+    // `n` characters of class names, all different.
+    window.words = (n) => {
+      let s = "";
+      for (let i = 0; s.length < n; i++) s += "u-" + i.toString(36).replace(/[0-9]/g, (d) => "ABCDEFGHIJ"[d]) + " ";
+      return s.slice(0, n);
+    };
+    window.reads = (e) => { reads = 0; counting.queryAll(e, "copies"); return reads; };
+    window.timed = (e) => {
+      const ms = [];
+      for (let i = 0; i < 3; i++) {
+        document.body.append("changed"); // so that no call reads the lists the last one left behind
+        const at = performance.now(); engine.queryAll(e, "copies"); ms.push(performance.now() - at);
+      }
+      return [engine.queryAll(e, "copies").length, window.reads(e), Math.min(...ms), Math.max(...ms)];
+    };
+  }"""
+  LISTS = "names: words(160)"
+  SHADOW = "at: document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })"
+  LONG = "((b) => { const [x, y] = ['x', 'y'].map((end) => document.createElement(b + end)); return beside(20000, [x, y], { tag: b + 'z' }); })('b'.repeat(999999))"
+  MADE = {
+      "17 plain divs": "deep(17, { low: 'div' })",
+      "40 plain divs": "deep(40, { low: 'div' })",
+      "400 plain divs": "deep(400, { low: 'div' })",
+      "40 deep, 8 like siblings a level, class lists of 160 characters": f"deep(40, {{ like: 8, {LISTS} }})",
+      "the same with 64 siblings a level": f"deep(40, {{ like: 64, {LISTS} }})",
+      "that page in a shadow root": f"deep(40, {{ like: 64, {LISTS}, {SHADOW} }})",
+      "16 deep, 64 like siblings a level, the same lists": f"deep(16, {{ like: 64, {LISTS} }})",
+      "a chain of 50,000": "deep(50000)",
+      "one class list of 999,980 characters, its names all different": "beside(0, [], { first: words(999980) })",
+      "4,000,000 comments in a sibling branch": "beside(4000000, [document.createComment('')])",
+      "4,000,000 elements in a sibling branch": "beside(4000000, [document.createElement('b')])",
+      "20,000 tags of 1,000,000 characters in a sibling branch, unlike the element's at the end": LONG,
+      "16 deep, 64 like siblings a level, one class list of 1,000,000 characters (a-a-a-) on each": "deep(16, { like: 64, names: 'a-'.repeat(500000) })",
+  }
+
+
+  async def main() -> None:
+      async with async_playwright() as playwright:
+          for name, build in MADE.items():
+              browser = await playwright.chromium.launch(chromium_sandbox=True)
+              page = await browser.new_page()
+              await page.set_content("<!doctype html><body hidden></body>")
+              await page.evaluate(HELP, SCRIPT)
+              answer, reads, least, most = await page.evaluate(f"timed({build})")
+              print(f"{name} | {answer} | {reads:,} | {least:.1f} to {most:.1f} ms | {os.getloadavg()[0]:.0f}", flush=True)
+              await browser.close()
+          browser = await playwright.chromium.launch(chromium_sandbox=True)
+          page, all_reads = await browser.new_page(), []
+          for name in PAGES:
+              await page.set_content((RENDERINGS / f"{name}.html").read_text())
+              await page.evaluate(HELP, SCRIPT)
+              all_reads += await page.evaluate("[...document.querySelectorAll('body *')].map(reads)")
+          print(f"the saved pages: {len(all_reads)} elements, at most {max(all_reads)} reads")
+          await browser.close()
+
+
+  asyncio.run(main())
+  EOF
+  ```
+- **Red.** With the tests alone, at `53462333`: `uv run pytest packages/runner/tests/test_deep_targets.py` failed 4 of its 9 tests, at 17 and at 40: explore's on "click did not run: the page repeats this element too often to tell its copies apart", and heal's on `inconclusive` for `drift_consistent`. At 16 all pass, so only the depth made the difference. `uv run pytest packages/runner/tests/test_binding.py` failed 15 of its 133, and `uv run pytest packages/runner/tests/test_reasons.py` 1 of its 78, on `KeyError: 'too_much_to_check'`. The counted pages read 1,500,019 (a branch), 176,400,912 (class lists) and 1,200,024 (tags), where the tests allow 1,000,010. The fourth, 1,500,000 siblings, is a pin: `main` reads few of them, and only a copy of the whole list would fail.
+- **Green.** With the change, the same commands passed 9 of 9, 133 of 133 and 78 of 78.
+- **An older test's page changed.** `test_detector_ancestor_limit_is_a_refusal` expected `too_many` 18 deep, on a page that now binds. It is now `test_detector_read_limit_is_a_refusal`, with one assertion as before: a page 18 deep whose class lists come to more than 1,000,000 characters, expected `too_much_to_check`.
+- **Planted faults.** Each was planted alone in a scratch copy of `3ce32ae3`, and the 76 tests of `test_binding.py` that ask the check were run. Without a fault, the copy passes. In the table:
+  - *every depth* is `test_copies_and_children_have_the_same_limits_at_every_depth`;
+  - *at the limit*, *one past it* and *a copy first* are cases of `test_past_a_million_reads_the_check_says_so_unless_it_found_a_copy`;
+  - *a read* is `test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list`;
+  - *counted work* is `test_the_costliest_pages_make_the_check_read_no_more_than_its_limit`;
+  - the *18-deep* test is `test_detector_read_limit_is_a_refusal`.
+
+  | Fault | What turned red |
+  |---|---|
+  | No limit on reads | the *18-deep* test, *one past it*, and *counted work* on a branch, on class lists and on tags |
+  | The bound of sixteen ancestors kept | *every depth*, all fifteen cases at 17, 40 and 400 |
+  | One read more allowed | *one past it* |
+  | One read fewer allowed | *at the limit*, and *a copy first, same list* |
+  | A limit of 100,000 | the same two |
+  | The limit answered as `Bind` | the *18-deep* test and *one past it* |
+  | The limit answered as `too_many` | the same two |
+  | Copies found before the limit dropped | *a copy first*, both cases |
+  | Copies kept only once their whole list is gone through | *a copy first, same list* |
+  | Elements in a branch not counted | *one past it*, and *counted work* on a branch and on tags |
+  | Siblings on the way up not counted | *one past it* |
+  | Ancestors not counted | *one past it*, and *counted work* on tags |
+  | Class lists not counted | the *18-deep* test, *one past it*, and *counted work* on a branch, on class lists and on tags |
+  | A class list counted as one read | the *18-deep* test, *one past it*, and *counted work* on class lists and on tags |
+  | A class list counted after it is split into names | *counted work* on class lists |
+  | The element's own class list read for each sibling | *a read* |
+  | A tag's length not counted | *counted work* on tags |
+  | A list of children copied whole for the answer | *counted work* on siblings |
+  | The same on the way down | *counted work* on a branch and on tags |
+  | The same on the way up | *a read*, and *counted work* on siblings |
+  | More than sixty-four children answered with the element alone | *every depth*, the four cases of 65, and three older tests |
+  | Sixty-four children refused | *every depth*, the four cases of 64, the *18-deep* test and one older test |
+  | Nine copies answered as `unlisted_copies` | *every depth*, the eight cases of 9 and 65, and three older tests |
+  | Eight copies answered as `too_many` | *every depth*, the four cases of 8, and one older test |
+  | Only the nearest tag asked about for a custom element | 35 of the 76, old and new |
+
+  Two parts of *How it is walked* have no test, because leaving them out costs time and no reads: that the way down ends where nothing matches, and that the path is built by appending.
+- **Limits.**
+  - Text and comments beside an element aren't counted: the browser skips them itself. 4,000,000 comments cost 16 ms at most.
+  - The limit is on one check. Each use of a meaning with no contract makes one.
+  - `too_many` can still be untrue for sixty-four children, which needn't be copies. It was so before, and #483 is about it.
+  - The generator's own sixteen ancestors (`_ANCESTORS_TRIED`) stay. They limit which scopes are tried and refuse nothing by themselves, so an element that only something farther up tells apart still gets "no locator of the grammar finds the li element alone", which is true.
+- **Consequences.** No change to the compiled format, a locator, the loader, strict replay, which never asks the check, the heal-patch validator, a prompt, a tool or a cassette, and none under `packages/core`. No dependency, request, model call, paid resource or tenant surface.
