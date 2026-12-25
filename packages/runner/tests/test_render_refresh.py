@@ -128,6 +128,26 @@ def test_a_refresh_that_undoes_the_scrub_withholds_the_picture(
     assert asyncio.run(scenario()) == (MOVED, True)
 
 
+# Neither brings the value back: a missing page is an error page, and a
+# fragment is the same document. Each is a navigation all the same.
+@pytest.mark.usefixtures("patient")
+@pytest.mark.parametrize("to", ["/missing", "#echo"])
+def test_a_refresh_to_another_place_withholds_the_picture(
+    sites: Sites, monkeypatch: pytest.MonkeyPatch, to: str
+) -> None:
+    async def after_a_refresh(page: Page, **options: Any) -> bytes:
+        await refreshed(page)
+        return await take_picture(page, **options)
+
+    async def scenario() -> str:
+        async with browsing(sites, redactor=Redactor(bound(sites.app))) as session:
+            await echoed(session, sites, "in groups", refresh_after(1, to))
+            monkeypatch.setattr(Page, "screenshot", after_a_refresh)
+            return await outcome(session)
+
+    assert asyncio.run(scenario()) == MOVED
+
+
 # Chromium holds a capture while a navigation is pending, then captures the
 # new document: nothing had moved when this picture was asked for.
 @pytest.mark.usefixtures("patient")

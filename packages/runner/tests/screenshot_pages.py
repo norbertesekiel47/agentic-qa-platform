@@ -437,12 +437,14 @@ async def red_filled(
     await session.fill_secret(await element(session, "#f"), secret(sites, "RED"))
 
 
-def refresh_after(seconds: int) -> str:
-    """Markup that has a render of the page load itself again `seconds` after
-    it has loaded, and again after that. The live page cancels its own refresh
-    and keeps the element, which its archive then holds."""
+def refresh_after(seconds: int, to: str = "") -> str:
+    """Markup that has a render of the page load itself again, or go `to` a
+    URL, `seconds` after it has loaded, and again after that. The live page
+    cancels its own refresh and keeps the element, which its archive then
+    holds."""
+    place = f";url={to}" if to else ""
     return (
-        f'<meta http-equiv="refresh" content="{seconds}">'
+        f'<meta http-equiv="refresh" content="{seconds}{place}">'
         "<script>addEventListener('load', () => stop())</script>"
     )
 
