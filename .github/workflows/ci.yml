@@ -22,11 +22,11 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { case: normal-1, http: "", https: "" }
-          - { case: normal-2, http: "", https: "" }
-          - { case: first-slow-1, http: "25", https: "0" }
-          - { case: first-slow-2, http: "25", https: "0" }
-          - { case: both-slow-1, http: "25", https: "25" }
+          - { case: normal-1, http: "", https: "", then: "" }
+          - { case: normal-2, http: "", https: "", then: "" }
+          - { case: normal-then-slow-1, http: "", https: "", then: "25" }
+          - { case: normal-then-slow-2, http: "", https: "", then: "25" }
+          - { case: normal-then-slow-3, http: "", https: "", then: "25" }
     env:
       UV_PYTHON_DOWNLOADS: never
     steps:
@@ -82,6 +82,20 @@ jobs:
           echo "== lock holders"; sudo fuser -v /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend /var/cache/apt/archives/lock /var/lib/apt/lists/lock 2>&1 || echo "none"
           echo "== list"; cat -A /etc/apt/apt-mirrors.txt
           echo "== cache"; sudo ls -l /var/cache/apt/archives /var/cache/apt/archives/partial
+      - name: Plant a slow nearest mirror, and drop the first fetch's package
+        if: matrix.then != ''
+        run: |
+          printf 'Acquire::http::Dl-Limit "25";\nAcquire::https::Dl-Limit "0";\n' | sudo tee /etc/apt/apt.conf.d/zzz-probe-472
+          sudo rm -f /var/cache/apt/archives/fonts-wqy-zenhei_*.deb
+      - name: The same step again, with the slow mirror
+        if: matrix.then != ''
+        run: sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }
+      - name: What the second try left
+        if: matrix.then != ''
+        run: |
+          echo "== apt-get processes"; pgrep -a apt-get || echo "none"
+          echo "== dpkg --audit"; sudo dpkg --audit; echo "exit $?, end of its output"
+          echo "== list"; cat -A /etc/apt/apt-mirrors.txt
       - name: Install Playwright's headless shell
         timeout-minutes: 3
         run: uv run playwright install --with-deps --only-shell chromium
