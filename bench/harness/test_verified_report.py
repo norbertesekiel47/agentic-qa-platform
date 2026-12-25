@@ -40,7 +40,7 @@ UNWRITTEN = Stop("record_error", NO_SECRETS.redact(PRIVATE))
 ADDED = {
     *("runs", "unfinished", "pairs", "table", "spent_usd", "completed", "stops"),
     *("source_unchanged", "switched_back_seconds", "exit", "commands", "ended_at"),
-    "notes",
+    *("notes", "unpriced"),
 }
 
 
@@ -147,6 +147,28 @@ class SpendTests(unittest.TestCase):
                 with self.subTest(calls=len(calls), stops=len(stops)):
                     self.assertEqual(self.fault(calls, stops), "no_response")
         self.assertEqual(self.fault((), (SILENT,), "fake-cost"), "no_response")
+
+    def test_a_call_with_no_priced_response_comes_before_every_other_fault(
+        self,
+    ) -> None:
+        """The verifier's own stops say nothing of it (#486)."""
+        unplanned, planned = priced(role="healer"), priced()
+        for calls, stated in (
+            ((), "0"),
+            ((planned,), "0.01"),
+            ((unplanned,), "0.01"),
+            ((planned,), "fake-cost"),
+        ):
+            for stops in ((), (UNWRITTEN,)):
+                for unpriced, wanted in ((1, "no_response"), (3, "no_response")):
+                    with self.subTest(calls=calls, stops=len(stops), n=unpriced):
+                        found = verified_report.spend_fault(
+                            plan(), calls, stops, stated, unpriced
+                        )
+                        self.assertEqual(found, wanted)
+        self.assertIsNone(
+            verified_report.spend_fault(plan(), [planned], (), "0.01", unpriced=0)
+        )
 
     def test_a_cost_line_that_is_not_on_disk_is_no_fault(self) -> None:
         self.assertIsNone(self.fault([priced()], [UNWRITTEN]))
@@ -371,6 +393,19 @@ class DocumentTests(unittest.TestCase):
         self.assertIn("no off-target figure", target)
         self.assertIn("priced responses alone", cost)
         self.assertIn("retried by itself", cost)
+
+    def test_every_report_says_how_many_calls_nobody_priced_and_of_which_run(
+        self,
+    ) -> None:
+        note = verified_report.UNPRICED
+        lost = Progress(unpriced=verified_report.Unpriced(2, 5), interrupted=True)
+        for progress, calls, number in ((Progress(), 0, None), (lost, 2, 5)):
+            report = verified_report.report_document(plan(), progress)
+            wanted = {"calls": calls, "run": number, "note": note}
+            self.assertEqual(report["unpriced"], wanted)
+        self.assertIn("has no priced response", note)
+        self.assertIn("The provider may have billed it", note)
+        self.assertIn("in no amount here", note)
 
     def test_a_results_file_takes_it_for_neither_kind_of_report(self) -> None:
         full = Progress(completed=True, source_unchanged=True, switched_back=1.0)

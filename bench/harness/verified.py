@@ -34,20 +34,26 @@ import run_inputs
 import run_report
 import starts
 import verified_report
+from aqa_core.config import Effort
 from aqa_core.model_costs import CostRecord
+from aqa_core.model_roles import RoutedModel
 from aqa_core.project import SpecError
 from aqa_runner.anthropic_client import AnthropicClient
-from aqa_runner.chat_client import ClientFactory
+from aqa_runner.chat_client import ChatClient, ClientFactory, Reply
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import Redactor
+from aqa_runner.replay_result import Stop
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from aqa_runner.verification import Verifying
+from langchain_core.messages import BaseMessage
+from langchain_core.tools import BaseTool
 from machine import ReadMachine, read_machine
 from manifest import VIOLATED, Case
 from metrics import CleanRun
 from pilot import FAILURES, ReadSource, Source
 from pilot_inputs import UnusableSecretError
+from pydantic import BaseModel
 from roster import Roster, Twin
 from run import (
     StoppedError,
@@ -66,7 +72,7 @@ from run import (
 from run_inputs import Selection
 from run_report import Json, Money, Record, Start, stamp, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
-from verified_report import Progress, Why
+from verified_report import Progress, Unpriced, Why
 
 # What builds one run's verifier, once the run has its record.
 type VerifyFactory = Callable[[Spending, Callable[[], bool]], Verifying]
@@ -109,10 +115,11 @@ class Tools(NamedTuple):
 @dataclass
 class Started:
     """A run that has started. `verifier` is None until the run has its record, without
-    which nothing can be spent."""
+    which nothing can be spent. `sent` counts its calls to the verifier's model."""
 
     start: Start
     verifier: Verifying | None = None
+    sent: int = 0
 
     @property
     def marked(self) -> Json:
@@ -125,10 +132,40 @@ class Started:
         return [] if self.verifier is None else self.verifier.spending.calls
 
     @property
-    def unpriced(self) -> bool:
-        """Whether one of its calls got no response, which the provider may bill."""
-        stops = [] if self.verifier is None else self.verifier.stops
-        return any(stop.outcome == "no_response" for stop in stops)
+    def stops(self) -> list[Stop]:
+        return [] if self.verifier is None else self.verifier.stops
+
+    @property
+    def unpriced(self) -> int:
+        """How many of the calls it sent have no priced response, which the provider may
+        bill. A refusal and its fallback are two calls and two priced responses."""
+        return self.sent - len(self.calls)
+
+    def counting(self, client: ClientFactory) -> ClientFactory:
+        """`client`, each of whose calls counts as sent."""
+
+        def build(model: RoutedModel, effort: Effort | None) -> ChatClient:
+            return Counting(client(model, effort), self)
+
+        return build
+
+
+@dataclass
+class Counting:
+    """`client`, with each call counted in `started` just before it is sent. So it counts
+    however it ends, a Ctrl-C included (#486)."""
+
+    client: ChatClient
+    started: Started
+
+    async def call(
+        self,
+        messages: Sequence[BaseMessage],
+        tools: Sequence[BaseTool],
+        schema: type[BaseModel] | None,
+    ) -> Reply:
+        self.started.sent += 1
+        return await self.client.call(messages, tools, schema)
 
 
 @dataclass
@@ -220,7 +257,8 @@ class Run:
         self.started.append(started)
 
         def verify(spending: Spending, interrupted: Callable[[], bool]) -> Verifying:
-            made = verifier(run, self.tools.client, spending, interrupted)
+            client = started.counting(self.tools.client)
+            made = verifier(run, client, spending, interrupted)
             started.verifier = made
             return made
 
@@ -261,15 +299,24 @@ class Run:
 
     def _fault(self, started: Started, replayed: Replayed) -> Why | None:
         """Why the command can't go on after this run's spending, None when it can."""
-        stops = [] if started.verifier is None else started.verifier.stops
         stated = replayed.document.get("verified_cost_usd")
-        return verified_report.spend_fault(self.plan, started.calls, stops, stated)
+        return verified_report.spend_fault(
+            self.plan, started.calls, started.stops, stated, started.unpriced
+        )
 
     @property
     def _spent(self) -> Decimal:
         """Every priced response, those of the run under way included."""
         calls = (call for started in self.started for call in started.calls)
         return run_report.total(call.cost_usd for call in calls)
+
+    @property
+    def _unpriced(self) -> Unpriced:
+        """The calls that nobody priced, of the run that has any."""
+        for each in self.started:
+            if each.unpriced > 0:
+                return Unpriced(each.unpriced, each.start.number)
+        return Unpriced()
 
     @property
     def _under_way(self) -> Started | None:
@@ -295,8 +342,8 @@ class Run:
         """Note why the command ends here: a call of the run under way that nobody priced
         before any error that the run ended in, but an interrupt first."""
         cut = self._under_way
-        unpriced = cut is not None and cut.unpriced and why != "interrupted"
-        self.progress.stop("no_response" if unpriced else why)
+        lost = cut is not None and verified_report.lost(cut.unpriced, cut.stops)
+        self.progress.stop("no_response" if lost and why != "interrupted" else why)
 
     def finish(self) -> int:
         """Read the source again, then write the report, once.
@@ -316,7 +363,7 @@ class Run:
         if (cut := self._under_way) is not None:
             calls = run_report.costs(cut.calls)
             progress.unfinished = cut.marked | {"calls": calls}
-        progress.spent = self._spent
+        progress.spent, progress.unpriced = self._spent, self._unpriced
         progress.ended_at = stamp(datetime.now(UTC))
         path = self.out / "report.json"
         # This runs the handler of any that is still waiting, and drops each later one.
