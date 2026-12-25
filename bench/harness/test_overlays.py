@@ -420,7 +420,7 @@ class RefusalTests(OverlaidTestCase):
 
     def test_a_file_that_is_no_overlay(self) -> None:
         good = "heal: { perception: tree_only }"
-        for name, content in {
+        wrong: dict[str, str | bytes] = {
             "not UTF-8": good.encode() + b" # \xff fake-text",
             "a key twice": f"{good}\nheal: {{ perception: fake-value }}",
             "a deeper key twice": "heal: { perception: tree_only, perception: hybrid }",
@@ -455,7 +455,8 @@ class RefusalTests(OverlaidTestCase):
             "a list of models": f"roles: {{ healer: {{ model: [{HAIKU}] }} }}",
             "no perception": "heal: { perception: fake-perception }",
             "a perception in capitals": "heal: { perception: Tree_Only }",
-        }.items():
+        }
+        for name, content in wrong.items():
             with self.subTest(name):
                 self.write("tree-only", content)
                 self.refuses("tree-only", UNFIT)
@@ -744,11 +745,12 @@ class TestSplitTests(GuardTestCase):
         record = first.model_copy(update=own)
         starts.claim(self.root, record)
         self.assertEqual(starts.records(self.root), (first, record))
-        for name, asked in {
+        ways: dict[str, Callable[[], object]] = {
             "next_record": lambda: starts.next_record(plan, (), when),
             "resumed": lambda: starts.resumed(self.root, plan),
             "record_of": lambda: starts.record_of(plan, (first, record)),
-        }.items():
+        }
+        for name, asked in ways.items():
             with self.subTest(name), self.assertRaises(ValueError) as raised:
                 asked()
             self.assertEqual(str(raised.exception), UNRECORDED)
@@ -901,7 +903,12 @@ class PublishedRefusalTests(AblationTestCase):
         self.assertEqual((code, shown), (2, f"error: {path}: {said}\n"))
         self.assertEqual(self.files(), [])
 
+    def holding(self, folder: Path, **fields: object) -> Path:
+        """A copy of the run in `folder` whose report says `fields`."""
+        return self.edited(folder, lambda report: report.update(fields))
+
     def test_a_report_without_the_keys_or_with_another_shape(self) -> None:
+        unfit = "not what a full run that completed has"
         overlay = recorded(self.root, "healer-haiku")
         wrong: dict[str, object] = {
             "a word": "healer-haiku",
@@ -920,20 +927,22 @@ class PublishedRefusalTests(AblationTestCase):
         }
         for name, value in wrong.items():
             with self.subTest(name):
-                folder = self.edited(self.ours, lambda r, v=value: r.update(overlay=v))
-                self.refuses("overlay: not what a full run that completed has", folder)
-        for value in ("fake-one", None, "Hybrid"):
-            with self.subTest(perception=value):
-                folder = self.edited(
-                    self.ours, lambda r, v=value: r.update(perception=v)
-                )
                 self.refuses(
-                    "perception: not what a full run that completed has", folder
+                    f"overlay: {unfit}", self.holding(self.ours, overlay=value)
                 )
-        for key in ("overlay", "perception"):
-            with self.subTest(missing=key):
-                folder = self.edited(self.ours, lambda r, key=key: r.pop(key))
-                self.refuses(f"{key}: not what a full run that completed has", folder)
+        for perception in ("fake-one", None, "Hybrid"):
+            with self.subTest(perception=perception):
+                folder = self.holding(self.ours, perception=perception)
+                self.refuses(f"perception: {unfit}", folder)
+
+        def without_overlay(report: Any) -> None:
+            del report["overlay"]
+
+        def without_perception(report: Any) -> None:
+            del report["perception"]
+
+        self.refuses(f"overlay: {unfit}", self.edited(self.ours, without_overlay))
+        self.refuses(f"perception: {unfit}", self.edited(self.ours, without_perception))
 
     def test_reports_with_two_overlays(self) -> None:
         first = self.ours / "report.json"
@@ -945,9 +954,7 @@ class PublishedRefusalTests(AblationTestCase):
             "none": None,
         }.items():
             with self.subTest(name):
-                folder = self.edited(
-                    self.theirs, lambda r, other=other: r.update(overlay=other)
-                )
+                folder = self.holding(self.theirs, overlay=other)
                 self.refuses(f"overlay: not that of {first}", self.ours, folder)
         self.named = None
         plain = self.finish()
