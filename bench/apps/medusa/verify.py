@@ -38,6 +38,9 @@ OUTSIDE = ("https://registry.npmjs.org/", "http://1.1.1.1/")
 # What a helper container runs, as root. 90 says that it couldn't set its route.
 VIA = 'ip route replace default via "$1" || exit 90; curl -s -o /dev/null --max-time 10 "$2"'
 BESIDE = 'ip route replace "$1" dev eth0 || exit 90; ping -c 1 -W 5 "$1" > /dev/null'
+# The exit codes that count as "no answer": curl couldn't connect (7) or ran out of time (28),
+# and BusyBox's ping failed, whatever the reason (1). After any other, nothing is proven.
+NO_ANSWER = {VIA: (7, 28), BESIDE: (1,)}
 
 
 class Failed(Exception):
@@ -86,15 +89,16 @@ class Stack:
         return result.stdout
 
     def as_root_on(self, network, script, *args):
-        """Whether a script succeeds in a helper container on one of the stack's networks,
-        as root with every right over the network. No service has that right."""
+        """Whether a script gets an answer in a helper container on one of the stack's networks,
+        as root with one capability, every right over the network. No service has it."""
         command = ["docker", "run", "--rm", "--pull", "never", "--name", f"{self.project}-probe"]
         command += ["--network", f"{self.project}_{network}", "--user", "root"]
-        command += ["--cap-add", "NET_ADMIN", "--entrypoint", "sh", f"{self.project}-gateway"]
+        command += ["--cap-drop", "ALL", "--cap-add", "NET_ADMIN"]
+        command += ["--security-opt", "no-new-privileges:true"]
+        command += ["--entrypoint", "sh", f"{self.project}-gateway"]
         run = subprocess.run([*command, "-c", script, "sh", *args], capture_output=True, text=True)
-        # 125 to 127 are Docker's: the script never ran.
-        ran = run.returncode not in (90, 125, 126, 127)
-        expect(ran, f"unproven: no probe on {network}: {run.stderr.strip()}")
+        ended = f"the probe on {network} ended in {run.returncode}: {run.stderr.strip()}"
+        expect(run.returncode in (0, *NO_ANSWER[script]), f"unproven: {ended}")
         return run.returncode == 0
 
     def docker_host(self):
@@ -431,6 +435,13 @@ def no_docker_host_inside(stack):
     return "Docker's own machine answers on edge, and not inside the network"
 
 
+def no_ipv6_inside(stack):
+    # `isolated` is for IPv4 only: with IPv6, Docker's own machine has an address inside again.
+    ipv6 = inspected(f"{stack.project}_default", "{{.EnableIPv6}}")
+    expect(ipv6 == "false", f"Docker says EnableIPv6 is {ipv6} on the default network")
+    return "the running default network has no IPv6"
+
+
 CHECKS = [
     ("7 start", start_healthy),
     ("7 start", start_home_page),
@@ -447,6 +458,7 @@ CHECKS = [
     ("11 no way out", no_way_out),
     ("11 no way out", no_way_through_the_gateway),
     ("11 no way out", no_docker_host_inside),
+    ("11 no way out", no_ipv6_inside),
 ]
 
 
