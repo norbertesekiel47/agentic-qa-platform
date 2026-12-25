@@ -318,7 +318,7 @@ The gateway container still reaches that machine through `edge`, which it needs 
 
 ## Amendment (2026-12-25): CI guards Medusa's lockfile, and the license script stays as it is (#513)
 
-`docker/no-enterprise-packages.sh` finds the three Enterprise Edition packages by their names, and any other copy by its license's name on one line. #379's security review pointed out what it misses: a copy under another name whose license text is wrapped or missing. Nothing in an installed tree identifies such a copy. Both images install only what the lockfile holds, so the guard is on that file. pnpm's `configDependencies` would go around it: pnpm installs them from `package.json` or `pnpm-workspace.yaml` without the lockfile, so the test refuses them there.
+`docker/no-enterprise-packages.sh` finds the three Enterprise Edition packages by their names, and any other copy by its license's name on one line of a file in plain text. #379's security review pointed out what it misses: a copy under another name whose license text is wrapped or missing. Nothing in an installed tree identifies such a copy. Each image has one install step, which takes only what the lockfile holds, so the guard is on that file. pnpm's `configDependencies` would go around it: pnpm installs them from `package.json` or `pnpm-workspace.yaml` without the lockfile, so the test refuses them there.
 
 | Option | For | Against |
 |---|---|---|
@@ -333,8 +333,12 @@ The gateway container still reaches that machine through `edge`, which it needs 
 
 **A pnpm patch passes too.** It leaves the package's entry as it was. Its text would be committed to this repository, where review sees it, and neither Dockerfile copies a patch in.
 
+**In the Dockerfiles, the test looks for the lines with `install` or the script's name.** They have to be the frozen install, the script's copy and its run, in that order. Another command that fetches a package, such as `pnpm add`, isn't found, and review has to see it. A list of every allowed `RUN` line would find it, but would also fail on each harmless change to an image.
+
+**The test fails on a layout that it can't read.** It reads the lockfile's text, so it expects one document with one `packages:` block, and in that block only what pnpm 10.11.1 writes there for a package from the registry. A change in pnpm's layout therefore can't blind it unnoticed. It isn't made to stop someone who forges a lockfile.
+
 The list is the lockfile as it stands. No license was read again for it: the README's counts are from #379 and #417.
 
 **Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
 
-**Evidence:** at aa79fb4c, `.venv/bin/pytest bench/harness/test_medusa_stack.py` passes. How pnpm writes each form, and that it installs `configDependencies` without the lockfile, is from its source at 10.11.1, the version both images pin; pnpm itself wasn't run. #513's pull request has the planted copies and their results.
+**Evidence:** at ef71d306, `.venv/bin/pytest bench/harness/test_medusa_stack.py` gives 24 passed, eight of them new. Of 18 forms planted as pnpm writes them, 14 fail. The other four are the patch and three packages from outside `@medusajs/*`. All 10 layouts that pnpm doesn't write fail. How pnpm writes each form, and that it installs `configDependencies` without the lockfile, is from its source at 10.11.1, the version both images pin; pnpm itself wasn't run. #513's pull request has the planted copies and their results.
