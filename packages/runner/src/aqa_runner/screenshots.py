@@ -290,12 +290,16 @@ RESTORE = """({plan, scroll}) => {
             const end = animation.effect.getComputedTiming().endTime;
             return !Number.isFinite(end) || animation.currentTime < end;
         });
-    for (let going = unsettled(); going.length > 0; going = unsettled()) {
-        for (const animation of going) {
-            if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
-            else animation.cancel();
+    // For DRAWN too, whose look is a step later: one can start in between.
+    window.settleAnimations = () => {
+        for (let going = unsettled(); going.length > 0; going = unsettled()) {
+            for (const animation of going) {
+                if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
+                else animation.cancel();
+            }
         }
-    }
+    };
+    settleAnimations();
     const shown = (nodes) => nodes.filter((node) => node.isConnected);
     // For DROP: nothing but our own scripts runs in a render.
     window.renderedFields = shown(fields);
@@ -312,12 +316,17 @@ DROP = """(dropped) => {
 }"""
 
 # Whether RESTORE walked a frame's document, and whether the picture draws the
-# frame's element, in a document that it draws or not (`around`). RESTORE has
-# settled the animations around it.
-DRAWN = """(owner, around) => [
-    owner.walked === true,
-    around && owner.checkVisibility({visibilityProperty: true}),
-]"""
+# frame's element, in a document that it draws or not (`around`), or that isn't
+# listed (null). In the same step, first settles what started since RESTORE,
+# such as an animation by a scroll-state query, which the browser answers a
+# frame later. RESTORE walked each document that is drawn, so `top` can be read.
+DRAWN = """(owner, around) => {
+    if (around) top.settleAnimations();
+    return [
+        owner.walked === true,
+        around !== false && owner.checkVisibility({visibilityProperty: true}),
+    ];
+}"""
 
 # Empties a document, whatever its page names `replaceChildren`.
 EMPTY = "() => Document.prototype.replaceChildren.call(document)"
@@ -1071,8 +1080,8 @@ async def _unwalked(page: Page) -> list[Frame]:
     unwalked: list[Frame] = []
     for frame in page.frames[1:]:
         owner = await frame.frame_element()
-        # In a parent that isn't listed, it counts as drawn.
-        around = drawn.get(frame.parent_frame, True)
+        # A parent that isn't listed counts as drawn.
+        around = drawn.get(frame.parent_frame)
         walked, drawn[frame] = await owner.evaluate(DRAWN, around)
         if walked:
             continue
