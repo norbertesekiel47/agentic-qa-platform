@@ -433,7 +433,8 @@ class ByCss(_Locator):
         if self.holds_text is not None and _UNNAMED_START.search(read):
             raise ValueError(
                 f"{self.css!r} starts at another element: a row's css names the "
-                "row itself, with no combinator first and no :scope"
+                "row itself, with no combinator first or after a comma, one in "
+                ":has() included, and no :scope"
             )
         return self
 

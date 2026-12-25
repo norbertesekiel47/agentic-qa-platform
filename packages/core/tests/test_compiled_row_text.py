@@ -138,6 +138,8 @@ def test_malformed_row_text_is_rejected(locator: dict[str, Any], kind: str) -> N
         "li:is( > b)",
         ":scope > li",
         "li:has(:SCOPE > b)",
+        # Valid css, but a comma in `:has()` is read as any other.
+        "li:has(b, > i)",
         "/* one */ > li",
     ],
 )
@@ -148,7 +150,8 @@ def test_a_rows_css_starts_at_the_row(css: str) -> None:
 
     assert location[:4] == ("targets", FREE, "locators", 0)
     assert found == "value_error"
-    assert "a row's css" in message
+    assert "a row's css names the row itself" in message
+    assert "after a comma, one in :has() included" in message
     # Without a row's words it is found from the top, as before.
     read(example(sign_in=[{"css": "b", "scope": {"css": css}}]))
 
@@ -159,6 +162,7 @@ def test_a_rows_css_starts_at_the_row(css: str) -> None:
         "ul.lines > li",
         "li + li, li ~ li",
         "li:has(> button)",
+        "li:is(:has(b), :has(> i))",
         "li:not(.sum):is(.line)",
         'li[title="> :scope"]',
         "li[class~=line]",
