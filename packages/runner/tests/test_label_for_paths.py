@@ -117,6 +117,7 @@ NEVER_WRITTEN: Final = (
     "x/a.b",
     'a"b/x',
     "x/\u00e9",
+    "x/a\u00e9",
     "x/a\n",
     "x/a\u00a0",
     "x/a\x00",
