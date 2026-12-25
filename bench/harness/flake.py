@@ -33,6 +33,7 @@ import manifest
 import roster
 import run_inputs
 import starts
+from anthropic._base_client import AsyncAPIClient, SyncAPIClient
 from aqa_core.project import SpecError
 from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
 from aqa_runner.locator_generation import register_identity_engine
@@ -54,13 +55,17 @@ from run_report import Json, stamp
 
 type Single = Callable[[StrictRun, Redactor], Awaitable[Replayed]]
 
-# Every class that a model client of ours is built through.
+# Every class that a model client of ours is built through, then the two that every
+# client of the Anthropic SDK inherits from. They are private there, so the import has
+# no fallback, and test_flake.py finds a client that no longer has either.
 CLIENTS: Final[tuple[type, ...]] = (
     ModelRouter,
     AnthropicClient,
     ChatAnthropic,
     anthropic.Anthropic,
     anthropic.AsyncAnthropic,
+    SyncAPIClient,
+    AsyncAPIClient,
 )
 
 
@@ -78,7 +83,8 @@ class Watch:
 @contextmanager
 def no_client() -> Iterator[Watch]:
     """Refuse and count every model client, so that none exists and nothing can be
-    spent. It can't see another process, or a provider called without CLIENTS."""
+    spent. One client counts once: the first constructor it reaches raises. It can't
+    see another process, or a provider called without CLIENTS."""
     watch = Watch()
 
     def refuse(*_: object, **__: object) -> NoReturn:

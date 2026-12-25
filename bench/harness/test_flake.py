@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anthropic
 import flags
 import flake
 import freeze
@@ -35,7 +36,9 @@ import manifest
 import pilot_report
 import roster
 import starts
-from aqa_runner.anthropic_client import KEY_VARIABLE
+from anthropic._base_client import AsyncAPIClient, SyncAPIClient
+from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
+from aqa_runner.model_router import ModelRouter
 from aqa_runner.redaction import NO_SECRETS, Redactor
 from aqa_runner.sandbox import SandboxUnavailableError
 from aqa_runner.strict_replay import Replayed, StrictRun
@@ -75,7 +78,40 @@ class WatchTests(unittest.TestCase):
                     self.assertEqual(watch.built, number)
             settings = {"model": "claude-sonnet-5-5", "api_key": "fake-key"}
             self.assertRaises(ClientBuiltError, ChatAnthropic.model_validate, settings)
-            self.assertEqual(watch.built, 6)
+            self.assertEqual(watch.built, 8)
+
+    def test_every_client_of_the_sdk_is_refused_and_counted_once(self) -> None:
+        """Bedrock's and Vertex's come from the SDK's two base clients alone. Any other
+        has a constructor of its own, which is refused before it reaches its base's."""
+        builds: tuple[Callable[[], object], ...] = (
+            lambda: anthropic.AnthropicBedrock(aws_region="fake-region"),
+            lambda: anthropic.AsyncAnthropicBedrock(aws_region="fake-region"),
+            lambda: anthropic.AnthropicVertex(region="fake-region"),
+            lambda: anthropic.AsyncAnthropicVertex(region="fake-region"),
+            *(ModelRouter, AnthropicClient, ChatAnthropic),
+            *(anthropic.Anthropic, anthropic.AsyncAnthropic),
+        )
+        for number, build in enumerate(builds):
+            with self.subTest(number), flake.no_client() as watch:
+                self.assertRaises(ClientBuiltError, build)
+                self.assertEqual(watch.built, 1)
+
+    def test_every_client_the_sdk_exports_has_a_watched_base(self) -> None:
+        exported = {
+            each
+            for each in vars(anthropic).values()
+            if isinstance(each, type) and hasattr(each, "with_options")
+        }
+        self.assertLessEqual(
+            {
+                *(anthropic.AnthropicBedrock, anthropic.AsyncAnthropicBedrock),
+                *(anthropic.AnthropicVertex, anthropic.AsyncAnthropicVertex),
+            },
+            exported,
+        )
+        for each in exported:
+            with self.subTest(each.__name__):
+                self.assertTrue(issubclass(each, (SyncAPIClient, AsyncAPIClient)))
 
     def test_each_class_is_as_it_was_however_the_watch_ends(self) -> None:
         self.assertEqual(UNTOUCHED["ChatAnthropic"], INHERITED)
@@ -95,11 +131,13 @@ class WatchTests(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
             "import anthropic\n"
+            "from anthropic._base_client import AsyncAPIClient, SyncAPIClient\n"
             "from aqa_runner.anthropic_client import AnthropicClient\n"
             "from aqa_runner.model_router import ModelRouter\n"
             "from langchain_anthropic import ChatAnthropic\n"
             "found = [ModelRouter, AnthropicClient, ChatAnthropic]\n"
             "found += [anthropic.Anthropic, anthropic.AsyncAnthropic]\n"
+            "found += [SyncAPIClient, AsyncAPIClient]\n"
             "before = [dict(vars(each)).get('__init__') for each in found]\n"
             "import flake\n"
             "assert list(flake.CLIENTS) == found\n"
