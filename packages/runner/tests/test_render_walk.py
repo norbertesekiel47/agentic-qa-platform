@@ -188,6 +188,15 @@ KEPT = {
         f'<p style="display: none">{IN_GROUPS}</p>{GREEN_SQUARE}',
         2,
     ),
+    # It stays paused at its end, so waiting for it to finish would never end.
+    "a paused animation with no timeline": (
+        (
+            "<style>@keyframes show { to { opacity: 1 } } #still"
+            " { animation: show 1s forwards paused; animation-timeline: none }"
+            f"</style><p id=still>{GREEN_SQUARE}</p>"
+        ),
+        2,
+    ),
 }
 
 # A picture shows an endless animation as if it weren't there, so the object's
@@ -211,10 +220,19 @@ LATE = (
     " #late::after { content: ''; animation: end 0s 1000s forwards }"
 )
 # Too narrow for those, while an endless animation runs.
-NARROW = (
+SHRUNK = (
     " @keyframes shrink { from, to { width: 100px } }"
     " #box { container-type: inline-size; animation: shrink 1s infinite }"
-    f" @container (min-width: 300px) {{{LATE} }}"
+)
+NARROW = f"{SHRUNK} @container (min-width: 300px) {{{LATE} }}"
+# At their ends, those have longer to go once the endless one is cancelled.
+LENGTHENED = (
+    f"{SHRUNK}{LATE} @container (min-width: 300px)"
+    " { #late::before, #late::after { animation-delay: 9000s } }"
+)
+# This one is at its end from the start, and a picture shows it cancelled.
+SCROLLED = "body { height: 3000px }" + NARROW.replace(
+    "shrink 1s infinite", "shrink 0s both; animation-timeline: scroll()"
 )
 TEXT_SPELLED = "the page's text spells a bound value"
 
@@ -237,6 +255,15 @@ SETTLED = {
     ),
     "a value at an animation's end, in a frame": (framed(ending(LATE)), TEXT_SPELLED),
     "a value at the end of one that another held back": (ending(NARROW), TEXT_SPELLED),
+    "a value at the end of one that another lengthens": (
+        ending(LENGTHENED),
+        TEXT_SPELLED,
+    ),
+    "a value at the end of one that another lengthens, in a frame": (
+        framed(ending(LENGTHENED)),
+        TEXT_SPELLED,
+    ),
+    "a value that a scroller's animation held back": (ending(SCROLLED), TEXT_SPELLED),
 }
 
 # What the walk reads of an element, each the name of a control in two forms:
