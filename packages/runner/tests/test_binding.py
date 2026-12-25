@@ -786,9 +786,9 @@ def test_past_a_million_reads_the_check_says_so_unless_it_found_a_copy(
 
 
 # Asks the engine for `window.offered`'s copies in the page's own world, whose
-# natives count what they hand out: one for each ancestor and each child, and a
-# class list's characters when it is gone through. The engine looks its natives
-# up on first use, so it gets these.
+# natives count what they hand out: one for each ancestor and each child, a class
+# list's characters when it is gone through, and one for each thousand characters
+# of a tag. The engine looks its natives up on first use, so it gets these.
 COUNTED = """(source) => {
     let read = 0;
     const natively = (type, name, seen) => {
@@ -810,6 +810,9 @@ COUNTED = """(source) => {
     natively(Element, "classList", (names) => watched(names, (key) => {
         if (key === Symbol.iterator) read += names.value.length;
     }));
+    natively(Element, "localName", (tag) => {
+        read += Math.floor(tag.length / 1000); return tag;
+    });
     (0, eval)(source).queryAll(window.offered, "copies");
     return read;
 }"""
@@ -866,6 +869,18 @@ def test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list() -> None:
                 window.offered = at.appendChild(document.createElement("span"));
             }""",
             id="class-lists-of-100000-characters",
+        ),
+        pytest.param(
+            """() => {
+                const long = "b".repeat(4999), tag = (end) => document.createElement(long + end);
+                document.body.innerHTML = '<main><div class="first"><x-item></x-item></div>' +
+                    '<div class="second"><x-item></x-item></div></main>';
+                const [own, other] = document.querySelectorAll("x-item");
+                window.offered = own.appendChild(tag("a"));
+                const unlike = [tag("b"), tag("c")];
+                for (let i = 0; i < 200000; i++) other.append(unlike[i % 2].cloneNode());
+            }""",
+            id="200000-tags-of-5000-characters",
         ),
         pytest.param(
             """() => {
