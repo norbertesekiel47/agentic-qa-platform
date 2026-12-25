@@ -395,8 +395,8 @@ def _said(scan: Redactor, spec_id: str, replayed: Replayed) -> None:
     whenever a side effect's outcome is unknown, alone if the rest is withheld.
     Then each reason its document gives, where its egress record is, the `aqa
     report` command that writes its run viewer once its `replay.json` is
-    written (#249), which a verified replay's isn't yet, and what a person
-    reads of its heal proposal. A run that passed has only the command."""
+    written (#249, #395), and what a person reads of its heal proposal. A run
+    that passed has only the command."""
     document = replayed.document
     failed = replayed.outcome != "passed"
     verified = document.get("mode") == "verified"
@@ -415,7 +415,7 @@ def _said(scan: Redactor, spec_id: str, replayed: Replayed) -> None:
         saved = "is" if egress.is_file() else "couldn't be saved to"
         lines.append(f"  the egress record {saved} {egress}")
     record = replayed.record
-    if not verified and record is not None and (record / "replay.json").is_file():
+    if record is not None and (record / "replay.json").is_file():
         lines.append(f"  run viewer: aqa report {record.name}")
     lines.extend(f"  {line}" for line in replayed.proposal)
     say(scan, *lines, err=failed, withheld=withheld)
