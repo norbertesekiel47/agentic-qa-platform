@@ -6,6 +6,7 @@ that runs them: Linux in CI, macOS locally."""
 
 import asyncio
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -362,6 +363,16 @@ class RecordFailedError(Exception):
     pass
 
 
+async def take_listener_error(
+    session: browser_session.BrowserSession, error: type[Exception]
+) -> None:
+    """Leave no listener's `error` for the session's close to raise. Playwright
+    keeps it for the next protocol call: usually the routing's continuation
+    of the request, and this one when that hasn't come yet (#445)."""
+    with suppress(error):
+        await session.page.title()
+
+
 def test_a_request_that_fails_to_record_leaves_network_checks_undecided(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -394,6 +405,7 @@ def test_a_request_that_fails_to_record_leaves_network_checks_undecided(
                 }"""
             )
             await until(lambda: bool(failed))
+            await take_listener_error(session, RecordFailedError)
             for kind in KINDS:
                 with pytest.raises(UnrecordedRequestError):
                     await session.network_held(network(kind, "/did/plain$"))
@@ -447,7 +459,11 @@ def test_a_scan_that_fails_while_a_network_check_matches_leaves_it_unevaluated(
             )
             await until(lambda: scan.failed)
             resumed.set()
-            return await check
+            result = await check
+            # Not before: the unrecorded request may then go on, and its
+            # response would leave a `KeyError` for the close.
+            await take_listener_error(session, ScanFailedError)
+            return result
 
     assert asyncio.run(scenario()) == AssertionResult(
         "a1",
