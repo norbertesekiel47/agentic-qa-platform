@@ -6,19 +6,20 @@ unreadable or malformed, or an entry in one that is, gives what it would show a
 fixed state (`Gap`), and never stops the report. Nothing here reads the spec, the
 config or a compiled file: what the run's own record doesn't hold is "not
 recorded". A screenshot (#313) is only checked: its path must be `screenshot.png`
-in the folder its own verdict or heal cites, `evidence/<seq>/` or
-`heals/<key>/`, and a regular file reached through no link. Its bytes are never
-read."""
+in the folder its own verdict or heal cites, `evidence/<seq>/`, `heals/<key>/` or,
+for an assertion of a verified replay (#395), `verified/assertion-<index>/`, and a
+regular file reached through no link. Its bytes are never read."""
 
 import json
 import math
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
+from itertools import count
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -52,6 +53,10 @@ _GAPS: Final = {Unread.ABSENT: Gap.ABSENT, Unread.BROKEN: Gap.BROKEN}
 # The paths `replay.json` may cite (DATA_MODEL §7), and the files a link names in
 # each: an evidence folder's three, and a heal's turns and first look.
 _EVIDENCE: Final = re.compile(r"evidence/[0-9]+")
+# The folder of a look at the page for the verifier, in a verified replay (#256).
+_LOOK: Final = re.compile(r"verified/assertion-[0-9]+")
+# What an assertion's verdict in a verified replay may cite: either.
+_LOOK_OR_EVIDENCE: Final = re.compile(f"{_LOOK.pattern}|{_EVIDENCE.pattern}")
 _REPAIR: Final = re.compile(r"repairs/(?:assertion-)?[0-9]+\.json")
 _HEAL: Final = re.compile(r"heals/(?:assertion-)?[0-9]+")
 _EVIDENCE_FILES: Final = ("a11y_snapshot.yaml", "console_log.json", "network_log.json")
@@ -119,10 +124,10 @@ path that isn't one of the record's, which shows as "evidence not found"; or
 None when it cites nothing."""
 
 
-def _evidence(run: Path, path: object) -> Cited:
+def _evidence(run: Path, path: object, shape: re.Pattern[str]) -> Cited:
     if path is None:
         return None
-    if not isinstance(path, str) or _EVIDENCE.fullmatch(path) is None:
+    if not isinstance(path, str) or shape.fullmatch(path) is None:
         return ()
     return tuple(
         f"{path}/{name}" for name in _EVIDENCE_FILES if _regular(run, f"{path}/{name}")
@@ -247,12 +252,43 @@ class Heal:
 
 
 @dataclass(frozen=True)
+class Said:
+    """What the verifier, a model, said of a check, in its own words (DATA_MODEL
+    §7): its answer, what it cited, its confidence and its rationale, each None, or
+    no reference, when it reported none or it can't be read; a reference that can't
+    is None."""
+
+    answer: str | None
+    references: tuple[str | None, ...]
+    confidence: float | None
+    rationale: str | None
+
+
+_NOTHING: Final = Said(None, (), None, None)
+
+
+@dataclass(frozen=True)
+class Check:
+    """What a verified replay records of a check for the verifier beside aqa's
+    verdict on it (#395): its place among the run's, from 1; whether that verdict
+    cites the folder of a look at the page, since one stopped before its look cites
+    the last step's evidence, whose screenshot, if any, isn't the check's; and what
+    the verifier said, `Gap.ABSENT` when the record holds no answer, whatever the
+    cause, and `Gap.BROKEN` when what it holds isn't one."""
+
+    number: int
+    looked: bool
+    said: Said | Gap
+
+
+@dataclass(frozen=True)
 class Verdict:
     """One verdict of `replay.json`: what it is on, `kind` None for an entry that
     isn't one; the verdict, None when it isn't one of `VERDICTS`; why; each
     locator's miss; the locator that found its target; the evidence folder it
     cites, if it is one of the record's, and the files a link may name in it; the
-    screenshot of the page as the step left it; its finding; and its heal."""
+    screenshot of the page as the step left it; its finding; its heal; and, in a
+    verified replay, what is recorded of a check for the verifier."""
 
     kind: str | None
     name: str | None
@@ -266,6 +302,7 @@ class Verdict:
     screenshot_ref: Screenshot
     finding: Finding | None
     heal: Heal | None
+    check: Check | None = None
 
 
 _UNREADABLE: Final = Verdict(
@@ -306,17 +343,46 @@ def _heal(run: Path, value: object) -> Heal | None:
     )
 
 
-def _verdict(run: Path, entry: object) -> Verdict:
+def _words(value: object) -> str | None:
+    """`value` when it is text with something in it a person can read."""
+    if not isinstance(value, str):
+        return None
+    return value if any(c.isprintable() and not c.isspace() for c in value) else None
+
+
+def _said(value: object) -> Said | Gap:
+    """What a verdict's `verifier` holds of the answer, each field type-checked on
+    its own."""
+    if value is None:
+        return Gap.ABSENT
+    if not isinstance(value, dict):
+        return Gap.BROKEN
+    reported = value.get("model_reported")
+    if not isinstance(reported, dict):
+        reported = {}
+    said = Said(
+        _words(value.get("verdict")),
+        tuple(map(_words, _items(value.get("evidence_refs")))),
+        _number(reported.get("confidence")),
+        _words(reported.get("rationale")),
+    )
+    return Gap.ABSENT if said == _NOTHING else said
+
+
+def _verdict(run: Path, entry: object, *, verified: bool = False) -> Verdict:
     """The verdict `entry` gives, each field type-checked on its own, so one that
-    is malformed leaves the rest."""
+    is malformed leaves the rest. Only an assertion's in a `verified` replay may
+    cite the folder of a look at the page."""
     if not isinstance(entry, dict) or (subject := _subject(entry)) is None:
         return _UNREADABLE
     kind, name, seq = subject
     given = entry.get("verdict")
     evidence = entry.get("evidence")
-    path = evidence.get("path") if isinstance(evidence, dict) else evidence
+    path = _cited(entry)
     shot = evidence.get("screenshot") if isinstance(evidence, dict) else None
-    cited = _evidence(run, path)
+    looks = verified and kind == "assertion"
+    shape = _LOOK_OR_EVIDENCE if looks else _EVIDENCE
+    cited = _evidence(run, path, shape)
     return Verdict(
         kind,
         name,
@@ -327,10 +393,36 @@ def _verdict(run: Path, entry: object) -> Verdict:
         _integer(entry.get("locator_index")),
         path if isinstance(path, str) and cited else None,
         cited,
-        _screenshot(run, shot, path, _EVIDENCE),
+        _screenshot(run, shot, path, shape),
         _finding(entry.get("finding")),
         _heal(run, entry.get("heal")),
     )
+
+
+def _cited(entry: object) -> object:
+    """The path of the folder the verdict `entry` cites."""
+    evidence = entry.get("evidence") if isinstance(entry, dict) else None
+    return evidence.get("path") if isinstance(evidence, dict) else evidence
+
+
+def _verified(
+    run: Path, entries: Iterable[object], asked: Collection[str]
+) -> Iterator[Verdict]:
+    """The verdict each of a verified replay's `entries` gives. An assertion's is
+    on a check for the verifier when `run.json`'s script says so, its id in
+    `asked`, when it holds what a verifier said, or when it cites the folder of a
+    look at the page: no verdict names its kind of check, and a record may hold no
+    script (ADR-0024's #395 amendment)."""
+    numbers = count(1)
+    for entry in entries:
+        verdict = _verdict(run, entry, verified=True)
+        if isinstance(entry, dict) and verdict.kind == "assertion":
+            looked = _LOOK.fullmatch(str(_cited(entry))) is not None
+            held = entry.get("verifier")
+            if verdict.name in asked or held is not None or looked:
+                check = Check(next(numbers), looked, _said(held))
+                verdict = replace(verdict, check=check)
+        yield verdict
 
 
 class _Model(StrictModel):
@@ -342,10 +434,12 @@ class _Model(StrictModel):
 
 class _Models(StrictModel):
     """The models a run that heals may call, by its `heal.perception`: either
-    role's, or both (ADR-0002's #315 amendment)."""
+    role's, or both (ADR-0002's #315 amendment); or the verifier's, in a verified
+    replay (#256)."""
 
     healer: _Model | None = None
     vision_fallback: _Model | None = None
+    verifier: _Model | None = None
 
 
 class Kept(StrictModel):
@@ -361,10 +455,11 @@ class Kept(StrictModel):
     script: CompiledScript
 
 
-def _kept(run: Path, spec_id: str | None) -> Kept | Gap:
-    """The run's `run.json`, only when it validates and is this run's and spec's.
-    Any other, like a record made before #249 wrote one, is `Gap.ABSENT`: what it
-    would give is not recorded."""
+def _kept(run: Path, spec_id: str | None, *, verified: bool) -> Kept | Gap:
+    """The run's `run.json`, only when it validates and is this run's and spec's,
+    and names a verifier only in a `verified` replay's record. Any other, like a
+    record made before #249 wrote one, is `Gap.ABSENT`: what it would give is not
+    recorded."""
     raw = read_below(run, "run.json")
     if isinstance(raw, Gap):
         return Gap.ABSENT
@@ -373,6 +468,8 @@ def _kept(run: Path, spec_id: str | None) -> Kept | Gap:
     except ValidationError:
         return Gap.ABSENT
     if (kept.schema_version, kept.run_id, kept.spec_id) != (1, run.name, spec_id):
+        return Gap.ABSENT
+    if kept.models.verifier is not None and not verified:
         return Gap.ABSENT
     return kept
 
@@ -392,6 +489,22 @@ def _cost(run: Path) -> Decimal | Gap:
         calls = [CostRecord.model_validate_json(line) for line in lines]
         return sum((call.cost_usd for call in calls), Decimal(0))
     except ValueError, ArithmeticError:
+        return Gap.BROKEN
+
+
+def _verified_cost(value: object) -> Decimal | Gap:
+    """What a verified replay's verifier calls cost: `value`, the figure
+    `replay.json` holds and the run's line gave, `Gap.ABSENT` for none, and
+    `Gap.BROKEN` when it isn't text holding a finite number of 0 or more, or is
+    past what a `Decimal` holds, as in `_cost`. Nothing is added up (#395)."""
+    if value is None:
+        return Gap.ABSENT
+    if not isinstance(value, str):
+        return Gap.BROKEN
+    try:
+        cost = Decimal(value)
+        return Decimal(0) + cost if cost.is_finite() and cost >= 0 else Gap.BROKEN
+    except ArithmeticError:
         return Gap.BROKEN
 
 
@@ -449,8 +562,11 @@ def read_record(run: Path, document: Mapping[str, object]) -> Record:
     `document`, already checked to be one aqa writes (`aqa_cli.report`): its
     `run_id`, `mode` and `outcome` are text, and its `verdicts` a list."""
     spec_id = _text(document.get("spec_id"))
+    verified = document["mode"] == "verified"
     reasons = document.get("reasons")
-    verdicts = document["verdicts"]
+    entries = _items(document["verdicts"])
+    kept = _kept(run, spec_id, verified=verified)
+    asked = set() if isinstance(kept, Gap) else _model_verified(kept.script)
     return Record(
         run,
         str(document["run_id"]),
@@ -459,12 +575,21 @@ def read_record(run: Path, document: Mapping[str, object]) -> Record:
         str(document["outcome"]),
         document.get("withheld") is True,
         tuple(map(_text, reasons)) if isinstance(reasons, list) else (),
-        tuple(_verdict(run, each) for each in _items(verdicts)),
+        tuple(
+            _verified(run, entries, asked)
+            if verified
+            else (_verdict(run, each) for each in entries)
+        ),
         document.get("heal_proposal"),
-        _kept(run, spec_id),
-        _cost(run),
+        kept,
+        _verified_cost(document.get("verified_cost_usd")) if verified else _cost(run),
         _intents(run),
     )
+
+
+def _model_verified(script: CompiledScript) -> set[str]:
+    """The ids of `script`'s checks for the verifier."""
+    return {each.id for each in script.assertions if each.check == "model_verify"}
 
 
 def _items(value: object) -> list[object]:

@@ -196,7 +196,8 @@ def test_each_verified_cassette_replays_offline_to_its_outcome(
     ]
     assert len(run.played.sent) == len(costs)
     assert run.document["verified_cost_usd"] == costs[0]["cost_usd"]
-    assert "run viewer:" not in run.result.output
+    hint = f"  run viewer: aqa report {run.record.name}\n"
+    assert run.result.output.endswith(hint)
 
 
 def test_the_pass_cassette_cites_the_screenshot_and_the_badges_ref(
