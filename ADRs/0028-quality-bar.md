@@ -206,3 +206,26 @@ Consequences:
 - A pass no longer shows that a decision fits the hook's timeout in `.claude/settings.json`, 10 s of wall-clock time, on a busy machine. It shows only that the decision costs at most 10 s of CPU time. On a timeout the hook fails open, and the tool call goes ahead unchecked. On 2026-12-22 the two mixed decisions passed 10 s of wall-clock time having used 3.5 and 3.8 s of CPU, so a real hook that slow would have timed out. That risk is unchanged, and these tests no longer report it.
 - A process that the guard starts, doesn't wait for, and leaves holding its output past the old limit used to fail and now passes, and the 300-second stop doesn't notice it either. The old deadline covered reading the output until everything holding it had closed it, and `run_limited()` returns once the child itself ends. Nothing in the guard does that today: its only subprocesses are `git` calls that it waits for. `test_policy_paths.py`'s `test_long_commands_are_checked_quickly` still holds 11 long Bash decisions to 5 s of wall-clock time.
 - This supersedes five statements above, whose text is left as it was. In the #356 amendment: "The child deadlines still bound wall-clock time"; the "Sampling" bullet's "one that passes its deadline raises `subprocess.TimeoutExpired`", since a child over its limit now raises `AssertionError` and only the 300-second stop raises `TimeoutExpired`; the "Deadlines and results" bullet's deadlines; and the first consequence, where "the only absolute limit" is now one of CPU time. In the #86 amendment: PR C's account of the five-second children and the ten-second ones.
+
+## Amendment (2026-12-24): the per-module coverage gate and mutation testing land after the first benchmark numbers, and E-001 is renewed (#423)
+
+The maintainer moved #376 (100% coverage of each test-first module) and #377 (mutation testing) to after the first benchmark numbers. On 2026-12-23 they were asked three questions in one message. The first was:
+
+> **Speed-ups:** do you want GitHub's tests as the gate, 6 jobs at once, only the review that asked repeated after a documents-only fix, and #376 and #377 moved to after the first numbers?
+
+They answered all three with "Yes to all of these three please".
+
+- **Options:** keep the 2026-12-10 amendment's order, or move both gates. Chosen: move both.
+- **The new order.** Both gates land after #398, which puts the test-split numbers in the README, and before the release (#400).
+- **Why.** The question offers the move as a speed-up. No other reason is recorded.
+- **What is given up.** The first numbers are published with the benchmark's scoring and metrics code not yet held at 100% per module, and with no mutation score.
+- **CONSTRAINTS.md.** Three lines change, and the maintainer approved each on 2026-12-24, having been shown the old and the new wording:
+
+  | Line | Old | New | The answer they chose |
+  |---|---|---|---|
+  | Planned, both rows | M3, before the first benchmark numbers | M3, after the first benchmark numbers (#398) and before the release (#400) | "Approve both lines (Recommended)" |
+  | Exceptions, E-001: reason | vcrpy 8.3.0 ships no `py.typed` | vcrpy ships no `py.typed` (8.3.0, checked again at 10.0.0 on 2026-12-24) | "Approve the renewal (Recommended)" |
+  | Exceptions, E-001: expiry | 2026-12-29 | 2027-03-24 | The same answer |
+
+  ADR-0007's 2026-12-24 amendment records the renewal and its check. No threshold changes.
+- **What this supersedes.** Four statements of the 2026-12-10 amendment, whose text is left as it was: the Planned table's date, as its first paragraph quotes it; the order chosen under "When", "mutation testing is due before #397, and the 100%-per-module coverage gate (#376) lands before #392"; the reason under "Why", "the per-module gate is cheap, so it comes before #392"; and the bullet "CONSTRAINTS.md's Planned rows, read under D9". Its tool, scope, threshold and where the job runs stand.

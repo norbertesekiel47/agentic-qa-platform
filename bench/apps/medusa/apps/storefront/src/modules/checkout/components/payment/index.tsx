@@ -1,5 +1,6 @@
 "use client"
 import { RadioGroup } from "@headlessui/react"
+import { benchFlag } from "@lib/bench-flags"
 import { getPaymentInfo, isFakeCard, isStripeLike } from "@lib/constants"
 import { initiatePaymentSession } from "@lib/data/cart"
 import { CheckCircleSolid, CreditCard } from "@medusajs/icons"
@@ -19,6 +20,8 @@ import {
 import { HttpTypes } from "@medusajs/types"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useState } from "react"
+
+type CardData = { card: { brand: string } }
 
 const Payment = ({
   cart,
@@ -78,7 +81,20 @@ const Payment = ({
     })
   }
 
+  /** medusa-bug-019: tells the page's analytics which brand of card is paying. */
+  const reportBrand = async () => {
+    const session = cart.payment_collection?.payment_sessions?.[0]
+    const { card } = session!.data as CardData
+    const detail = { brand: card.brand }
+    window.dispatchEvent(new CustomEvent("medusa:card-entered", { detail }))
+  }
+
   const handleSubmit = async () => {
+    // medusa-bug-019 (ADR-0022 flag): the cart has no session before the first one starts, and no
+    // session names a card's brand. So the report always throws, and nothing waits for it.
+    if (benchFlag("05xi")) {
+      void reportBrand()
+    }
     setIsLoading(true)
     try {
       const shouldInputPaymentDetails =
