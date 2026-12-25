@@ -1,6 +1,6 @@
 # ADR-0034: Once a secret is filled, a screenshot is a render of a scrubbed snapshot
 
-- Status: Accepted (amended 2026-10-28: the render restores each select's chosen option, #272; #250's OCR check is inside `take_screenshot`, ADR-0035; 2026-11-14: the paths that save one, ADR-0033; 2026-11-20: a live capture DevTools couldn't take is made again, once, #337)
+- Status: Accepted (amended 2026-10-28: the render restores each select's chosen option, #272; #250's OCR check is inside `take_screenshot`, ADR-0035; 2026-11-14: the paths that save one, ADR-0033; 2026-11-20: a live capture DevTools couldn't take is made again, once, #337; 2026-12-24: a render that navigates gives no picture, #452)
 - Date: 2026-10-27
 
 ## Context
@@ -137,3 +137,33 @@ CI withheld live captures now and then as "a DevTools call or the render failed"
   - *TESTING §6:* the named constants and the documented counts meet "Any retry is explicit, counted, and reported". No run record counts the attempts, and no record format changes.
   - *The test #337 asked for:* the deterministic injection of Chromium's real message, above, meets the issue's "a test that reproduces the failure under load". The load reproduction stays evidence only and isn't committed, since a test that rests on CPU load would itself be flaky and CONSTRAINTS.md refuses rerun-until-green.
   - *The margin:* 2 attempts and the 0.25 s pause stay as measured, rather than 3 attempts (15.5 s live and 30.5 s rendered, plus OCR).
+
+## Amendment (2026-12-24): a render that navigates gives no picture (#452)
+
+**The gap.** A render runs no script, but a `<meta http-equiv="refresh">` needs none. It loads the archive's page again, and nothing empties the new document: the render's last steps, `RESTORE` and `DROP`, ran on the old one. The archive's own scrub cuts out a value only where it is whole, so a value split by tags or shown in groups came back, and OCR was the only check left. #369's round 3 security review, at 68459a81, made 12 captures of pages with a refresh after 1 s, each picture delayed by 1.2 s: 11 were taken with the whole value readable, and OCR caught the other. Only a first baseline's render was withheld when it navigated (ADR-0024's #369 amendment). Saved evidence, the verifier's picture and strict replay's `pixel_diff` crop were not.
+
+**What holds.**
+- **Every render is watched,** with the text check or without it. A navigation of its page or of any frame in it withholds the picture, with the reason `the render moved on from the document that was scrubbed`. A refresh to a missing page counts, and so does one to a fragment.
+- **The watch starts** as soon as the render has loaded, before `RESTORE` is sent. Not earlier, since the load itself navigates the page and its frames. A document that commits before `RESTORE` runs is the one `RESTORE` checks and empties.
+- **It ends after the picture,** once the render's page has answered one more evaluation. A check before the picture isn't enough: Chromium holds a capture while a navigation is pending, then captures the new document. And neither Playwright nor DevTools promises that a navigation is reported before the picture that shows it is returned. The evaluation's answer comes from the page itself, after the reports of the navigations before it. With no report by then, the picture shows the document that `RESTORE` emptied.
+- **A navigation under way when the picture is asked for:**
+
+  | What happens to it | Result |
+  |---|---|
+  | It commits before or during the capture | Withheld: the picture may show the new document |
+  | It commits after the capture and before the watch ends | Withheld, though the picture is clean |
+  | It never commits | The capture doesn't answer, and `CAPTURE_SECONDS` withholds it |
+  | It starts after the capture and hasn't committed when the watch ends | The picture is kept: it shows only the emptied document |
+
+**Options.**
+1. *Withhold a render that navigates.* **Chosen.** It fails closed, and it doesn't matter what made the render navigate.
+2. *Take the refresh out of the archive.* This keeps the picture, but it rests on recognising every spelling of a refresh, and it stops no other reload.
+3. *Refuse the render's navigation requests with `route.abort("aborted")`.* The old document stays, but a refresh to `about:blank` or to a fragment asks for nothing and still navigates.
+4. *Call `window.stop()` in `RESTORE`,* which cancels the refresh and keeps the picture. It did so for each kind of refresh the spec writer tried, with scripts that aren't in the repository: of the page and of a frame, each to itself, to a missing page, to `about:blank`, to a fragment and to a `data:` URL. It is a possible later step on top of the watch, never in its place, since a refresh can land before `RESTORE`.
+5. *Check the text of every render,* which ADR-0024's #369 amendment turned down, so that strict replay's P4 wouldn't move. That choice stands. Only its rule on a render that moves on now holds for every render, so that rule can now give strict replay a P4.
+
+**What is left.** A page whose refresh lands while its render is open gets no picture: evidence says why, the verifier isn't asked, and a `pixel_diff` is `inconclusive` (P4). A refresh after 0 s already ended so. The picture isn't taken again, since a withholding rule never leads to another attempt (the #337 amendment). A navigation just after a clean picture withholds it too, because from outside the two can't be told apart.
+
+**Tests.** `packages/runner/tests/test_render_refresh.py`, with a real refresh and with OCR reading nothing, so only the watch can withhold. With `screenshots.py` as it is at fd07a1c6, `uv run pytest packages/runner/tests/test_render_refresh.py` fails 14 of its 20 tests, one of them, which checks the text, on the reason's words alone. In four of them the page's own refresh lands in the render, and the picture that was taken shows the value. All 20 pass at this amendment's commit. `test_a_crop_whose_render_refreshes_is_refused`, in `test_pixel_diff.py`, holds strict replay's P4.
+
+**Who decided.** The factory's orchestrator and spec writer, on 2026-12-24. The maintainer hasn't reviewed it.
