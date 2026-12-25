@@ -195,7 +195,7 @@ Free-form notes for humans. The agent never reads the body; anything that affect
 
 ## 7. Compiled script format
 
-`qa/.compiled/checkout-expired-card.json` (machine-written, human-reviewable diffs). **Targets** (what an element *means* + how to find it) are separated from **assertions** (what must be true), so heals can repair bindings without touching expectations. Explore writes it after a confirmation replay passes, or marked unconfirmed (`confirmed: false`) when the path has side-effect steps, or loading its start URL may change the app, and the spec has no reset hook (ADR-0024).
+`qa/.compiled/checkout-expired-card.json` (machine-written, human-reviewable diffs). **Targets** (what an element *means* + how to find it) are separated from **assertions** (what must be true), so heals can repair bindings without touching expectations. Explore writes it after a confirmation replay passes, or marked unconfirmed (`confirmed: false`) when the path has side-effect steps, or loading its start URL may change the app, and the spec has no reset hook, though never when it has a `pixel_diff` check (ADR-0024).
 
 ```json
 {
