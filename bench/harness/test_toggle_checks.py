@@ -770,6 +770,25 @@ class SignInTest(ChecksTestCase):
                 error = f"StoreError: POST {SIGNED_IN} returned {status}"
                 self.assertEqual(line, {"case": "signed_in", "error": error})
 
+    def test_a_sign_in_without_a_token_is_an_error_that_quotes_nothing(self) -> None:
+        def signed_in(session: MedusaSession) -> Observation:
+            session.sign_in()
+            return Observation("planted", "")
+
+        def fine(_session: MedusaSession) -> Observation:
+            return Observation("clean", "'fine'")
+
+        answers: list[dict[str, object]] = [{}, {"token": None}]
+        answers.append({"location": "fake-login-token"})
+        for answer in answers:
+            with self.subTest(answer=answer):
+                self.store.api[SIGNED_IN] = (200, answer)
+                lines = self.run_checks("medusa", signed_in=signed_in, fine=fine)
+                error = f"StoreError: POST {SIGNED_IN} returned no token"
+                failed = {"case": "signed_in", "error": error}
+                after = {"case": "fine", "state": "clean", "detail": "'fine'"}
+                self.assertEqual(lines, [failed, after])
+
     def test_no_error_holds_the_password_or_the_token(self) -> None:
         nowhere = f"http://127.0.0.1:{closed_port()}"
 

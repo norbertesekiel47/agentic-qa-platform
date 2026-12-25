@@ -345,13 +345,11 @@ class MedusaSession:
         The token is in the client and the cookie only. Never print either, or pass one
         to anything that quotes its value.
         """
-        signed_in = self._ask(
-            "POST",
-            "/auth/customer/emailpass",
-            email=CUSTOMER,
-            password=self.password,
-        )
-        token: str = signed_in["token"]
+        path = "/auth/customer/emailpass"
+        signed_in = self._ask("POST", path, email=CUSTOMER, password=self.password)
+        token = signed_in.get("token")
+        if not token:
+            raise StoreError(f"POST {path} returned no token")
         if page is not None:
             page.context.add_cookies(
                 [{"name": "_medusa_jwt", "value": token, "url": self.origin}]
