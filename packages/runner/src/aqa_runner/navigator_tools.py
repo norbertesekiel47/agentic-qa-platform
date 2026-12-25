@@ -67,6 +67,7 @@ from aqa_runner.locator_generation import (
     seen_element,
     snapshot_elements,
 )
+from aqa_runner.locators import USES
 from aqa_runner.navigator import (
     TOOLS,
     AssertCheck,
@@ -673,9 +674,7 @@ class Attempt:
         seen = await seen_element(session, self.observation or "", call.ref)
         uses = self.uses(call.meaning)
         async with session.observing_page() as page:
-            index = await uses.add(
-                page, seen, "click" if isinstance(call, Click) else "action"
-            )
+            index = await uses.add(page, seen, USES[TOOL_NAMES[type(call)]])
         target = uses.targets[index]
         element = seen.element
         if isinstance(call, Click):

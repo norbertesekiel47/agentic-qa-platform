@@ -217,10 +217,11 @@ class WriteTests(ResultsTestCase):
         self.assertEqual(found["freeze"], report["freeze"])
         self.assertEqual(found["apps"], {"given": ["conduit", "shop"], "missing": []})
         self.assertIsNone(found["starts"])
+        self.assertIsNone(found["overlay"])
         run = found["runs"]["conduit"]
         for name in (
             *("commands", "machine", "models", "price_map", "hashes", "spent_usd"),
-            *("source_unchanged", "stops", "exit", "ended_at"),
+            *("source_unchanged", "stops", "exit", "ended_at", "perception"),
         ):
             self.assertEqual(run[name], report[name], name)
         self.assertEqual(
@@ -892,7 +893,7 @@ class FlakeFigureTests(ResultsTestCase):
             {
                 *("schema_version", "date", "split", "commit", "manifest", "freeze"),
                 *("apps", "runs", "starts", "figures", "verified", "pairs", "misses"),
-                *("repeated", "unanswered", "model_checked"),
+                *("repeated", "unanswered", "model_checked", "overlay"),
             },
         )
         repeated = ("flake", "replay_time", "strict_replay_cost")
@@ -1389,7 +1390,7 @@ class StoppedTests(ResultsTestCase):
             *("commands", "machine", "models", "price_map", "hashes", "spent_usd"),
             *("source_unchanged", "stops", "exit", "ended_at", "cases", "specs"),
         }
-        self.assertEqual(run.keys(), today | {"start", "stopped_runs"})
+        self.assertEqual(run.keys(), today | {"start", "stopped_runs", "perception"})
 
     def test_a_dev_run_that_a_changed_source_stopped_says_so(self) -> None:
         notes = self.root / "notes.txt"

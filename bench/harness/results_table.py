@@ -8,6 +8,8 @@ import string
 from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
+import overlays
+
 SCHEMA_VERSION: Final = 1
 SPLITS: Final = {"dev": "development", "test": "test"}
 CLEAN: Final = "clean app"
@@ -127,8 +129,11 @@ ANSWERS: Final = """## What the tool's answers mean
 
 
 def file_name(results: Any) -> str:
-    """The name both files share, without its suffix."""
-    return f"{results['date']}-{results['commit'][:12]}-{results['split']}"
+    """The name both files share, without its suffix. An ablation's says which one it
+    is, so it never takes the place of the baseline's."""
+    name = f"{results['date']}-{results['commit'][:12]}-{results['split']}"
+    overlay = results["overlay"]
+    return name if overlay is None else f"{name}-{overlay['name']}"
 
 
 def escaped(text: str) -> str:
@@ -191,6 +196,7 @@ def _opening(results: Any) -> list[str]:
             "Don't edit this file by hand."
         ),
         OPENING[split],
+        *_ablation(results),
         *(
             f"**{app} is not in this file.** None of the figures below covers it."
             for app in results["apps"]["missing"]
@@ -201,6 +207,25 @@ def _opening(results: Any) -> list[str]:
             for app, run in results["runs"].items()
             if not run["source_unchanged"]
         ),
+    ]
+
+
+def _ablation(results: Any) -> list[str]:
+    """That the file isn't the baseline, when an overlay changed its runs' config. Only
+    the benchmark runs had it: a flake run's replays call no model."""
+    overlay = results["overlay"]
+    if overlay is None:
+        return []
+    changes = " and ".join(
+        f"{escaped(key)} to {escaped(value)}"
+        for key, value in overlay["values"].items()
+    )
+    split, name = SPLITS[results["split"]], escaped(overlay["name"])
+    return [
+        (
+            "**This is an ablation, not the baseline.** Its benchmark runs were made on "
+            f"the {split} split with the overlay {name}, which sets {changes}."
+        )
     ]
 
 
@@ -441,12 +466,20 @@ def _made(results: Any) -> list[str]:
         f"Case list (`{_manifest(results)}`): `{results['manifest']['hash']}`",
         f"Split: {_frozen(freeze['split'])}",
         f"Test cases, their specs and their checks: {_frozen(freeze['content'])}",
+        _overlay(results["overlay"]),
     )
     return [*blocks, f"### Fingerprints\n{_list(prints)}"]
 
 
 def _frozen(held: str | None) -> str:
     return "not frozen yet" if held is None else f"`{held}`"
+
+
+def _overlay(overlay: Any) -> str:
+    if overlay is None:
+        return "Overlay: none"
+    place = escaped(overlays.place(overlay["name"]))
+    return f"Overlay ({place}): {escaped(overlay['hash'])}"
 
 
 def _run(results: Any, app: str, run: Any) -> str:
@@ -456,6 +489,7 @@ def _run(results: Any, app: str, run: Any) -> str:
         f"Command: {escaped(first)}",
         f"Machine: {_machine(run['machine'])}",
         f"Models: {'; '.join(_model(*each) for each in run['models'].items())}",
+        f"Perception: {escaped(run['perception'])}",
         f"Price list: {escaped(run['price_map'])}",
         f"Spent on models: {run['spent_usd']} USD",
         *_stops(run, others),

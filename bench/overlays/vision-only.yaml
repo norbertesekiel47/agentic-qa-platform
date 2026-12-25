@@ -1,0 +1,2 @@
+# A heal sees the page as one screenshot only. bench/README.md, *Overlays*.
+heal: { perception: vision_only }

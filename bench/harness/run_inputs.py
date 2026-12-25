@@ -6,11 +6,12 @@ too (#375). A refusal is a ValueError that names a path or an ID, never what a
 file holds."""
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 import manifest
+import overlays
 from aqa_core.heal_patch import blob_sha
 from aqa_core.project import Project, SpecError, load_project, read_compiled
 from aqa_core.spec import Spec, canonical_hash
@@ -19,8 +20,9 @@ from aqa_runner.redaction import Redactor
 from aqa_runner.strict_replay import StrictRun
 from flags import Stack
 from manifest import Case
+from overlays import Overlay
 from pilot import _sha256
-from pilot_inputs import PilotInput, load_pilots
+from pilot_inputs import PilotInput, admit_pilots
 from scoring import FinishedRun, PairRuns, score
 
 # The splits a command may run: `test` only behind its guard (starts.py).
@@ -38,6 +40,8 @@ class Selection:
     - `model_checked`: each twin, a spec with a `visual: model` expectation.
       `aqa run` refuses one, so it is in neither list of specs.
     - `partial`: the command was narrowed, whatever it named.
+    - `overlay`: what was laid over the app's config, None on a baseline.
+      `project.config` has it already.
     """
 
     app: str
@@ -49,6 +53,7 @@ class Selection:
     omitted_specs: tuple[str, ...]
     model_checked: tuple[str, ...]
     partial: bool
+    overlay: Overlay | None = None
 
 
 def split_cases(root: Path, app: str, split: Split) -> dict[str, Case]:
@@ -75,10 +80,21 @@ def project_of(root: Path, app: str) -> Project:
 
 
 def select(
-    root: Path, app: str, split: Split, case_ids: Sequence[str], spec_ids: Sequence[str]
+    root: Path,
+    app: str,
+    split: Split,
+    case_ids: Sequence[str],
+    spec_ids: Sequence[str],
+    *,
+    overlay: str | None = None,
 ) -> Selection:
-    """The cases and specs named, or every one of them when none is."""
+    """The cases and specs named, or every one of them when none is, and the
+    project with the overlay of that name laid over its config."""
     project, cases = project_of(root, app), split_cases(root, app, split)
+    laid = None
+    if overlay is not None:
+        laid = overlays.read(root, overlay)
+        project = replace(project, config=overlays.laid(project.config, laid, split))
     twins = tuple(sorted(n for n, spec in project.specs.items() if _modelled(spec)))
     specs = sorted(project.specs.keys() - set(twins))
     for case_id in case_ids:
@@ -92,7 +108,7 @@ def select(
             )
         if spec_id not in specs:
             raise ValueError(f"{spec_id}: not a spec of {app}")
-    # `load_pilots` reads no named spec as every spec, the twins included.
+    # `admit_pilots` reads no named spec as every spec, the twins included.
     if not specs:
         raise ValueError(f"{app}: no spec that aqa run takes")
     chosen_cases, omitted_cases = _divided(cases, case_ids)
@@ -107,6 +123,7 @@ def select(
         omitted_specs=omitted_specs,
         model_checked=twins,
         partial=bool(case_ids or spec_ids),
+        overlay=laid,
     )
 
 
@@ -150,11 +167,12 @@ def _pass(spec_id: str) -> FinishedRun:
 
 def strict_runs(selection: Selection, stack: Stack) -> tuple[StrictRun, ...]:
     """The run of each selected spec, admitted as the pilot admits one, on
-    `stack`'s origin alone (`load_pilots`)."""
+    `stack`'s origin alone (`admit_pilots`). Its config is the selection's own, so
+    a plan and its runs can't differ in one (#393)."""
     qa = selection.project.root
     compiled = qa / ".compiled"
-    pilots = load_pilots(
-        qa,
+    pilots = admit_pilots(
+        selection.project,
         compiled,
         selection.specs,
         origin=stack.host_origin,
@@ -164,7 +182,7 @@ def strict_runs(selection: Selection, stack: Stack) -> tuple[StrictRun, ...]:
 
 
 def _strict_run(qa: Path, compiled: Path, pilot: PilotInput) -> StrictRun:
-    """`pilot` with what `load_pilots` leaves out, the test secrets it binds and
+    """`pilot` with what `admit_pilots` leaves out, the test secrets it binds and
     the blob SHA of its script's bytes."""
     spec, config = pilot.spec, pilot.config
     source = compiled / f"{spec.frontmatter.id}.json"

@@ -25,9 +25,11 @@ from typing import Annotated, Any, Final, Literal
 import flake_report
 import manifest
 import metrics
+import overlays
 import roster
 import run_report
 import starts
+from aqa_core.config import Perception
 from aqa_core.spec import InvariantName, canonical_hash
 from aqa_runner.replay_result import Outcome
 from manifest import Case
@@ -66,7 +68,7 @@ NO_MODEL_CALL: Final = "No run that ended called a paid model"
 NO_FLAKE_REPORT: Final = "No flake report was given"
 NO_SPEC_PASSED: Final = "No spec passed even once"
 NO_SAMPLE_PASSED: Final = "No sample passed"
-NO_VERIFIED: Final = "The checks that a model makes aren't measured yet (#393)"
+NO_VERIFIED: Final = "The checks that a model makes aren't measured yet (#485)"
 
 
 # What a results file needs of a report, and nothing else of it: a published string
@@ -141,6 +143,16 @@ class Model(_Read):
     fallback: str | None
 
 
+class Overlay(_Read):
+    """What an ablation laid over its config, and nothing besides."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Name
+    values: overlays.Values
+    hash: Hash
+
+
 class Freeze(_Read):
     split: Digest | None
     content: Digest | None
@@ -164,6 +176,8 @@ class Report(_Read):
     specs: Specs
     hashes: dict[Input, Hash]
     models: dict[str, Model]
+    overlay: Overlay | None
+    perception: Perception
     money: dict[str, object]  # the plan's, whose hash finds the start record
     price_map: str
     machine: Machine
@@ -365,6 +379,7 @@ def _together(given: Sequence[Given[Report]]) -> None:
             ("split", first.report.split, each.report.split),
             ("hashes.manifest", _manifest_hash(first), _manifest_hash(each)),
             ("freeze", first.report.freeze, each.report.freeze),
+            ("overlay", first.report.overlay, each.report.overlay),
         ):
             if ours != theirs:
                 raise ValueError(f"{each.path}: {name}: not that of {first.path}")
@@ -462,6 +477,12 @@ def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Jso
     if _manifest_hash(given[0]) != _sha256(root / manifest.MANIFEST):
         raise ValueError(f"{manifest.MANIFEST}: not the one these runs were made with")
     split = given[0].report.split
+    if split == "test":
+        for each in given:
+            if each.report.overlay is not None:
+                raise ValueError(
+                    f"{each.path}: overlay: a run of the test split has none"
+                )
     records = starts.records(root) if split == "test" else ()
     runs = []
     for each in given:
@@ -525,9 +546,19 @@ def _adds_up(given: Given[Report]) -> None:
             "source_unchanged, stops: only one says that the source changed",
         ),
         (report.spent_usd != spent, "spent_usd: not the sum of what its runs spent"),
+        (
+            report.overlay is not None and not _laid(report, report.overlay),
+            "overlay, perception, models: they don't agree",
+        ),
     ):
         if wrong:
             raise ValueError(f"{given.path}: {what}")
+
+
+def _laid(report: Report, overlay: Overlay) -> bool:
+    """Whether `report` ran with each value of `overlay`."""
+    models = {role: each.model for role, each in report.models.items()}
+    return overlay.values.items() <= overlays.held(report.perception, models).items()
 
 
 def _document(
@@ -542,6 +573,7 @@ def _document(
         "commit": first.commit,
         "manifest": {"version": starts.VERSION, "hash": first.hashes["manifest"]},
         "freeze": first.freeze.model_dump(),
+        "overlay": None if first.overlay is None else first.overlay.model_dump(),
         "apps": {"given": [run.app for run in runs], "missing": list(missing)},
         "runs": {run.app: _run(run) for run in runs},
         "starts": [
@@ -573,7 +605,7 @@ def _document(
 def _run(run: AppRun) -> Json:
     """How one app's run was made, each field copied by name."""
     copied = {
-        *("commands", "machine", "models", "price_map", "hashes"),
+        *("commands", "machine", "models", "perception", "price_map", "hashes"),
         *("source_unchanged", "stops", "exit", "ended_at"),
     }
     return run.report.model_dump(include=copied) | {
