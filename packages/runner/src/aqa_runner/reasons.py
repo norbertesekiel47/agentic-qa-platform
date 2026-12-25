@@ -129,6 +129,8 @@ _BINDINGS = {
     "unlisted_copies": "this element is repeated on the page, and no subject "
     "contract in the project config covers this use, so no copy can be bound",
     "too_many": "the page repeats this element too often to tell its copies apart",
+    "too_much_to_check": "the page holds too much around this element to check it "
+    "for copies",
 }
 # Kept short: with it, the reason fits `REASON_CHARS`.
 _ACTION_ON_COPIES = (
