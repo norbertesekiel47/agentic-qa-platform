@@ -523,7 +523,7 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 - reports that differ in commit, split, manifest hash, freeze hashes or overlay (its name, its values or its hash, or one with an overlay and one without), or an app given twice;
 - a manifest that isn't the one the runs were made with, or a report without all of its app's cases and pairs;
 - once all of the rest is right, a report whose own account doesn't add up: `runs` that aren't numbered from 1 up; `commands` that aren't one more than `stops`; an `after_run` that goes down or is no run's number; a run cut short where no command stopped; `source_unchanged` true beside a `source_changed` stop; a `spent_usd` that isn't the sum of the receipts' calls; or an `overlay` with a value that the report's own `perception` and `models` don't have;
-- after that, a call in a receipt that the report's `models` don't make: one of another mode than `heal`, of a role that isn't among them, or of another provider or model than that role's. The role's fallback counts as its model;
+- after that, a call in a receipt that the report's `models` don't make: one of another mode than `heal`, of a role that isn't among them, or of another provider or model than that role's. A call by the role's fallback passes only right after a refusal by the role's own model in the same receipt, since the tool makes one in no other way;
 - and an `overlay` that isn't its committed file. Its name has to be one of the eight, and its values and its hash those of `overlays/<name>.yaml` as Git has it at the report's commit. A commit that this repository doesn't have is refused here too. That catches a name typed over another overlay's values, and a run made with an edited file that Git was told not to show (`skip-worktree`);
 - on the test split, also: an `overlay` that isn't null, `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report;
 - a name that exists;
@@ -545,7 +545,7 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
   - a `commit`, a `tree` or a manifest hash other than those of the app's split run;
   - `specs` that aren't exactly the roster's twins for the app, `cases` that aren't exactly their dev cases, or `runs` that aren't numbered from 1 up or aren't each twin on the clean app and under its own cases;
   - a receipt that its `digest` doesn't match, or `pairs`, a `table` or a `spent_usd` that aren't what the receipts give;
-  - a call of another role than `verifier`, of another mode than `verified`, or of another provider or model than the report's verifier. Its fallback counts as its model;
+  - a call of another role than `verifier`, of another mode than `verified`, or of another provider or model than the report's verifier. A call by its fallback passes only right after a refusal by its own model, as above;
   - an `overlay` that sets anything but the verifier's model, that sets another model than the report's own, or that isn't its committed file, as above.
 
 `table` reads the JSON alone. It refuses, and leaves the Markdown as it was, when that isn't a results file, or when its `date`, `commit`, `split` and overlay's name don't make a name of the shape above. It asks for the shape alone, not for one of the eight names.
@@ -553,10 +553,11 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 **What it can't see in a split run's report, or in a verified one.** These checks catch an accident or a careless edit as well, and nothing here proves that a report wasn't edited by hand.
 - **A digest covers one receipt,** and not the report around it.
 - **An ablation's report that was edited so that `overlay` is null is published as a baseline.** Its *Models* and *Command* lines still show the truth. The same edit to a verified report puts its table where the config's own verifier goes, still with the model and the command that it had. Git isn't asked about the commit of a report without an overlay.
-- **`models` is held to the calls alone.** A role that no run called can have any model there, and no call says which `effort` it had.
+- **`models` is held to the calls alone.** A role that no run called can have any model there, a fallback that no run called can be any model too, and no call says which `effort` it had.
 - **`machine`, `commands` and `ended_at` are the report's own word.** Any value of the right shape will do.
 - **Of a verified report's `hashes`, only the manifest's is compared.** No other report has the twins' specs and scripts, so an edited twin script that Git was told not to show isn't seen here. `verified.py` refuses to start on one.
-- **With the digests computed again,** a receipt can hold any ending that a run can have and any cost, as long as the rest of the report follows from it.
+- **With the digests computed again,** a receipt can hold any ending that a run can have, any model and any cost, as long as the rest of the report follows from it.
+- **A receipt doesn't say which command it came from.** The receipts of two verified runs of the same source can be mixed by hand, with the rest of the report to match, and `write` can't tell. A verified report with an overlay, and a copy of it that was edited so that `overlay` is null, are taken as two runs, so the file lists one run's cost twice. Nothing adds the two up.
 - **Nobody counts how often a verified run was made,** and its table says so.
 
 **What it can't see in a flake report.** The checks catch an accident: a folder of another commit or another command, one given twice, a run that wasn't a full one, or a careless edit. Nothing here proves that a report wasn't edited by hand.
@@ -696,7 +697,7 @@ Start it with `uv run` from the checkout's root, with relative paths. It reads t
   - `unplanned_call`: a priced response of a role, a mode or a model that the plan doesn't name;
   - `unexpected`: the run's own document gives another cost than the responses that the command counted.
 
-  A run that raised an error in place of an outcome has no receipt. It is in the report's `unfinished`, with its priced calls. A Ctrl-C can cut a call short as well. The command then ends with `interrupted` and exit 130, and `unpriced` still counts the call, so look at the usage page in that case too.
+  A run that raised an error in place of an outcome has no receipt. It is in the report's `unfinished`, with its priced calls. A Ctrl-C can cut a call short as well. The command then ends with `interrupted` and exit 130, and `unpriced` still counts the call, so look at the usage page in that case too. A command that is killed during a call, or whose terminal is closed, leaves no report and so no count, so look there after that as well.
 - **The key** is out of the environment while the command runs, but for the moments when a model client is being built, as in `run.py` (*Benchmark run*, above).
 - **Nothing resumes.** A command that stopped leaves the app as it is and has no table. Start again with a new `--out`. No run has a time limit, and Ctrl-C ends one that hangs.
 
