@@ -296,23 +296,20 @@ def shaped(**fields: object) -> Callable[[Path], tuple[str, str]]:
     return holding
 
 
-def verified_run(root: Path) -> tuple[str, str]:
-    # A verified replay's record, which the page doesn't show yet (#256).
-    [run_id] = run_ids(1)
-    recorded(root, run_id, finished(run_id, mode="verified"))
-    return run_id, "a verified run's record, which aqa report doesn't read yet"
-
-
 def a_list(root: Path) -> tuple[str, str]:
     [run_id] = run_ids(1)
     recorded(root, run_id, [finished(run_id)])
     return run_id, "its replay.json isn't a document aqa writes"
 
 
-def another_run(root: Path) -> tuple[str, str]:
+def another_run(root: Path, mode: str = "strict") -> tuple[str, str]:
     [run_id, other] = run_ids(2)
-    recorded(root, run_id, finished(other))
+    recorded(root, run_id, finished(other, mode=mode))
     return run_id, "its replay.json isn't a document aqa writes"
+
+
+def another_verified_run(root: Path) -> tuple[str, str]:
+    return another_run(root, "verified")
 
 
 @pytest.mark.parametrize(
@@ -333,11 +330,30 @@ def another_run(root: Path) -> tuple[str, str]:
         pytest.param(shaped(schema_version=True), 5, "spec_error", id="schema-true"),
         pytest.param(shaped(schema_version=1.0), 5, "spec_error", id="schema-float"),
         pytest.param(shaped(mode="explore"), 5, "spec_error", id="mode"),
-        pytest.param(verified_run, 5, "spec_error", id="verified"),
         pytest.param(shaped(outcome="won"), 5, "spec_error", id="outcome"),
         pytest.param(shaped(verdicts={}), 5, "spec_error", id="verdicts"),
         pytest.param(another_run, 5, "spec_error", id="run-id"),
         pytest.param(a_list, 5, "spec_error", id="not-an-object"),
+        # A verified document is held to what a strict one is (#395).
+        pytest.param(
+            shaped(mode="verified", schema_version=2),
+            5,
+            "spec_error",
+            id="verified-schema-2",
+        ),
+        pytest.param(
+            shaped(mode="verified", outcome="won"),
+            5,
+            "spec_error",
+            id="verified-outcome",
+        ),
+        pytest.param(
+            shaped(mode="verified", verdicts={}),
+            5,
+            "spec_error",
+            id="verified-verdicts",
+        ),
+        pytest.param(another_verified_run, 5, "spec_error", id="verified-run-id"),
     ],
 )
 def test_a_named_run_it_cant_report_is_refused_in_one_fixed_line(
@@ -356,6 +372,24 @@ def test_a_named_run_it_cant_report_is_refused_in_one_fixed_line(
     assert result.stdout == ""
     assert result.stderr == f"{outcome} {run_id}: {why}, so {NONE}\n"
     assert left_behind(tmp_path) == []
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["by-id", "as-the-newest"])
+def test_a_verified_replays_record_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    root = spec_root(tmp_path / "qa")
+    older, run_id = run_ids(2)
+    recorded(root, older)
+    document = finished(run_id, mode="verified", verified_cost_usd="0")
+    record = recorded(root, run_id, document)
+
+    result = report(root, monkeypatch, *([run_id] if named else []))
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"report {run_id}: {record / 'report.html'}\n"
+    assert result.stderr == ""
+    assert left_behind(tmp_path) == [record / "report.html"]
 
 
 def test_with_no_reportable_run_it_is_refused(
