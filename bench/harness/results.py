@@ -652,8 +652,8 @@ def _refuse_partial(
     twins: Selection,
     receipts: Mapping[Key, list[Receipt]],
 ) -> None:
-    """Refuse a report that isn't of each of `twins`, on the clean app and under its own
-    cases, or whose sum or notes are another's."""
+    """Refuse a report whose runs aren't each of `twins` on the clean app and under its
+    own cases, or don't add up to its sum, and one without `verified.py`'s notes."""
     report = given.report
     planned = {(None, spec) for spec in twins.specs} | {
         (case.id, row.spec) for case in twins.cases for row in case.expected
