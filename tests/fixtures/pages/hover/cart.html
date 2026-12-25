@@ -1,0 +1,25 @@
+<style>
+    body { margin: 0; font: 14px/20px Arial, sans-serif; }
+    header { height: 64px; border-bottom: 1px solid gray; }
+    #cart { position: absolute; right: 24px; top: 0; z-index: 1; }
+    #cart > a { display: block; padding: 22px 0; }
+    #panel { display: none; position: absolute; right: 0; top: 64px; width: 400px; height: 300px; background: white; border: 1px solid gray; }
+    #cart:hover > #panel { display: block; }
+    main { padding: 40px; }
+    .field { position: relative; width: 144px; height: 44px; margin: 0 0 24px; }
+    .field > :first-child { box-sizing: border-box; width: 100%; height: 100%; }
+    #wrap { position: absolute; right: 80px; top: 180px; }
+</style>
+<header>
+    <div id="cart">
+        <a href="#cart" data-testid="cart-link">Cart</a>
+        <div id="panel"><p>Three ferns</p></div>
+    </div>
+</header>
+<main>
+    <h1>Your plants</h1>
+    <div class="field"><select id="quantity" data-testid="quantity-select" aria-label="Quantity" onmouseenter="fetch('/did/hover')"><option>1</option><option>2</option><option>3</option></select></div>
+    <div class="field"><input id="note" data-testid="note-input" aria-label="Note"></div>
+    <button id="wrap" data-testid="wrap-button" onclick="wrapped.textContent = 'Wrapped as a gift'">Wrap as a gift</button>
+    <p id="wrapped">Not wrapped</p>
+</main>
