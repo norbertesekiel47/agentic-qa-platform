@@ -1,4 +1,5 @@
 "use client"
+import { benchFlag } from "@lib/bench-flags"
 import { setAddresses } from "@lib/data/cart"
 import useToggleState from "@lib/hooks/use-toggle-state"
 import compareAddresses from "@lib/util/compare-addresses"
@@ -38,6 +39,11 @@ const Addresses = ({
   }
 
   const [message, formAction] = useActionState(setAddresses, null)
+
+  // medusa-bug-016 (ADR-0022 flag): the shipping summary's city is read from the billing address.
+  const shippingCity = benchFlag("wyk5")
+    ? cart?.billing_address?.city
+    : cart?.shipping_address?.city
 
   return (
     <div className="bg-white">
@@ -84,7 +90,10 @@ const Addresses = ({
               </div>
             )}
             <SubmitButton className="mt-6" data-testid="submit-address-button">
-              Continue to delivery
+              {/* medusa-benign-006 (ADR-0022 flag): the button has another label. */}
+              {benchFlag("e62j")
+                ? "Save and choose delivery"
+                : "Continue to delivery"}
             </SubmitButton>
             <ErrorMessage error={message} data-testid="address-error-message" />
           </div>
@@ -112,7 +121,7 @@ const Addresses = ({
                     </Text>
                     <Text className="txt-medium text-ui-fg-subtle">
                       {cart.shipping_address.postal_code},{" "}
-                      {cart.shipping_address.city}
+                      {shippingCity}
                     </Text>
                     <Text className="txt-medium text-ui-fg-subtle">
                       {cart.shipping_address.country_code?.toUpperCase()}

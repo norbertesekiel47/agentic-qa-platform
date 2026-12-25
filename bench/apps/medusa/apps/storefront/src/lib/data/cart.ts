@@ -1,5 +1,6 @@
 "use server"
 
+import { benchFlag } from "@lib/bench-flags"
 import { sdk } from "@lib/config"
 import medusaError from "@lib/util/medusa-error"
 import { HttpTypes } from "@medusajs/types"
@@ -360,7 +361,10 @@ export async function setAddresses(currentState: unknown, formData: FormData) {
       email: formData.get("email"),
     } as any
 
-    const sameAsBilling = formData.get("same_as_billing")
+    // medusa-bug-015 (ADR-0022 flag): the box is ticked by default, so an address without its value
+    // is read as ticked. But a browser leaves an unticked box out of the form.
+    const sameAsBilling =
+      formData.get("same_as_billing") ?? (benchFlag("9se1") ? "on" : null)
     if (sameAsBilling === "on") data.billing_address = data.shipping_address
 
     if (sameAsBilling !== "on")
