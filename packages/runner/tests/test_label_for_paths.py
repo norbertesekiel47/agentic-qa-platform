@@ -170,7 +170,7 @@ def test_a_for_that_is_no_plain_path_is_never_written(by_for: dict[str, Told]) -
 
 
 SORT: Final = "product/sort/title:asc"
-# Every attribute but `for` that can name a label by a value of its own.
+# The other attributes of a label whose values a css locator may hold.
 OTHERS: Final = ("id", "name", "type", "class")
 # Pages on which only the element asked about has a `title`, which no locator reads.
 ON_PAGES: Final = {
