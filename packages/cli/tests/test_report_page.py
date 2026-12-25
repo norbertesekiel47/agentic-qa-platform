@@ -26,6 +26,7 @@ from packages.cli.tests.report_fixtures import (
     copied,
     having,
     healed,
+    looked_at,
     replayed,
     replayed_with_a_secret,
     reported,
@@ -95,6 +96,11 @@ def withheld(tmp_path_factory: pytest.TempPathFactory) -> Ran:
 @pytest.fixture(scope="module")
 def gave_up(tmp_path_factory: pytest.TempPathFactory) -> Ran:
     return unhealed(tmp_path_factory.mktemp("gave-up") / "qa")
+
+
+@pytest.fixture(scope="module")
+def verified(tmp_path_factory: pytest.TempPathFactory) -> Ran:
+    return looked_at(tmp_path_factory.mktemp("verified") / "qa")
 
 
 def report_of(
@@ -1279,3 +1285,131 @@ def test_the_report_writes_no_image(
     assert result.exit_code == 0, result.output
     assert pngs() == held
     assert [name for name, _ in held] == [STEP_SHOT, HEAL_SHOT]
+
+
+# A verified replay (#395): its header, and the section that holds a card for each
+# check for the verifier.
+FOR_THE_CALLS: Final = (
+    "for all the verifier's calls. The replay itself calls no model, so it costs "
+    "nothing."
+)
+
+
+def test_a_verified_reports_header_says_what_the_mode_does_and_names_the_verifier(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    html, shown = report_of(verified, tmp_path, monkeypatch)
+
+    header = shown.one(tagged("header"))
+    assert facts(header) == {
+        "Verdict": "✗ expectation violated",
+        "Mode": "verified replays as strict does, and asks a model, the verifier, "
+        "about the checks that need a look at the page",
+        "Duration": verified.seconds,
+        "Cost": f"verified $0.009 {FOR_THE_CALLS}",
+        "Model config": f"verifier: {SONNET}",
+    }
+    [link] = header.all(tagged("a"))
+    assert (link.attrs, link.text) == (
+        {"href": "#verifier"},
+        "the checks that need a look at the page",
+    )
+    assert "intentional" not in html.lower()
+
+
+def test_a_strict_record_that_names_a_verifier_isnt_one_aqa_writes(
+    passed: Ran, verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only a verified replay asks one, so a strict record's run.json that names
+    # one is no more read than it was.
+    def edited(ran: Ran) -> None:
+        run_json = ran.record / "run.json"
+        kept = json.loads(run_json.read_text())
+        named = json.loads((verified.record / "run.json").read_text())["models"]
+        run_json.write_text(json.dumps(kept | {"models": named}))
+
+    _, shown = report_of(passed, tmp_path, monkeypatch, edited)
+
+    assert facts(shown)["Model config"] == "not recorded"
+
+
+def test_a_verified_reports_cost_is_the_figure_the_runs_line_gave(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    assert verified.cost == "verified $0.009"
+    assert facts(shown)["Cost"] == f"{verified.cost} {FOR_THE_CALLS}"
+
+
+def test_a_verified_reports_cost_is_never_added_up_from_the_cost_lines(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The record's one edited figure is the page's, and its cost lines, which
+    # still add up to the run's, or are gone, change nothing.
+    def edited(ran: Ran) -> None:
+        ran.edit_replay_json(lambda d: d.update(verified_cost_usd="0.0420"))
+
+    _, changed = report_of(verified, tmp_path / "edited", monkeypatch, edited)
+    _, lineless = report_of(
+        verified, tmp_path / "lineless", monkeypatch, deleted("costs.jsonl")
+    )
+
+    assert facts(changed)["Cost"] == f"verified $0.042 {FOR_THE_CALLS}"
+    assert facts(lineless)["Cost"] == f"verified $0.009 {FOR_THE_CALLS}"
+
+
+@pytest.mark.parametrize("nothing", ["0", "0.000", "-0"])
+def test_a_verified_cost_of_nothing_reads_as_the_runs_line_gives_it(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nothing: str
+) -> None:
+    def edited(ran: Ran) -> None:
+        ran.edit_replay_json(lambda d: d.update(verified_cost_usd=nothing))
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, edited)
+
+    assert facts(shown)["Cost"] == f"verified $0 {FOR_THE_CALLS}"
+
+
+def without_a_cost(document: dict[str, Any]) -> None:
+    del document["verified_cost_usd"]
+
+
+@pytest.mark.parametrize(
+    ("edit", "said"),
+    [
+        pytest.param(without_a_cost, "not recorded", id="absent"),
+        *(
+            pytest.param(
+                lambda document, given=given: document.update(verified_cost_usd=given),
+                "not recorded" if given is None else "couldn't be read",
+                id=repr(given),
+            )
+            for given in (
+                None,
+                "-1",
+                "NaN",
+                "Infinity",
+                "x",
+                "",
+                0.009,
+                9,
+                True,
+                "1e999999999",
+            )
+        ),
+    ],
+)
+def test_a_verified_cost_that_isnt_one_says_so_and_shows_no_figure(
+    verified: Ran,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[dict[str, Any]], object],
+    said: str,
+) -> None:
+    _, shown = report_of(
+        verified, tmp_path, monkeypatch, lambda ran: ran.edit_replay_json(edit)
+    )
+
+    # Neither a `$` nor a number.
+    assert facts(shown)["Cost"] == said
