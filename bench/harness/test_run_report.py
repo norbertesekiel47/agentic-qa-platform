@@ -140,6 +140,8 @@ class PlanTests(unittest.TestCase):
                 },
                 "hashes": {"manifest": "sha256:m"},
                 "models": {"healer": healer, "vision_fallback": healer},
+                "overlay": None,
+                "perception": "hybrid",
                 "price_map": vendored().version,
                 "money": {
                     "heal_model_usd": "0.3",

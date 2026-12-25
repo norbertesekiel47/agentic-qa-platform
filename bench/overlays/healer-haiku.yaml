@@ -1,0 +1,2 @@
+# The healer, which works from the page's text, calls Haiku 4.5. bench/README.md, *Overlays*.
+roles: { healer: { model: claude-haiku-4-5 } }

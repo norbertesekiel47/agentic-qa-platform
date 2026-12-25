@@ -946,7 +946,7 @@ class PlanTests(RefusalTestCase):
         """A change to an input can show in several, and each has to tell by itself."""
         plan = self.document("plan.json")
         each = {name: "fake-other" for name in plan if name != "money"}
-        self.assertEqual(len(each), 14)
+        self.assertEqual(len(each), 16)
         money = plan["money"] | {"heal_model_usd": "fake-other"}
         for name, other in (*each.items(), ("money", money)):
             with self.subTest(name):

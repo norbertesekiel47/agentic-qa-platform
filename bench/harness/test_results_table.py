@@ -68,6 +68,7 @@ def run(start: int | None) -> dict[str, Any]:
         "commands": ["bench/harness/run.py shop --split test"],
         "machine": {"os": "Fake 1.0", "architecture": "arm64", "chromium": "149.0.1.2"},
         "models": {"healer": healer},
+        "perception": "tree_only",
         "price_map": "abc123",
         "hashes": {"manifest": "sha256:" + "a" * 64},
         "spent_usd": "0.09",
@@ -132,6 +133,7 @@ def _document() -> dict[str, Any]:
         "manifest": {"version": "v1", "hash": "sha256:" + "a" * 64},
         "freeze": {"split": "d" * 64, "content": None},
         "apps": {"given": ["shop"], "missing": []},
+        "overlay": None,
         "runs": {"shop": run(2)},
         "starts": [start(1, None), start(2, "Power cut")],
         "figures": {
@@ -306,6 +308,7 @@ These are in no figure above. They count only in a table of their own: not measu
 - Command: bench\\/harness\\/run\\.py shop \\-\\-split test
 - Machine: Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2
 - Models: healer: claude\\-x (anthropic), effort none, fallback none
+- Perception: tree\\_only
 - Price list: abc123
 - Spent on models: 0.09 USD
 - Stops: none
@@ -320,6 +323,7 @@ These are in no figure above. They count only in a table of their own: not measu
 - Case list (`bench/manifest.v1.json`): `sha256:{"a" * 64}`
 - Split: `{"d" * 64}`
 - Test cases, their specs and their checks: not frozen yet
+- Overlay: none
 
 ## What the tool's answers mean
 | Answer | Meaning |
