@@ -545,14 +545,6 @@ def test_a_row_is_found_by_the_first_css_that_finds_it_alone() -> None:
     assert scopes(locator)[0] == ("div.plant", ("sweet basil",))
 
 
-# The binding gate looks for copies among an element's 16 nearest ancestors and
-# refuses a deeper one that has no contract, so a control this deep has one: an
-# id that no locator uses, since a tool made it, says which button it is.
-OWN: Final = BUTTON.replace("<button ", '<button id="b7f3a9k2" ')
-OWN_BUTTON: Final = "button#b7f3a9k2"
-SUBJECT: Final = Contract(region="body", part=OWN_BUTTON)
-
-
 def nested(depth: int, inside: str, box: str = "<div>{}</div>") -> str:
     for level in reversed(range(depth)):
         inside = box.replace("LEVEL", f"{level:02d}").format(inside)
@@ -562,11 +554,11 @@ def nested(depth: int, inside: str, box: str = "<div>{}</div>") -> str:
 @pytest.mark.parametrize("depth", [25, 200])
 def test_a_control_is_not_refused_for_its_depth_alone(depth: int) -> None:
     # The boxes around the list hold its text and no more, and so cost no text.
-    rows = row(BASIL, button=OWN) + noted(THYME, 10_000)
+    rows = row(BASIL) + noted(THYME, 10_000)
     bare = rows.replace('<li class="plant">', "<li>")
     html = page(around=nested(depth, f"<ul>{bare}</ul>"))
 
-    [locator] = generated(html, 0, contract=SUBJECT)
+    [locator] = generated(html, 0)
 
     assert scopes(locator) == [("li", ("sweet basil",)), WATERS]
 
@@ -575,13 +567,13 @@ def test_a_control_is_not_refused_for_its_depth_alone(depth: int) -> None:
 def test_a_row_is_looked_for_in_sixteen_scopes(count: int) -> None:
     # The row, then boxes that each hold one more of the spec's words.
     boxes = nested(count - 1, "ROWS", '<div class="box-LEVEL"><i>herbLEVEL</i>{}</div>')
-    html = page(row(BASIL, button=OWN), row(THYME), around=boxes)
+    html = page(row(BASIL), row(THYME), around=boxes)
     says = (f"Pick {BASIL}: {', '.join(f'herb{n:02d}' for n in range(count))}.",)
 
     if count == 17:
-        refused(html, 0, says, contract=SUBJECT)
+        refused(html, 0, says)
         return
-    [locator] = generated(html, 0, says, contract=SUBJECT)
+    [locator] = generated(html, 0, says)
     assert len(scopes(locator)) == 16
 
 
@@ -612,6 +604,12 @@ def test_out_of_tries_a_row_leaves_every_scope_or_nothing(
     ]
     assert 1 < len(spent) < 39
     assert ended[len(spent) :] == [written] * (39 - len(spent))
+
+
+# A control's own id that no locator uses, since a tool made it, so that a
+# contract can say which of several like controls is its subject.
+OWN: Final = BUTTON.replace("<button ", '<button id="b7f3a9k2" ')
+OWN_BUTTON: Final = "button#b7f3a9k2"
 
 
 def test_a_subject_whose_words_go_on_outside_its_region_is_refused() -> None:
