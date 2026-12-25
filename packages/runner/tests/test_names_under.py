@@ -405,6 +405,13 @@ def test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text
             )
         await session.page.eval_on_selector("p", "(p) => { p.textContent = 'Sent'; }")
         found["a name that changed"] = await located(session, pay, "assertion")
+        boxed = f'<div id="now">{choices(choice(), BESIDE)}</div>'
+        going = await looked_at(session, boxed, "radio")
+        uses = TargetUses(MEANING, checks_text=False)
+        await uses.see_for_negative_check(session.page, going)
+        await session.page.eval_on_selector("[role=radio]", "(each) => each.remove()")
+        await uses.add_negative_check(session.page)
+        found["a choice that is gone"] = uses.targets[0].locators
         return found
 
     assert in_session(scenario) == {
@@ -413,6 +420,9 @@ def test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text
         "a name the lines spell otherwise": ONLY_ROLE,
         "a page that breaks the question": ONLY_ROLE,
         "a name that changed": ONLY_ROLE,
+        "a choice that is gone": (
+            BY_NAME.model_copy(update={"scope": ByCss(css="#now")}),
+        ),
     }
 
 
