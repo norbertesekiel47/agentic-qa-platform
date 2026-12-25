@@ -1,0 +1,260 @@
+"""Nothing on a page keeps a typed value out of the last checks of its render
+(#516, ADR-0034's 2026-12-25 amendment for it): not a closed shadow root that
+the render's parser makes, nor an element that the page names for what the
+checks read, nor text that only an SVG `<use>` draws. Real Chromium, with every
+page in one browser session; OCR reads nothing here, so only those checks can
+withhold."""
+
+import asyncio
+import json
+from collections.abc import Iterator
+from html import escape
+from typing import Any
+
+import pytest
+from aqa_runner import ocr
+from playwright.async_api import CDPSession
+
+from packages.runner.tests.document_fixtures import Sites, serving_sites
+from packages.runner.tests.screenshot_pages import MARKED, RED_VALUE
+from packages.runner.tests.test_render_documents import (
+    GREEN_SQUARE,
+    LOOK,
+    SIZE,
+    Outcome,
+    filled,
+    outcome,
+    serving,
+)
+
+CLOSED = "the render holds a closed shadow root, which can't be scrubbed"
+SPELLED = "the render spells a bound value"
+
+# The scrub finds a value only where it is whole, so it leaves each of these.
+START, END = RED_VALUE[:6], RED_VALUE[6:]
+IN_GROUPS = " ".join(RED_VALUE[at : at + 4] for at in range(0, len(RED_VALUE), 4))
+SPLIT = f'<p style="{LOOK}"><b>{START}</b><i>{END}</i></p>'
+EDITABLE = f'<div contenteditable style="{LOOK}">{IN_GROUPS}</div>'
+FIELD = f'<input value="{IN_GROUPS}" style="{LOOK}">'
+DRAWING = "<svg width=600 height=60>{}</svg>"
+TEXT = '<text id=held y=30 fill="#f00" font-size=24 font-weight=bold>{}</text>'
+SPLIT_TEXT = TEXT.format(f"<tspan>{START}</tspan><tspan>{END}</tspan>")
+USE = DRAWING.format("<use href=#held />")
+FORMULA = "<math><template><mtext>{}</mtext></template></math>"
+ICON = '<symbol id=held><rect width=20 height=20 fill="#0f0"/></symbol>'
+
+
+def quoted(markup: str) -> str:
+    """`markup` as a string in a page's script."""
+    return json.dumps(markup).replace("</", "<\\/")
+
+
+def hosting(light: str, shadow: str, mode: str = "open") -> str:
+    """`light` in a host whose shadow root a script fills with `shadow`."""
+    return (
+        f"<div id=host>{light}</div><script>host.attachShadow({{mode: '{mode}'}})"
+        f".innerHTML = {quoted(shadow)}</script>"
+    )
+
+
+def inert(markup: str) -> str:
+    """A closed root's template that a script appends. It does nothing on the
+    live page, and the render's parser makes the root."""
+    return (
+        "<div id=host></div><script>"
+        "const template = document.createElement('template');"
+        " template.setAttribute('shadowrootmode', 'closed');"
+        f" template.innerHTML = {quoted(markup)}; host.append(template)</script>"
+    )
+
+
+def declared(markup: str) -> str:
+    """A closed root that the parser makes, wherever it reads this."""
+    return f"<div><template shadowrootmode=closed>{markup}</template></div>"
+
+
+def framed(markup: str) -> str:
+    return f'<iframe {SIZE} srcdoc="{escape(markup)}"></iframe>'
+
+
+WITHHELD = {
+    "a closed root, split": (inert(SPLIT), CLOSED),
+    "a closed root, editable": (inert(EDITABLE), CLOSED),
+    "a closed root, in a field's attribute": (inert(FIELD), CLOSED),
+    "a closed root in a frame": (framed(inert(SPLIT)), CLOSED),
+    # No element of the live page, and no template in the archive, which writes
+    # an <xmp>'s text as it is. The comment in it hides the page's own frame.
+    "a closed root that the page holds as text": (
+        (
+            "<xmp id=text></xmp><script>text.textContent = "
+            f"{quoted('</xmp>' + framed(declared(SPLIT)) + '<!--')}</script>"
+            f"{framed('Plain')}"
+        ),
+        CLOSED,
+    ),
+    "a frame with a form named shadowRoot": (
+        framed(f"<form name=shadowRoot></form>{SPLIT}"),
+        SPELLED,
+    ),
+    "a frame with a form named childNodes": (
+        framed(f"<form name=childNodes></form>{SPLIT}"),
+        SPELLED,
+    ),
+    "a form with a shadowRoot": (
+        f"<form><button name=shadowRoot></button>{SPLIT}</form>",
+        SPELLED,
+    ),
+    "a slot in a frame": (framed(hosting(SPLIT, "<slot></slot>")), SPELLED),
+    "a use of what no slot shows": (
+        hosting(DRAWING.format(SPLIT_TEXT), "Shadow") + USE,
+        SPELLED,
+    ),
+    "a use of what a slot holds itself": (
+        hosting("Light", f"<slot>{DRAWING.format(SPLIT_TEXT)}</slot>{USE}"),
+        SPELLED,
+    ),
+    # MathML's, which is drawn, unlike HTML's.
+    "a template in a formula": (FORMULA.format(SPLIT), SPELLED),
+}
+
+# Each page's markup, and how many green squares its picture shows: the marker,
+# and those in the thing itself.
+KEPT = {
+    "a closed root by a script": (hosting("", GREEN_SQUARE, "closed"), 2),
+    "a closed root by the parser": (declared(GREEN_SQUARE), 2),
+    "an icon from the page's own sprite": (f"{DRAWING.format(ICON)}{USE}", 2),
+    "an icon in a shadow root": (
+        hosting("", f"{DRAWING.format(ICON)}{USE}<svg><slot></slot></svg>"),
+        2,
+    ),
+    "an icon that no slot shows, and text": (
+        hosting(f"<p>Ordinary text</p>{DRAWING.format(ICON)}", GREEN_SQUARE) + USE,
+        3,
+    ),
+    "a form named shadowRoot": (
+        f"<form name=shadowRoot>{GREEN_SQUARE}</form>{GREEN_SQUARE}",
+        3,
+    ),
+    "an editable element in a frame's slot": (
+        framed(hosting(EDITABLE + GREEN_SQUARE, "<slot></slot>")),
+        2,
+    ),
+    "an editable element in a formula's template": (
+        FORMULA.format(EDITABLE + GREEN_SQUARE),
+        2,
+    ),
+    "an editable element that no slot shows": (
+        hosting(
+            f"<div contenteditable>{DRAWING.format(TEXT.format(IN_GROUPS))}</div>",
+            GREEN_SQUARE,
+        )
+        + USE,
+        2,
+    ),
+    # A <select> chooses again when its chosen option is taken out of it.
+    "a grouped select in an editable element": (
+        (
+            "<div contenteditable><select><optgroup><option>1<option selected>2"
+            f"</optgroup><option>3</select></div>{GREEN_SQUARE}"
+        ),
+        2,
+    ),
+}
+
+# What the walk reads of an element, each the name of a control in two forms:
+# an editable one, and one that holds an editable element and a square. Put in
+# after the fill, which a control named `hasAttribute` would refuse.
+READ = (
+    "nodeType",
+    "localName",
+    "hasAttribute",
+    "isContentEditable",
+    "shadowRoot",
+    "childNodes",
+    "assignedNodes",
+    "replaceChildren",
+)
+FORMS = "<div style='display: flex; flex-wrap: wrap'>{}</div>".format(
+    "".join(
+        f"<form contenteditable style='{LOOK}'><button name={name}></button>"
+        f"{IN_GROUPS}</form>"
+        f"<form><button name={name}></button>{EDITABLE}{GREEN_SQUARE}</form>"
+        for name in READ
+    )
+)
+APPEND = "(markup) => document.body.insertAdjacentHTML('beforeend', markup)"
+
+
+def out_of_range(patch: pytest.MonkeyPatch) -> None:
+    """Has DevTools name, for the render's shadow roots, a kind that its reply
+    doesn't hold."""
+    send = CDPSession.send
+
+    async def replying(
+        devtools: CDPSession, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        found = await send(devtools, method, params)
+        # The live page's snapshot asks for a style.
+        if method == "DOMSnapshot.captureSnapshot" and params == {"computedStyles": []}:
+            for document in found["documents"]:
+                roots = document["nodes"]["shadowRootType"]
+                roots["value"] = [len(found["strings"])] * len(roots["index"])
+        return found
+
+    patch.setattr(CDPSession, "send", replying)
+
+
+async def captured(sites: Sites) -> dict[str, Outcome]:
+    """What became of the picture of each page here."""
+    found: dict[str, Outcome] = {}
+    async with serving(sites) as (session, scratch):
+        for name, (markup, _) in {**WITHHELD, **KEPT}.items():
+            await filled(session, sites, markup)
+            found[name] = await outcome(session, scratch)
+        await filled(session, sites, "")
+        await session.page.evaluate(APPEND, FORMS)
+        found["forms with controls"] = await outcome(session, scratch)
+        await filled(session, sites, declared(GREEN_SQUARE))
+        with pytest.MonkeyPatch.context() as patch:
+            out_of_range(patch)
+            found["a reply that can't be read"] = await outcome(session, scratch)
+    return found
+
+
+@pytest.fixture(scope="module")
+def outcomes() -> Iterator[dict[str, Outcome]]:
+    with pytest.MonkeyPatch.context() as patch, serving_sites(patch) as sites:
+        patch.setattr(ocr, "spells_a_value", lambda _png, _redactor: False)
+        yield asyncio.run(captured(sites))
+
+
+@pytest.mark.parametrize("name", WITHHELD)
+def test_a_value_the_walk_could_miss_withholds_the_picture(
+    outcomes: dict[str, Outcome], name: str
+) -> None:
+    _, reason = WITHHELD[name]
+    assert outcomes[name] == (reason, 0, 0)
+
+
+@pytest.mark.parametrize("name", KEPT)
+def test_a_page_with_no_value_to_show_keeps_its_picture(
+    outcomes: dict[str, Outcome], name: str
+) -> None:
+    _, squares = KEPT[name]
+    assert outcomes[name] == ("taken", 0, squares * MARKED)
+
+
+def test_a_forms_control_stands_in_for_nothing_that_the_walk_reads(
+    outcomes: dict[str, Outcome],
+) -> None:
+    assert outcomes["forms with controls"] == ("taken", 0, (1 + len(READ)) * MARKED)
+
+
+def test_a_reply_that_cant_be_read_withholds_the_picture(
+    outcomes: dict[str, Outcome],
+) -> None:
+    assert outcomes["a reply that can't be read"] == (
+        "DevTools replied in a shape the capture doesn't read",
+        0,
+        0,
+    )
