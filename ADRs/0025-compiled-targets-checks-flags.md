@@ -1652,3 +1652,72 @@ Two changes. A `<label>` whose `for` is one stable identifier gets the locator `
   | What was said of the box's region is kept | `test_a_box_outside_the_region_says_nothing_of_the_label_inside_it` |
   | The read of the box has no bound | `test_a_box_the_page_never_answers_for_is_refused_as_a_box` |
 - **Consequences.** No change to the compiled format, the loader, the validator, admission, how a locator is resolved, `BrowserSession.click`, a prompt, a tool, an error's words or a cassette, and none to a committed script. What the generator writes changes for a label with a stable `for`; no committed script, recording or test expected another locator on a label. A click that was refused costs one more read of the page. No dependency, model call, paid resource or tenant surface. Labels are committed targets more often now, and #475 stays open on what a click that a heal inserts may press. Tests: `packages/runner/tests/test_label_for.py`, on `tests/fixtures/pages/labels/sorting.html` and pages of its own. Nobody has run it on Medusa's own page.
+
+## Amendment (2026-12-25): a label's `for` that is a path (#531)
+
+A `<label>` whose `for` is a path gets a locator, in quotes: `label[for="product/sort/title:asc"]`. It is #456's quoted form of a `name`, with another closed set of characters and for a label's `for` alone. DATA_MODEL §7 holds the rule (*Stable*, *Structure*).
+
+**Who chose.** The factory's intake, spec writer and orchestrator, on 2026-12-25. The orchestrator chose that only a path gets the form (choice 2). **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** The *Sort by* list of Medusa's unchanged storefront. It gives its six labels one test ID, hides their radios, and builds each `for` in code: `product` for *Relevance*, and five paths such as `product/sort/title:asc`. #463 writes a `for` only when it is `stable`, one plain identifier, so those five were refused with "no locator of the grammar finds the label element alone for an action". #531 found it with no planted case on, by walking the committed specs at `76dc92ec` with the runner's own session and locator code, and no model call.
+- **Choices.**
+  1. *How such a value is written.* (1) In quotes, from a closed set of characters. (2) As an escaped identifier, `label[for=product\/sort\/title\:asc]`. **Chosen: 1**, for #456's reasons: under 2 our code would have to escape a value the page chose, and be right about it for CSS and for Playwright's splitter. The reader takes the quoted form already.
+  2. *Which values.* A *part* is what a plain identifier is: an ASCII letter, then ASCII letters, digits, `_` or `-`.
+
+     | Set | What it does | |
+     |---|---|---|
+     | **A path: two or more segments joined by `/`, each one part, or two parts joined by one `:`** | Takes the store's five values. React 18 and 19.0 write `useId` between two colons, and the shape alone refuses that: it leaves a part empty (`x/:r1:/y`) or puts two colons in a segment (`x/field:r1:input`), whatever the app's prefix spells, but for one with a slash (*Limits*) | **Chosen** |
+     | Parts joined by `/` or `:` in any order, as #531's outcome has it | Takes `sort:asc` too. But `field:r1:input` is then three plain parts, so React's form needs a pattern of its own, which must find a count such as `r1` behind any prefix | Turned down |
+     | The chosen one, with more than one colon in a segment | Takes a person's `x/a:b:c`, and needs that pattern too | Turned down |
+
+     The cost: a `for` with a colon and no slash is still refused by name. No page we have needs one, and the landed test that pins `a:b` as refused doesn't move.
+  3. *What a part starts with.* (1) A letter, as a segment of a link's path does. (2) A digit too, as a later segment of a dotted name may. **Chosen: 1.** A form counts its rows (`items.0.name`), and nothing here shows a `for` that does. No part is empty.
+  4. *What a generated value is.* The rule of a link's path, asked of each part: a hash-like part, eight or more hex digits, five or more digits, or an ID `useId` made. Asked of a whole segment, it would miss `a:deadbeef` and take `title:v2` for a hash. The prefix and state-class rules don't apply, as for a dotted name: `x/open` is written.
+  5. *Which attributes.* (1) A label's `for`. (2) An `id` and a `name` of this shape too. **Chosen: 1.** What was refused is a label. An `id`, a `name`, a class, a `type`, a tag and a link's path keep their rules.
+- **How it is used.** The value is matched whole and written as it stands. One that doesn't match gives no candidate, and is never escaped or cut. No cap on its length but the facts' 1,024 characters, and a heal still never tries a css value over 100. Its place is the one a `for` has: after `name` and `type`, before the classes, for the label and for what a label holds. A `stable` `for` is still written without quotes, so no locator of today changes.
+- **What each separator lets through.** In a double-quoted CSS string only a quote, a backslash, a line break and a NUL end or change the string. Playwright's splitter adds `'`, a backtick and `>>`, and trims white space. None of them is in the set.
+  - `/` is text there. It starts no comment, since `*` isn't in the set.
+  - `:` is text there too, and starts no pseudo-class, even when it spells one of Playwright's own (`x/list:visible`) or a positional one (`x/a:first-child`). The format's reader and the heal-patch validator skip strings when they look for pseudo-classes. The validator's search for a claim reads the string whole, so a heal can't find an assertion's target by a path that spells the claim.
+- **What it adds to.** These stay as written there.
+  - The #456 amendment: "The colon and guillemet forms need no pattern, since no plain identifier has either." A path isn't a plain identifier, and it may hold a colon. The colon form still needs no pattern, for the reason in choice 2. A guillemet is in no set.
+  - The #463 amendment's choice 3, that a `for` is written only when it is `stable`, without quotes. Still nothing is escaped or cut. Its limit on a label whose `for` can't be written now holds for one that is neither `stable` nor such a path.
+- **Limits.**
+  - `x/r1:input` is written. React never writes its ID with one colon, so a person did, or a library that stripped one. The second is the limit that the #456 amendment names for `radix-r1`.
+  - An app's `identifierPrefix` that itself holds a slash can hide React's ID, when there is text on both sides of it: `field:app/r1:input` is written. So is the form of 19.2 and later, whose pattern spans no slash or colon, when the prefix holds either: `radix-_app/r_1_`, `x/field-_a:r_1_`.
+  - `item-48213` alone is still written, as `stable` has it, and `x/item-48213` isn't, as in a link's path.
+  - A person's `sort:asc`, `x/a:b:c` or `x/1st` gives no candidate. The label is then found as before: by a test ID, an id, a class or its row's words.
+- **Red.** The tests at `a0dfaa65` with the source of `76dc92ec`, on macOS: `.venv/bin/pytest packages/runner/tests/test_label_for_paths.py` failed 4 of 7. Explore's ended on "click did not run: the option the spec chooses: no locator of the grammar finds the label element alone for an action", the heal ended `inconclusive`, and no path was written or offered. The other three are guards, which pass on that source too, and so are the cases added to `test_heal_patch.py` and `test_heal_bind.py`.
+- **Green.** At `a0dfaa65` the same command passes, 7 of 7.
+- **Planted faults.** 27, each planted alone in a copy of the source of `a0dfaa65`, on macOS. Without a fault, every test named passes. `written` and `never written` are `test_a_for_that_is_a_path_is_written_quoted` and `test_a_for_that_is_no_plain_path_is_never_written`. The values are those that the fault gets wrong when the rule is asked about each by itself.
+
+  | Fault | What turned red |
+  |---|---|
+  | *The rule* | |
+  | No candidate for a path | the four red tests above |
+  | Any character but `/` and `:` in a part | `written` and `never written`, since the format's reader raises on `x/a"b`; by itself, each of the 14 values that hold such a character after a first letter |
+  | `\w` for the set | `never written`, on `x/aé` |
+  | `match` and `$` for `fullmatch` | `never written`, on the value that ends in a line feed |
+  | More than one colon in a segment | `never written`, on `x/field:r1:input` and `x/field:my-app-r1:input` |
+  | Generated parts asked of a segment, not of a part | `never written`, on `x/a:deadbeef`; `written`, on `x/title:v2` and `x/r1:input` |
+  | Generated parts not asked about | `never written`, on the five of them |
+  | A digit or `_` first | `never written`, on `x/1st`, `x/_a` and `x/a:1` |
+  | One segment allowed | `never written`, on `sort:asc`; `test_a_for_that_isnt_one_stable_identifier_is_never_written`, on `a:b` |
+  | An empty part allowed | `never written`, on six values such as `/x`, `x//y` and `x/a:` |
+  | Parts joined by `/` or `:` in any order | the two of "one segment", with `field:r1:input`, `x/field:r1:input` and `x/field:my-app-r1:input` |
+  | A cap of 100 characters | `written`, on the path of 1,024 |
+  | The prefix and state rules asked of a part | `written`, on `x/open` |
+  | *Its place* | |
+  | After the classes | `test_a_path_has_the_place_of_any_for` |
+  | After the bare tag | the same test, and `written` |
+  | Before `name` | the same test |
+  | Not a scope | the same test |
+  | Every `for` in quotes | `test_a_labels_stable_for_is_written` |
+  | *What else gets it* | |
+  | A `name`, a `type`, an `id`, a class (4 faults) | `test_a_path_is_written_for_a_labels_for_only`, each |
+  | *The readers* | |
+  | `drop` isn't asked about a candidate | `test_a_path_that_spells_a_bound_value_never_reaches_playwright`, and the four tests that see the candidates through `drop` |
+  | `_one_selector` reads the css as written, strings too | `written` and `never written`: the reader raises on `x/list:visible` |
+  | `_positional` reads the css as written | `test_a_positional_pseudo_class_spelled_by_a_labels_path_passes`, and three older cases |
+  | `css_strings` gives no quoted string | `test_a_heal_finds_no_assertion_target_by_a_string_spelling_its_claim`, on "a part of a label's path", and older cases and tests |
+  | A heal's cap raised to 1,000 characters | `test_a_locator_string_over_100_characters_is_never_written`, on "a_path_in_a_labels_for" and the older cases |
+- **Consequences.** No change to the compiled format, its reader, the loader, the heal-patch validator, admission, how a locator is resolved, a prompt, a tool, an error's words or a cassette, and none under `packages/core/src` or `bench/`. No committed script holds a `label[for` locator, and no landed assertion changed. No dependency, request, model call, paid resource or tenant surface. Nobody has explored Medusa's `sort-products` with it: that is #391's.
