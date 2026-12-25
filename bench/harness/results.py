@@ -802,8 +802,8 @@ def _refuse_calls(
     """Refuse a call in `runs` that a run in `mode` with `models` doesn't make. The
     digests cover the calls, so a report whose model for a role was edited is refused
     once a run called that role, even when the real one is given as the fallback (#486).
-    An edited model of a role that no run called still passes, and so does an edited
-    fallback that no run called."""
+    What still passes: an edited model of a role that no run called, an edited fallback
+    that no run called, and any edit whose digests were computed again to match."""
     for place, receipt in enumerate(runs):
         calls = receipt.calls
         for before, call in zip((None, *calls), calls, strict=False):
