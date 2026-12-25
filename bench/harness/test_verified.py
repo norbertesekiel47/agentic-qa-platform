@@ -1112,6 +1112,14 @@ class EndingTests(VerifiedTestCase):
                 self.assertTrue((runs / unfinished["run_id"]).is_dir())
                 self.assertEqual(report["spent_usd"], "0.08")
 
+    def test_a_ctrl_c_during_a_call_that_got_no_response_is_the_interrupts(
+        self,
+    ) -> None:
+        cut = End(error=asyncio.CancelledError(), stops=("no_response",))
+        self.replays.ends = {("", LATE): [cut]}
+        code, stops, _ = self.stopped()
+        self.assertEqual((code, stops), (130, [(1, "interrupted")]))
+
     def test_a_run_that_ends_as_the_ctrl_c_lands_counts_neither_way(self) -> None:
         fake = self.replays
 
