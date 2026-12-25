@@ -12,8 +12,8 @@ from html import escape
 from typing import Any
 
 import pytest
-from aqa_runner import ocr
-from playwright.async_api import CDPSession, Route
+from aqa_runner import ocr, screenshots
+from playwright.async_api import CDPSession, Page, Route
 
 from packages.runner.tests.document_fixtures import Sites, serving_sites
 from packages.runner.tests.screenshot_pages import MARKED, RED_VALUE
@@ -266,6 +266,15 @@ SETTLED = {
     "a value that a scroller's animation held back": (ending(SCROLLED), TEXT_SPELLED),
 }
 
+# An endless animation hides this object once the SVG's clock starts it.
+STARTED = (
+    "<style>@keyframes hide { from, to { visibility: hidden } }"
+    " body:has(.on) object { animation: hide 1s infinite }</style>"
+    "<svg width=1 height=1>"
+    "<set attributeName=class to=on begin=1000s fill=freeze /></svg>"
+    f"<object data=/held/plain type=text/html {SIZE}></object>"
+)
+
 # What the walk reads of an element, each the name of a control in two forms:
 # an editable one, and one that holds an editable element and a square. Put in
 # after the fill, which a control named `hasAttribute` would refuse. It reads
@@ -310,6 +319,20 @@ def out_of_range(patch: pytest.MonkeyPatch) -> None:
     patch.setattr(CDPSession, "send", replying)
 
 
+def set_after_restore(patch: pytest.MonkeyPatch) -> None:
+    """Has the render's SVG reach its `<set>` just after `RESTORE`, which has
+    settled the animations by then."""
+    evaluate = Page.evaluate
+
+    async def evaluated(page: Page, expression: str, arg: object = None) -> object:
+        reply: object = await evaluate(page, expression, arg)
+        if expression == screenshots.RESTORE:
+            await evaluate(page, "document.querySelector('svg').setCurrentTime(2000)")
+        return reply
+
+    patch.setattr(Page, "evaluate", evaluated)
+
+
 async def growing(route: Route) -> None:
     await route.fulfill(body=GROWING, content_type="text/css")
 
@@ -325,6 +348,12 @@ async def captured(sites: Sites) -> dict[str, Outcome]:
         for name, (markup, _) in SETTLED.items():
             await filled(session, sites, markup)
             found[name] = await outcome(session, scratch, check_text=True)
+        await filled(session, sites, STARTED)
+        with pytest.MonkeyPatch.context() as patch:
+            set_after_restore(patch)
+            found["an object hidden just before the look"] = await outcome(
+                session, scratch
+            )
         await filled(session, sites, "")
         await session.page.evaluate(APPEND, FORMS)
         found["forms with controls"] = await outcome(session, scratch)
@@ -371,6 +400,13 @@ def test_every_animation_is_settled_before_the_checks_look(
 ) -> None:
     _, reason = SETTLED[name]
     assert outcomes[name] == (reason, 0, 0)
+
+
+# Otherwise the picture, which cancels that one, has a blank for the object.
+def test_an_animation_that_starts_before_the_look_is_settled_too(
+    outcomes: dict[str, Outcome],
+) -> None:
+    assert outcomes["an object hidden just before the look"] == (UNSCRUBBED, 0, 0)
 
 
 def test_a_reply_that_cant_be_read_withholds_the_picture(
