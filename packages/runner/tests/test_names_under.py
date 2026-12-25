@@ -24,7 +24,7 @@ from aqa_runner.locator_generation import (
 )
 from aqa_runner.locators import name_pattern
 from aqa_runner.navigator import AssertCheck, Click, Finish
-from aqa_runner.navigator_tools import Attempt, Finished
+from aqa_runner.navigator_tools import ActionResult, Attempt, Finished
 from aqa_runner.snapshot_refs import LEFT_OUT
 from playwright.async_api import ElementHandle, Error
 from playwright.async_api import Locator as PlaywrightLocator
@@ -49,6 +49,7 @@ from packages.runner.tests.test_label_click_runs import options_spec_at, picks
 from packages.runner.tests.test_label_for import Choice, chooses, chosen_once
 from packages.runner.tests.test_locator_generation import ref_of
 from packages.runner.tests.test_navigator_checks import BY, COMPILED, refs
+from packages.runner.tests.test_navigator_refusals import NAMES_LABEL
 
 
 def under(*lines: str, control: str = "- radio [ref=e21] [cursor=pointer]:") -> str:
@@ -230,6 +231,21 @@ def test_a_choice_is_explored_by_the_name_under_it_then_replays(
     run = replayed(app, tmp_path / "again", ended.script, PAGE, every=True)
 
     chosen_once(app, run, CARD)
+
+
+def test_a_meaning_that_holds_the_name_under_a_choice_is_refused(
+    app: fx.App, tmp_path: Path
+) -> None:
+    async def choosing(attempt: Attempt) -> ActionResult:
+        meaning = "the Credit card option"
+        return await attempt.act(Click(ref=first_choice(attempt), meaning=meaning))
+
+    result = on_app(app, tmp_path, choosing, page="/page/paying")
+
+    assert (result.step, result.text) == (None, f"click {NAMES_LABEL}")
+    assert app.paths() == ["/page/paying"]
+    assert app.record is not None
+    assert fx.read_steps(app.record) == []
 
 
 async def looked_at(

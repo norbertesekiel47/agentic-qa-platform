@@ -65,6 +65,7 @@ from aqa_runner.locator_generation import (
     Seen,
     TargetUses,
     label_meant,
+    name_under,
     seen_element,
     snapshot_elements,
 )
@@ -834,10 +835,11 @@ def _let_go(_check: PixelDiff, _crop: Screenshot) -> None:
 
 def _names_label(call: Click | Fill | Select, observation: str, spec: Spec) -> bool:
     """Whether `call`'s meaning holds, as a text check finds a literal, the
-    name `observation` gives its element, when that name is more than one
-    word and no text the spec's frontmatter quotes is that name (ADR-0025's
-    #234 amendment)."""
+    name `observation` gives its element, on its line or by the lines under it
+    (`name_under`), when that name is more than one word and no text the spec's
+    frontmatter quotes is that name (ADR-0025's #234 amendment)."""
     _, name = snapshot_elements(observation).get(call.ref, ("", None))
+    name = name or name_under(observation, call.ref)
     if name is None or " " not in (words := normalize(name).casefold()):
         return False
     quoted = set(_quoted(spec.frontmatter.model_dump(mode="json")))
