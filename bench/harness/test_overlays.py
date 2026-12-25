@@ -1102,6 +1102,34 @@ class PublishedRefusalTests(AblationTestCase):
                 self.refuses(said, self.edited(self.ours, change))
         self.assertEqual(self.write(self.ours, self.theirs)[0], 0)
 
+    def test_a_report_relabelled_as_another_configuration(self) -> None:
+        """Its overlay is the committed one, and its models are still those of a hybrid
+        run (#509)."""
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def looked(report: Any) -> None:
+            (call,) = report["runs"][2]["calls"]
+            resigned(report["runs"][2], calls=[call | {"role": "vision_fallback"}])
+
+        said = "perception, models: they don't agree"
+        for name in ("tree-only", "vision-only"):
+            overlay = recorded(self.root, name)
+            seen = {"perception": overlay["values"]["heal.perception"]}
+            for made in (plain, self.edited(plain, looked)):
+                with self.subTest(name, looked=made != plain):
+                    self.refuses(said, self.holding(made, overlay=overlay, **seen))
+        self.refuses(said, self.holding(plain, perception="tree_only"))
+
+        def matched(report: Any) -> None:
+            del report["models"]["vision_fallback"]
+
+        # What still passes: `models` was edited too, and no run called that role.
+        overlay = recorded(self.root, "tree-only")
+        folder = self.holding(plain, overlay=overlay, perception="tree_only")
+        code, shown = self.write(self.edited(folder, matched))
+        self.assertEqual(code, 0, shown)
+
     def test_an_overlay_that_is_not_its_own_file_as_committed(self) -> None:
         """Its values and its calls agree with the report's models each time (#486)."""
         ours, other = (recorded(self.root, f"healer-{n}") for n in ("haiku", "opus"))

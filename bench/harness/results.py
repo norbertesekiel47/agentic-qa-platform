@@ -785,6 +785,10 @@ def _adds_up(given: Given[Report]) -> None:
             report.overlay is not None and not _laid(report, report.overlay),
             "overlay, perception, models: they don't agree",
         ),
+        (
+            report.models.keys() != {*overlays.ROLES[report.perception]},
+            "perception, models: they don't agree",
+        ),
     ):
         if wrong:
             raise ValueError(f"{given.path}: {what}")
@@ -803,7 +807,9 @@ def _refuse_calls(
     digests cover the calls, so a report whose model for a role was edited is refused
     once a run called that role, even when the real one is given as the fallback (#486).
     What still passes: an edited model of a role that no run called, an edited fallback
-    that no run called, and any edit whose digests were computed again to match."""
+    that no run called, an edited `effort`, which no call holds, another `perception`
+    whose roles `models` was edited to have, unless a run called one that it lacks, and
+    any edit whose digests were computed again to match."""
     for place, receipt in enumerate(runs):
         calls = receipt.calls
         for before, call in zip((None, *calls), calls, strict=False):
