@@ -212,7 +212,7 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 
 **What isn't checked.**
 - **Nothing counts flake runs.** One can be made again, and only the report that is handed on shows. Every report says so. A start record for them would need a change to `starts.py`.
-- **`starts.admit` isn't called.** That held until #470, whose amendment, below, has `flake.py` call it. It refuses code from another checkout and an absolute path in the published command. #449, not merged when this was written, has it ask as well that the script that was started is `run.py`, which would be false here. The command has no `--root`, so what is left is `aqa_runner` and `aqa_core` from another environment, a copied harness module, and an absolute path. `run.py --split dev` has the same gaps. #454 is to give `starts.admit` the script's name and call it here.
+- **`starts.admit` isn't called.** That held until #470, whose amendment, below, has `flake.py` call it. It refuses code from another checkout and an absolute path in the published command. #449, not merged when this was written, had it ask as well that the script that was started was `run.py`, which would have been false here. The command has no `--root`, so what was left was `aqa_runner` and `aqa_core` from another environment, a copied harness module, and an absolute path. `run.py --split dev` had the same gaps, and still has them. #454 was to give `starts.admit` the script's name and call it here.
 
 **Further choices**
 
@@ -341,7 +341,7 @@ The key is now also taken out of the environment when an interrupt lands just af
 
 4. **An interrupt is too late once the command has stopped listening to Ctrl-C.** It does that after it has read the source for the last time and noted the time, and just before it looks for an interrupt (`signal.signal(SIGINT, SIG_IGN)`). Then it writes the report and sets its exit code, and only then does it listen again.
    - Until now, one that landed after the last read gave exit 0 and figures. Inside `asyncio.run` the first Ctrl-C only asks the task to cancel, and `Run.finish` awaits nothing, so it never noticed.
-   - Before that moment, a Ctrl-C has asked the task to cancel, which the look sees, or has raised `KeyboardInterrupt` with nothing written. Python runs a handler that is still waiting before it changes the handler, which a test shows. After it, the system drops the signal. So nothing can come between the look, the report and the exit code, and the report's `exit` is always the command's.
+   - Before that moment, a Ctrl-C has asked the task to cancel, which the look sees, or has raised `KeyboardInterrupt` with nothing written. Python runs a handler that is still waiting before it changes the handler. After it, the signal is dropped, and one that lands within that one call but after Python's own look is dropped too. So no Ctrl-C can come between the look, the report and the exit code, or make the report's `exit` and the command's differ, up to the moment when Python itself shuts down. A last line that can't be printed still can make them differ (#491).
    - It listens again because the event loop can still hang as it closes, and a Ctrl-C has to end that.
    - Turned down: a temporary file and a rename. That makes the file whole. It doesn't answer whether there was a Ctrl-C, and one between the look and the rename still gives figures and exit 0.
    - Turned down: the look alone, which has the same gap.

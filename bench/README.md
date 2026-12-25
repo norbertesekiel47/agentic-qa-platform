@@ -573,7 +573,10 @@ Start it with `uv run` from the checkout's root, with relative paths (*Refusals*
 
 **A full run, step by step:**
 1. In the checkout of the commit that the split runs are made at, from its root, run `uv sync --locked`. Beside a test-split run, that was step 1 of *The test split*, above, and this is its step 3: still commit nothing and stash nothing.
-2. See that Git hides nothing. `git status --short` prints nothing but the split runs' own start records, and `git ls-files -v | grep -v '^H '` prints nothing. Take a mark off with `git update-index --no-skip-worktree <path>` or `git update-index --no-assume-unchanged <path>`, one command for each, and look at what the file then shows.
+2. See that Git hides nothing:
+   - `git status --short --untracked-files=all` prints nothing but the split runs' own start records, a line for each. Without `--untracked-files=all` it can print one line for their whole folder, whatever else is in it.
+   - `git ls-files -v | grep -v '^H '` prints nothing. Take a mark off with `git update-index --no-skip-worktree <path>` or `git update-index --no-assume-unchanged <path>`, one command for each, and look at what the file then shows.
+   - `git ls-files --others --ignored --exclude-standard -- 'bench/apps/*/qa/*' ':(exclude)bench/apps/*/qa/.aqa/*'` prints nothing. It lists each file that Git ignores in an app's `qa` folder, but for the run records. `flake.py` doesn't look for them, so it would replay a compiled script that Git ignores, though the commit in the report doesn't have it.
 3. Set the test secret of each app (`AQA_SECRET_<NAME>`, as for `run.py`). The provider key isn't needed.
 4. Let no other stack and no other benchmark command run meanwhile.
 5. Start one app, with relative paths: `caffeinate -i uv run python bench/harness/flake.py conduit --out .scratch/<new dir>`. `caffeinate -i` keeps a Mac awake. Leave it out on Linux.
