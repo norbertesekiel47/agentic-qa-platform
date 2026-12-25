@@ -39,7 +39,7 @@ Each ADR captures one decision between real alternatives: the context, the optio
 | [0031](0031-renovate-weekly-dependency-updates.md) | Renovate for weekly dependency updates, and how a bump keeps TECH_STACK.md true | Accepted |
 | [0032](0032-hosted-compute-lambda-microvms.md) | Hosted compute: one Lambda MicroVM per run | Accepted (amended 2026-10-04) |
 | [0033](0033-m1-saves-no-screenshots.md) | M1 saves no screenshots; bound-field masking moves to M2 | Accepted (amended 2026-10-27, 2026-10-28, 2026-11-14, 2026-11-16, 2026-12-11, 2026-12-23) |
-| [0034](0034-screenshots-by-snapshot-and-re-render.md) | Once a secret is filled, a screenshot is a render of a scrubbed snapshot | Accepted (amended 2026-10-28, 2026-11-14) |
+| [0034](0034-screenshots-by-snapshot-and-re-render.md) | Once a secret is filled, a screenshot is a render of a scrubbed snapshot | Accepted (amended 2026-10-28, 2026-11-14, 2026-11-20, 2026-12-24) |
 | [0035](0035-ocr-check-before-images.md) | An OCR check before any image is saved, sent to a model or leaves the machine | Accepted (amended 2026-11-14); the engine is open with the maintainer |
 | [0036](0036-pypi-distributions-and-benchmark-release.md) | PyPI distribution names, trusted publishing and the benchmark's `bench-v1` release | Accepted |
 
