@@ -207,6 +207,7 @@ class LicenseGuardTest(unittest.TestCase):
         url = "https://example.com/kit"
         sources = (
             f"{self.INTEGRITY}, tarball: {url}.tgz",
+            f"tarball: {url}.tgz",
             f"commit: {'a' * 40}, repo: {url}.git, type: git",
             "directory: vendor/kit, type: directory",
         )
