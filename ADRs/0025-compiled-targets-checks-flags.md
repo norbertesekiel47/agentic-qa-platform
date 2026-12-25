@@ -1692,9 +1692,9 @@ A `select` step now moves the pointer onto its list before it chooses, as a pers
   - A tip or a panel that opens on the list itself can cover the next control. A step on that control is then refused, where before this it wasn't.
   - A page whose hover handler hides, disables or replaces the list makes the choice fail, as it does for a click.
   - The hit test is the page's word. A page that forges it can have the pointer rest over something it drew on the list, a frame from another origin included. That gets a move of the pointer, never a click, a key or text.
-- **Red.** The tests with the source of `76dc92ec`, at `7fb8f19c`, on macOS: `.venv/bin/pytest packages/runner/tests/test_hover_panels.py` failed 3 of 5. The list was hovered on none of the five pages, explore's last click "did not run" in the words above, and the field under the list's own tip still resolved. The other two pin what must not change.
-- **Green.** With the change, at `f13e7873`, the same command passes: 5 of 5.
-- **Planted faults.** Each was planted alone in the source of `f13e7873` and put back, and the named test was run by itself: `.venv/bin/pytest packages/runner/tests/test_hover_panels.py::<test>`. *Onto* is `test_a_select_moves_the_pointer_onto_its_list`, and *all the same* is `test_a_select_the_pointer_cant_reach_is_made_all_the_same`.
+- **Red.** The tests with the source of `76dc92ec`, on macOS: `.venv/bin/pytest packages/runner/tests/test_hover_panels.py` failed 3 of 5 at `7fb8f19c`, and the same 3 with the tests of `9b4b70d6`, which add two pages that lie. The list was hovered on none of the five pages, explore's last click "did not run" in the words above, and the field under the list's own tip still resolved. The other two pin what must not change.
+- **Green.** With the change, at `9b4b70d6`, the same command passes: 5 of 5.
+- **Planted faults.** Each was planted alone at `9b4b70d6` and put back, and the named test was run by itself: `.venv/bin/pytest packages/runner/tests/test_hover_panels.py::<test>`. *Onto* is `test_a_select_moves_the_pointer_onto_its_list`, and *all the same* is `test_a_select_the_pointer_cant_reach_is_made_all_the_same`.
 
   | Fault | What turned red |
   |---|---|
@@ -1705,7 +1705,9 @@ A `select` step now moves the pointer onto its list before it chooses, as a pers
   | The coordinates come from the page's script | *onto*, on the page that answers `Infinity`: `Mouse.move: Connection closed while reading from the driver` |
   | The settle window opens after the move | *onto*, by the count of windows at the move. The hover's request alone doesn't show it: the spec writer planted this fault and the request still came in the right window |
   | The move comes before the checks | *all the same*, on the page off the allowed origins |
-  | No hit test: always the center | *all the same*, on the covered list |
+  | No hit test: always the center | *all the same*, on the covered list and on the two pages that lie |
+  | The page's answer is read past its ninth point | *all the same*, on the page that finds the list at a tenth point alone: `IndexError` |
+  | The page's answer is used as it came, not made text first | *all the same*, on the page that makes it arrive as nothing: `TypeError` |
   | A list in a frame is moved to | *all the same*, on the frame |
   | `fill` moves the pointer too | `test_a_fill_leaves_the_pointer_where_it_was` |
 - **Consequences.** No change to how a target is found, to `click`, `fill`, `fill_secret` or `press`, the compiled format, the record, the heal-patch validator, a prompt, a tool or a cassette. No dependency, model call, paid resource or tenant surface. A `select` costs one script, one read of a box and one move more. Tests: `packages/runner/tests/test_hover_panels.py`, on `tests/fixtures/pages/hover/cart.html`.
