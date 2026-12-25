@@ -294,4 +294,22 @@ The gateway container still reaches that machine through `edge`, which it needs 
 
 **Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed these choices.
 
-**Evidence:** at 09cb86ab, with Docker Engine 29.8.2 and Compose 5.5.1 on macOS. `python3 bench/apps/medusa/verify.py medusa-088` passes, and its two new checks each fail on a stack with the fault planted. The app's README (*Verification*) has the route's four results, and #424's pull request the commands and outputs.
+**Evidence:** at 09cb86ab, with Docker Engine 29.8.2 and Compose 5.5.1 on macOS. `python3 bench/apps/medusa/verify.py medusa-088` passes. Its two new checks were each seen failing on planted faults: the route's on a default network that isn't internal with the gateway's forwarding on (either one alone leaves it passing), and the one on Docker's own machine on a network without `isolated`. The app's README (*Verification*) has the route's four results, and #424's pull request the commands and outputs.
+
+## Amendment (2026-12-25): The internal network has no IPv6, whatever Docker's default is (#522)
+
+`isolated` (#424's amendment, above) is for IPv4 only, and `compose.yaml` didn't say whether the default network has IPv6, so Docker's own default decided. On the Docker used here that is off. With IPv6 planted, #424's security review connected from the backend, as `node` without a capability, to port 111 on Docker's own machine, and no check noticed.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) `enable_ipv6: false` on the default network. Chosen** | One line. Nothing in the stack needs IPv6, and Docker's machine gets no IPv6 address there | None found |
+| (b) `com.docker.network.bridge.gateway_mode_ipv6: isolated`, the IPv6 twin of #424's option | By Docker's documentation, its machine then has no IPv6 address on the network either | Docker's default would still decide whether the containers have IPv6 among themselves, which nothing needs |
+| (c) Leave it to Docker's default | No change | On a Docker whose default is on, the backend, Postgres and the storefront can reach Docker's own machine |
+
+**The line wins over a default.** In the source of Docker 29.8.2 (`daemon/network.go`), a network's own setting is used and the option that a default sets is dropped. The trial saw the same with that option set on this network alone. Docker's own settings weren't changed, so a real default wasn't tried. For that case `verify.py` also fails when Docker reports IPv6 on the running network.
+
+The Evidence line of #424's amendment is corrected in place: it now names the faults that each check failed on.
+
+**Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
+
+**Evidence:** at 1aa24629, with Docker Engine 29.8.2 and Compose 5.5.1 on macOS. The app's README (*Verification*) has the trial before and after, and #522's pull request the commands and outputs.
