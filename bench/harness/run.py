@@ -8,7 +8,7 @@ in what is left of `--max-usd`. The test split runs only behind its guard
 and what a stopped run leaves.
 
 Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DIR
-     [--case ID ...] [--spec ID ...]
+     [--case ID ...] [--spec ID ...] [--overlay NAME]
      uv run python bench/harness/run.py conduit --split test --max-usd USD --out DIR
      [--rerun-reason TEXT]
      either, typed again with --resume, goes on with the run that stopped in DIR (#430)
@@ -433,7 +433,9 @@ def _prepare(args: argparse.Namespace, tools: Tools, key: str) -> Run:
     if app not in flags.STACKS:
         raise ValueError(f"{app}: no stack for this app")
     stack = flags.stack_for(app)
-    selection = run_inputs.select(root, app, args.split, args.case, args.spec)
+    selection = run_inputs.select(
+        root, app, args.split, args.case, args.spec, overlay=args.overlay
+    )
     money = run_report.money_for(selection, args.max_usd)
     if not money.fits(Decimal(0)):
         raise ValueError(
@@ -457,8 +459,9 @@ def _prepare(args: argparse.Namespace, tools: Tools, key: str) -> Run:
         _go_on(args, run, stopped)
         return run
     _open(args, plan, earlier)
+    laid = "" if args.overlay is None else f", overlay {args.overlay}"
     print(
-        f"{app}, {args.split} split{', partial' if selection.partial else ''}: "
+        f"{app}, {args.split} split{laid}{', partial' if selection.partial else ''}: "
         f"{money.planned_runs} planned runs, worst case {usd(money.worst_case)} USD, "
         f"expected limit {usd(money.expected_limit)} USD, "
         f"stops at --max-usd {usd(money.limit)} USD",
@@ -567,6 +570,11 @@ def _guarded(
         starts.admit(args.root, args.typed)
         if args.case or args.spec:
             raise ValueError("--case and --spec: the test split runs whole")
+        # An empty name counts as given.
+        if args.overlay is not None:
+            raise ValueError(
+                "--overlay: the test split runs on the committed config alone"
+            )
         source = _clean(args, tools)
         return source, starts.guard(
             args.root, args.out, args.app, args.rerun_reason, resume=args.resume
@@ -637,6 +645,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--case", action="append", default=[], metavar="ID")
     parser.add_argument("--spec", action="append", default=[], metavar="ID")
+    parser.add_argument(
+        "--overlay",
+        metavar="NAME",
+        help="run one ablation configuration of bench/overlays/, on dev alone",
+    )
     parser.add_argument(
         "--rerun-reason",
         metavar="TEXT",

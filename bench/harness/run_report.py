@@ -13,7 +13,8 @@ from datetime import UTC, datetime
 from decimal import MAX_PREC, Decimal, localcontext
 from typing import Any, Final, Literal, NamedTuple
 
-from aqa_core.config import ModelRoleName, Perception, ProjectConfig
+import overlays
+from aqa_core.config import ProjectConfig
 from aqa_core.model_costs import CostRecord
 from aqa_core.model_roles import ResolvedRole, resolve_roles
 from aqa_core.price_map import plain, vendored
@@ -39,12 +40,6 @@ type Why = Literal[
 ]
 type Record = BugPair | BenignPair | UnscoredPair | CleanRun
 SCHEMA_VERSION: Final = 1
-# The roles a healer may call, by how it sees the page (`Healing.roles`).
-_ROLES: Final[Mapping[Perception, tuple[ModelRoleName, ...]]] = {
-    "tree_only": ("healer",),
-    "vision_only": ("vision_fallback",),
-    "hybrid": ("healer", "vision_fallback"),
-}
 _KINDS: Final[Mapping[type[Record], str]] = {
     BugPair: "bug",
     BenignPair: "benign",
@@ -118,7 +113,8 @@ def models(config: ProjectConfig) -> Json:
     """The model of each role `config`'s healer may call, as a run record's
     `run.json` names them."""
     roles = resolve_roles(config, vendored())
-    return {role: _resolved(roles[role]) for role in _ROLES[config.heal.perception]}
+    called = overlays.ROLES[config.heal.perception]
+    return {role: _resolved(roles[role]) for role in called}
 
 
 def _resolved(role: ResolvedRole) -> Json:
@@ -156,6 +152,7 @@ def plan_document(
 ) -> Json:
     """What the command is about to run. A resumed run must match all of it but
     `max_usd` (#430), so nothing in it is read from a clock."""
+    config, overlay = selection.project.config, selection.overlay
     return {
         "schema_version": SCHEMA_VERSION,
         "app": selection.app,
@@ -173,7 +170,9 @@ def plan_document(
             "model_checked": list(selection.model_checked),
         },
         "hashes": dict(hashes),
-        "models": models(selection.project.config),
+        "models": models(config),
+        "overlay": None if overlay is None else overlay._asdict(),
+        "perception": config.heal.perception,
         "price_map": vendored().version,
         "money": {
             "heal_model_usd": usd(money.each),

@@ -425,7 +425,7 @@ class RefusalTests(OverlaidTestCase):
             "a key twice": f"{good}\nheal: {{ perception: fake-value }}",
             "a deeper key twice": "heal: { perception: tree_only, perception: hybrid }",
             "an alias": "heal: &fake-a { perception: tree_only }\nroles: *fake-a",
-            "a tag": "heal: { perception: !!str tree_only } # fake-text",
+            "a tag": "heal: { perception: !fake-tag tree_only }",
             "two documents": f"{good}\n---\nfake-key: 1",
             "no YAML": "heal: [fake-value",
             "a list": "[fake-value]",

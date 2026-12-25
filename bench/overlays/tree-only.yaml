@@ -1,0 +1,2 @@
+# A heal sees the page as text only, so no screenshot goes to a model. bench/README.md, *Overlays*.
+heal: { perception: tree_only }
