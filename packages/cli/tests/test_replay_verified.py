@@ -303,7 +303,11 @@ def test_a_verified_replay_with_no_model_verify_builds_no_client_and_costs_nothi
         )
 
     assert result.exit_code == 0, result.output
-    assert re.fullmatch(rf"passed shop: {SECONDS}, verified \$0\n", result.stdout)
+    assert re.fullmatch(
+        rf"passed shop: {SECONDS}, verified \$0\n"
+        rf"  run viewer: aqa report {record_in(spec).name}\n",
+        result.stdout,
+    )
     assert built == []
     written = document(spec)
     assert (written["mode"], written["verified_cost_usd"]) == ("verified", "0")
@@ -384,7 +388,9 @@ def test_a_pass_sends_the_saved_screenshot_and_cites_its_folder(
     models = json.loads((record / "run.json").read_text())["models"]
     assert list(models) == ["verifier"]
     assert re.fullmatch(
-        rf"passed badge: {SECONDS}, verified \${cost['cost_usd']}\n", result.stdout
+        rf"passed badge: {SECONDS}, verified \${cost['cost_usd']}\n"
+        rf"  run viewer: aqa report {record.name}\n",
+        result.stdout,
     )
 
 
@@ -662,21 +668,21 @@ def test_a_model_verify_reached_with_no_verifier_is_never_a_pass(
     )
 
 
-def test_aqa_report_refuses_a_verified_runs_record(
+def test_the_command_a_verified_replay_names_writes_its_report(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     spec = badge_spec(tmp_path / "qa")
     replayed = verified(monkeypatch, app, spec, Scripted(replying("pass")))
     assert replayed.exit_code == 0, replayed.output
-    assert "run viewer:" not in replayed.output
-    record = record_in(spec)
+    named = replayed.stdout.splitlines()[-1]
+    assert named.startswith("  run viewer: aqa report ")
     monkeypatch.chdir(tmp_path / "qa")
 
-    result = invoke(["report", record.name])
+    result = invoke(named.removeprefix("  run viewer: aqa ").split())
 
-    assert result.exit_code == 5, result.output
-    assert result.stderr.startswith(
-        f"spec_error {record.name}: a verified run's record, which aqa report "
-        "doesn't read yet"
-    )
-    assert not (record / "report.html").exists()
+    assert result.exit_code == 0, result.output
+    record = record_in(spec)
+    written = record / "report.html"
+    assert result.stdout == f"report {record.name}: {written}\n"
+    assert result.stderr == ""
+    assert written.is_file()
