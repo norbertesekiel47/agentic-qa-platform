@@ -151,6 +151,7 @@
   "packages/runner/tests/test_invisible_splits.py": 4.9,
   "packages/runner/tests/test_label_click_runs.py": 346.5,
   "packages/runner/tests/test_label_clicks.py": 64.5,
+  "packages/runner/tests/test_label_for.py": 136.2,
   "packages/runner/tests/test_link_paths.py": 11.7,
   "packages/runner/tests/test_locator_generation.py": 89.9,
   "packages/runner/tests/test_locators.py": 31.7,
