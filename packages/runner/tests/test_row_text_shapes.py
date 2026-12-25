@@ -113,19 +113,36 @@ def flat(name: str, control: str, *states: str) -> str:
     return listed
 
 
-def under(head: str, line: str, **groups: tuple[str, ...]) -> str:
+def under(head: str, line: str, box: str = "LINES", **groups: tuple[str, ...]) -> str:
     """Each group's `head`, then a `line` for each of its things, or one that
-    says there is none, all beside each other. A group's buttons are numbered."""
+    says there is none, all beside each other but for a `box` around a group's
+    LINES. A group's buttons are numbered."""
     listed = ""
     for group, things in groups.items():
         listed += head.replace("NAME", group.replace("_", " "))
         listed = listed.replace("OPEN", of(f"{group}-more"))
-        for number, thing in enumerate(things, 1):
-            button = of(f"{group}-{number}")
-            listed += line.replace("THING", thing).replace("BUTTON", button)
-        if not things:
-            listed += line.replace("THING", "None yet").replace("BUTTON", "")
+        lines = "".join(
+            line.replace("THING", thing).replace("BUTTON", of(f"{group}-{number}"))
+            for number, thing in enumerate(things, 1)
+        )
+        none = line.replace("THING", "None yet").replace("BUTTON", "")
+        listed += box.replace("LINES", lines or none)
     return listed
+
+
+def moved(head: str, line: str, around: str, box: str = "LINES") -> Later:
+    """Tasks in two groups, each under its `head`, and later the first of them,
+    which the spec names, in the other group."""
+    first = under(head, line, box, To_do=("Fix login", "Write docs"), Done=("Ship",))
+    later = under(head, line, box, To_do=("Write docs",), Done=("Fix login", "Ship"))
+    says = "Delete the task Fix login from the group To do."
+    return (
+        says,
+        page(first, around=around),
+        "To_do-1",
+        page(later, around=around),
+        "Done-1",
+    )
 
 
 def owed(head: str, line: str, around: str, *people: str) -> Later:
@@ -249,18 +266,25 @@ FLAT: Final[dict[str, Later]] = {
         ),
         "Garden-2",
     ),
-    "a-groups-row-over-tasks": (
-        "Delete the task Fix login from the group To do.",
-        page(
-            under(GROUP, LINE, To_do=("Fix login", "Write docs"), Done=("Ship it",)),
-            around=TABLE,
-        ),
-        "To_do-1",
-        page(
-            under(GROUP, LINE, To_do=("Write docs",), Done=("Fix login", "Ship it")),
-            around=TABLE,
-        ),
-        "Done-1",
+    "a-groups-row-over-tasks": moved(GROUP, LINE, TABLE),
+    # The name's own box is a heading, and the control's is of no other kind in
+    # the nearest list.
+    "a-heading-with-a-button-over-each-list": moved(
+        "<h2>NAME OPEN</h2>", "<li>THING BUTTON</li>", COMMENTS, "<ul>LINES</ul>"
+    ),
+    "a-table-head-with-a-button": moved(
+        "<tr><th>NAME</th><th>OPEN</th></tr>", LINE, TABLE
+    ),
+    "a-term-with-a-button-and-two-to-an-order": orders(
+        lambda *states: page(
+            around="<dl>{}</dl>".format(
+                flat(
+                    "<dt>NAME OPEN</dt>",
+                    "<dd><i>STATE BUTTON</i><i>Details OPEN</i></dd>",
+                    *states,
+                )
+            )
+        )
     ),
     # Only one of the names has rows, so they don't take turns.
     "a-heading-with-no-orders": owed(
@@ -271,6 +295,9 @@ FLAT: Final[dict[str, Later]] = {
         HEAD.replace("<tr>", '<tr class="of-NAME">'), LINE, TABLE, "Alice", "Bob", "Cid"
     ),
     "a-first-table-head-with-no-orders": owed(HEAD, LINE, TABLE, "Bob", "Alice"),
+    "a-table-head-over-rows-with-heads": owed(
+        HEAD, "<tr><th>THING</th><td>BUTTON</td></tr>", TABLE, "Alice", "Bob"
+    ),
     "a-list-with-one-control": orders(described),
     # A class tells one name, or one button, from the others.
     "a-heading-in-a-state": orders(
@@ -293,6 +320,7 @@ FLAT: Final[dict[str, Later]] = {
     "a-class-a-tool-made": styled("btn css-9r8e7", "btn css-4g5h6"),
     "a-class-no-css-writes": styled("btn hover:bg-red-600", "btn hover:bg-gray-100"),
     "a-class-past-the-ones-tried": styled(f"{MANY} red", f"{MANY} gray"),
+    "classes-in-another-order": styled("btn small", "small btn"),
 }
 
 
@@ -368,6 +396,10 @@ SPARED: Final = {
     ),
     "two-notes-before-the-rows": page(
         around=f"<h2>The plants</h2><h2>Care</h2><ul>{row(BASIL)}{row(THYME)}</ul>"
+    ),
+    "a-comment-between-two-notes": page(
+        around=f"<h2>The plants</h2><!-- --><h2>Care</h2>"
+        f"<ul>{row(BASIL)}{row(THYME)}</ul>"
     ),
 }
 
