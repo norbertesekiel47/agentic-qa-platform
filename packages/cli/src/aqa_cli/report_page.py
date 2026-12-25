@@ -166,11 +166,36 @@ blockquote { margin: 0; padding: 0.25rem 0.75rem; border-left: 3px solid var(--l
 .diff .del { color: var(--violated); }
 .diff .head { color: var(--muted); }
 .links a { display: inline-block; min-height: 1.5rem; line-height: 1.5rem; margin-right: 0.75rem; }
+/* A verified replay's checks for the verifier. The margin keeps a card's outline in
+   view once its link is followed. */
+.verifier, .check { scroll-margin: 0.5rem; }
+.check {
+  margin: 0.75rem 0; padding: 0.75rem; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.check h3 { margin: 0; }
+.both {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 0.75rem 1rem; align-items: start; margin-top: 0.75rem;
+}
+.both figure { margin: 0; }
+/* What a model said: the one dashed box, never a status. It clips what is painted
+   inside it, and so does each field, since combining marks stack above their line. */
+.said {
+  padding: 0.5rem 0.75rem; background: var(--bg);
+  border: 1px dashed var(--muted); border-radius: 4px;
+}
+.said, .said dd { overflow: hidden; }
+.said figcaption { color: var(--text); font-size: inherit; font-weight: 600; }
+.said dl { margin: 0; }
+.said dt { margin-top: 0.375rem; color: var(--muted); font-size: 0.8125rem; }
+.said dd { margin: 0; }
 @media (max-width: 767.98px) {
   .timeline { flex-direction: column; overflow-x: visible; }
   .step { flex: none; }
   .tabs { gap: 0.125rem; }
   [role="tab"] { padding: 0.375rem 0.5rem; font-size: 0.875rem; }
+  .both { grid-template-columns: minmax(0, 1fr); }
 }
 """
 
@@ -985,7 +1010,8 @@ def _verifier(record: Record) -> str:
         else f"<p>{_gap(_NO_CHECK)}</p>"
     )
     return (
-        '<section id="verifier" tabindex="-1" aria-labelledby="verifier-title">'
+        '<section class="verifier" id="verifier" tabindex="-1" '
+        'aria-labelledby="verifier-title">'
         f'<h2 id="verifier-title">Checks for the verifier, a model</h2>{said}</section>'
     )
 
