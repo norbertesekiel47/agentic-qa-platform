@@ -140,13 +140,14 @@ class LicenseGuardTest(unittest.TestCase):
     package, such as `pnpm add`, isn't found, and review has to see it."""
 
     INTEGRITY = f"integrity: sha512-{'A' * 86}=="
-    # What pnpm 10.11.1 writes under `packages:` for a package from the registry: its
-    # name and version, its fields, and what a field holds.
+    # The lines that `packages:` may hold: a name with a version, a field, and what a
+    # field holds. Whether pnpm writes such a field isn't checked.
     LINE = r"  '?(@[\w.-]+/)?[\w.-]+@\d[\w.+-]*'?:|    \w+:.*|      .*"
     LAYOUT = (
         "pnpm doesn't lay out a package from the registry like this, so these tests "
         "can't read the lockfile. They expect one document with one `packages:` block, "
-        "where each key is a name with a version."
+        "where each key is a name with a version. If pnpm's layout changed, change this "
+        "class with it."
     )
 
     def setUp(self) -> None:
@@ -203,9 +204,17 @@ class LicenseGuardTest(unittest.TestCase):
                 self.packages(lockfile)
 
     def test_any_other_source_is_found(self) -> None:
-        tarball = f"{self.INTEGRITY}, tarball: https://example.com/kit.tgz"
-        planted = self.with_entry("kit@1.0.0", tarball)
-        self.assertEqual(self.from_elsewhere(planted), ["kit@1.0.0"])
+        url = "https://example.com/kit"
+        sources = (
+            f"{self.INTEGRITY}, tarball: {url}.tgz",
+            f"commit: {'a' * 40}, repo: {url}.git, type: git",
+            "directory: vendor/kit, type: directory",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                # With an address as its key, the layout would fail first.
+                planted = self.with_entry("kit@1.0.0", source)
+                self.assertEqual(self.from_elsewhere(planted), ["kit@1.0.0"])
         links = ["        version: link:../../vendor/kit", "        version: 'link:'"]
         uses = "\n".join([*links, "      apollo-link: 1.2.14"])
         planted = self.lockfile.replace("\npackages:\n", f"{uses}\n\npackages:\n")
