@@ -7,6 +7,7 @@ row's button or drifts. Real Chromium, scripted turns and no provider."""
 import asyncio
 import re
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,7 +36,7 @@ from aqa_runner.locator_generation import (
 )
 from aqa_runner.locators import Resolved, css_query, resolve_every
 from aqa_runner.model_router import ModelRouter
-from aqa_runner.navigator import AssertCheck, Click, Finish, NoteForAbsence
+from aqa_runner.navigator import AssertCheck, Click, Fill, Finish, NoteForAbsence
 from aqa_runner.navigator_tools import Attempt, Finished
 from aqa_runner.redaction import NO_SECRETS
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
@@ -44,6 +45,7 @@ from playwright.async_api import ElementHandle, async_playwright
 
 from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests import navigator_fixtures
+from packages.runner.tests.field_fixtures import cover
 from packages.runner.tests.heal_fixtures import BLOB
 from packages.runner.tests.navigator_fixtures import bound, on_app
 from packages.runner.tests.pilot_pages import in_session, put
@@ -104,10 +106,17 @@ def button_of(attempt: Attempt, name: str) -> str:
     return found[1]
 
 
-async def watering(attempt: Attempt, name: str = BASIL) -> tuple[str, Finished]:
-    """Press the button in the row of the plant `name`, bind the check of what
-    the page then says, and finish."""
-    pressed = await attempt.act(Click(ref=button_of(attempt, name), meaning=WATER))
+def on_the_button(attempt: Attempt) -> Click | Fill:
+    """A press of the button in the sweet basil's row."""
+    return Click(ref=button_of(attempt, BASIL), meaning=WATER)
+
+
+async def watering(
+    attempt: Attempt, how: Callable[[Attempt], Click | Fill] = on_the_button
+) -> tuple[str, Finished]:
+    """Water the sweet basil as `how` does, bind the check of what the page then
+    says, and finish."""
+    pressed = await attempt.act(how(attempt))
     await attempt.observe()
     await attempt.check(
         AssertCheck(check_id="a1", ref=refs(attempt, "- paragraph")[-1])
@@ -118,10 +127,18 @@ async def watering(attempt: Attempt, name: str = BASIL) -> tuple[str, Finished]:
 SAYS_WATERED: Final = checking(WATERED, text=f"{BASIL} watered")
 
 
-def explored(app: fx.App, tmp_path: Path) -> CompiledScript:
-    """The script an attempt compiles that waters the sweet basil."""
+def explored(
+    app: fx.App,
+    tmp_path: Path,
+    how: Callable[[Attempt], Click | Fill] = on_the_button,
+) -> CompiledScript:
+    """The script an attempt compiles that waters the sweet basil as `how` does."""
     told, finished = on_app(
-        app, tmp_path, watering, page="/page/plants", plan=SAYS_WATERED
+        app,
+        tmp_path,
+        partial(watering, how=how),
+        page="/page/plants",
+        plan=SAYS_WATERED,
     )
     assert "did not run" not in told, told
     assert finished.text == COMPILED
@@ -256,6 +273,60 @@ def test_a_row_the_words_dont_pick_out_is_drift(
     app: fx.App, tmp_path: Path, html: str
 ) -> None:
     drifted(app, replayed(app, tmp_path, script(), html), "no scope")
+
+
+# A field for how much water a plant gets, with no name of its own. Its label
+# covers its center and leaves seven of the eight points around it free (#458).
+AMOUNT: Final = (
+    '<input class="amount" placeholder=" " '
+    'style="box-sizing: border-box; width: 144px; height: 44px; margin: 0">'
+    + cover(12, 12, 90, 20).replace("></div>", ">Amount</div>")
+)
+# An amount written in a row waters its plant, as a press of its button does.
+MEASURES: Final = """<script>
+    document.querySelector("#shed").addEventListener("input", ({ target }) => {
+        const name = target.closest("tr").cells[0].textContent;
+        document.querySelector("#watered").textContent = `${name} watered`;
+        fetch(`/did/${name.toLowerCase().replaceAll(" ", "-")}`);
+    });
+</script>"""
+
+
+def measured(*plants: str) -> str:
+    """The page, a table whose rows are `plants`, each with its amount's field."""
+    cell = f'<td><div style="position: relative">{AMOUNT}</div></td>'
+    rows = (f"<tr><td>{plant}</td>{cell}</tr>" for plant in plants)
+    return page(*rows, around="<table>ROWS</table>") + MEASURES
+
+
+def test_a_covered_field_is_found_by_its_rows_words(
+    app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(fx.PAGES, "plants", measured(THYME, BASIL, THAI))
+    saying(monkeypatch)
+
+    def written(attempt: Attempt) -> Fill:
+        return Fill(ref=refs(attempt, "- textbox")[1], meaning=WATER, text="2 dl")
+
+    compiled = explored(app, tmp_path, written)
+
+    [locator] = compiled.targets["t1"].locators
+    assert isinstance(locator, ByCss)
+    assert (locator.css, scopes(locator)[0]) == (
+        "input.amount",
+        ("tr", ("sweet basil",)),
+    )
+    assert presses(app.seen) == ["sweet-basil"]
+
+    app.seen.clear()
+    reordered = measured(BASIL, THAI, THYME)
+    pressed_once(
+        app, replayed(app, tmp_path / "on", compiled, reordered, ProjectConfig())
+    )
+
+    app.seen.clear()
+    gone = measured(THYME, THAI)
+    drifted(app, replayed(app, tmp_path / "off", compiled, gone), "no scope")
 
 
 @pytest.mark.parametrize(
