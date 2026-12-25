@@ -1426,6 +1426,11 @@ class RealReplayTests(VerifiedTestCase):
         self.assertEqual((call["model"], self.client.models), (SONNET, [SONNET]))
         self.assertEqual(read["run"]["models"]["verifier"]["model"], planned_model)
         self.assertEqual(server.log, ["POST /reset", "GET /"])
+        # The verifier's rationale is in the run's own record, and nowhere else.
+        self.assertIn(PRIVATE, (kept / "replay.json").read_text())
+        for path in (path for path in self.out.rglob("*") if path.is_file()):
+            for private in (PRIVATE, "http", "Title"):
+                self.assertNotIn(private, path.read_text())
 
 
 class AdmissionModeTests(unittest.TestCase):
