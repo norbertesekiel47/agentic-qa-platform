@@ -93,14 +93,16 @@ def timed_script(binding: str) -> str:
     The script then calls `timed` once per text, smallest first, and prints the
     last result and each call's CPU seconds.
     """
+    # Under `ulimit -t`, Linux moves a process's CPU clock only about once per scheduler
+    # tick (1 ms on CI), so the child reads its thread's, which stays exact (#447).
     return (
         "import json, sys, time\n"
         + binding
         + """seconds = []
 for text in texts:
-    start = time.process_time()
+    start = time.thread_time()
     result = timed(text)
-    seconds.append(time.process_time() - start)
+    seconds.append(time.thread_time() - start)
 print(json.dumps([result, seconds]))
 """
     )
