@@ -52,13 +52,13 @@ Recorded now, enforced once the code or the pipeline they need exists.
 
 | What | Threshold | Starts with |
 |---|---|---|
-| Coverage of each test-first module (TESTING.md §2) | 100% line and branch, via `uv run coverage report --include=<the module's paths> --fail-under=100` | M3, before the first benchmark numbers |
-| Mutation testing | Chosen then | M3, before the first benchmark numbers |
+| Coverage of each test-first module (TESTING.md §2) | 100% line and branch, via `uv run coverage report --include=<the module's paths> --fail-under=100` | M3, after the first benchmark numbers (#398) and before the release (#400) |
+| Mutation testing | Chosen then | M3, after the first benchmark numbers (#398) and before the release (#400) |
 
 ## Exceptions
 
 | ID | Rule | Path | Reason | Owner | Expires |
 |---|---|---|---|---|---|
-| E-001 | Types: mypy `strict`, no import without types | `pyproject.toml`, `[[tool.mypy.overrides]]` for `vcr` and `vcr.*` | vcrpy 8.3.0 ships no `py.typed` and no stub package exists (`types-vcrpy` and `vcrpy-stubs` are not on PyPI), and the model router's cassette tests import it (ADR-0007 amendment, 2026-10-01). The override is `ignore_missing_imports` for those two modules only. Retire it when vcrpy ships types or the cassette layer stops using it | maintainer | 2026-12-29 |
+| E-001 | Types: mypy `strict`, no import without types | `pyproject.toml`, `[[tool.mypy.overrides]]` for `vcr` and `vcr.*` | vcrpy ships no `py.typed` (8.3.0, checked again at 10.0.0 on 2026-12-24) and no stub package exists (`types-vcrpy` and `vcrpy-stubs` are not on PyPI), and the model router's cassette tests import it (ADR-0007 amendment, 2026-10-01). The override is `ignore_missing_imports` for those two modules only. Retire it when vcrpy ships types or the cassette layer stops using it | maintainer | 2027-03-24 |
 
 An exception is a temporary waiver of a floor rule or a threshold: it names its rule, path, reason, owner and an expiry at most 90 days out, and changes this file, so it needs the maintainer's approval. A reviewed false positive that stays one, such as the guard's `S104`, is a per-file ignore in `pyproject.toml` with its reason instead.

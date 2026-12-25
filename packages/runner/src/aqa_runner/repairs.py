@@ -634,7 +634,7 @@ async def _another_finds(
 async def _any_alone(
     page: Page,
     target: Target,
-    use: Literal["click", "action", "assertion"],
+    use: StepUse | Literal["assertion"],
     fits: Callable[[ElementHandle], Awaitable[bool]],
 ) -> bool:
     """Whether some locator of `target`, alone, finds for `use` an element that
