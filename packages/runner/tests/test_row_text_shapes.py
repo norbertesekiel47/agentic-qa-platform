@@ -15,7 +15,7 @@ from aqa_core.config import ProjectConfig
 from aqa_core.schema import Contract
 from aqa_runner import locator_generation
 from aqa_runner.browser_session import BrowserSession
-from aqa_runner.locator_generation import LocatorError
+from aqa_runner.locator_generation import LocatorError, Seen, TargetUses
 from aqa_runner.locators import Resolved, resolve_every
 
 from packages.runner.tests import executor_fixtures as fx
@@ -113,7 +113,9 @@ def flat(name: str, control: str, *states: str) -> str:
     return listed
 
 
-def under(head: str, line: str, box: str = "LINES", **groups: tuple[str, ...]) -> str:
+def under(
+    head: str, line: str, box: str = "LINES", /, **groups: tuple[str, ...]
+) -> str:
     """Each group's `head`, then a `line` for each of its things, or one that
     says there is none, all beside each other but for a `box` around a group's
     LINES. A group's buttons are numbered."""
@@ -416,6 +418,20 @@ def test_text_around_a_list_that_is_no_rows_name_refuses_nothing(shape: str) -> 
     [locator] = generated(SPARED[shape], 0)
 
     assert "sweet basil" in dict(scopes(locator))[ROWS[shape]]
+
+
+def test_a_control_that_is_a_heading_itself_is_not_its_own_rows_name() -> None:
+    one = '<h3 role="button">{}</h3>'
+    both = f"{one.format('Water')}<p>Kew</p>{one.format('Feed')}"
+
+    async def scenario(session: BrowserSession) -> Locator:
+        await put(session, page(*(row(name, button=both) for name in (BASIL, THYME))))
+        [water, *_] = await session.page.query_selector_all("h3")
+        made = TargetUses(WATER, checks_text=False, words=(SAYS,))
+        index = await made.add(session.page, Seen(water, "button", "Water"), "click")
+        return made.targets[index].locators[0]
+
+    assert "sweet basil" in dict(scopes(in_session(scenario)))["li.plant"]
 
 
 async def whose(session: BrowserSession, locators: tuple[Locator, ...]) -> object:

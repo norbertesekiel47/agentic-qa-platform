@@ -230,7 +230,9 @@ _WORDS = re.compile(r"\w+")
 #     row, or the other way round. A note before a list and one after it don't;
 #   - two or more headings of one level, terms, or table heads and rows with
 #     one, with anything between two of them, whatever their classes: one can
-#     be there for a group that has no rows;
+#     be there for a group that has no rows. It is asked of those that aren't
+#     rows, and again of them all, as a group's heading may hold a button like
+#     its things' own. The element's own row is never a name;
 #   - in the nearest list, the first ancestor with two rows or more, each row
 #     of another tag or class than the element's own, such as the row that a
 #     row of details is under.
@@ -277,26 +279,30 @@ _AROUND = f"""(element) => {{
         : node.matches(`${{head}}, tr`) ? node.localName : kind(node);
     let listed = false;
     const beside = (node) => {{
-        const rows = [], others = [];
-        let place = 0;
+        const rows = [], items = [];
         for (const child of node.childNodes) {{
             const text = child.nodeType === Node.TEXT_NODE && child.nodeValue.trim() !== "";
             if (!text && child.nodeType !== Node.ELEMENT_NODE) continue;
-            if (holders.has(child)) rows.push(child);
-            else others.push({{ child, place, after: rows.length }});
-            place++;
+            const row = holders.has(child);
+            items.push({{ child, row, place: items.length, after: rows.length }});
+            if (row) rows.push(child);
         }}
+        const others = items.filter((each) => !each.row);
+        const titled = (some) => some.filter((each) => heads(each.child));
         const turns = (same) => same.some((each) => each.after !== same[0].after) &&
             same.some((each) => each.after > 0 && each.after < rows.length);
         const apart = (same) => same.length > 1 &&
             same.at(-1).place - same[0].place >= same.length;
-        const names = [...Map.groupBy(others, (each) => alike(each.child)).values()]
-            .filter((same) => turns(same) || apart(same.filter((each) => heads(each.child))))
-            .flat().map((each) => each.child);
-        if (listed || rows.length < 2) return names;
-        listed = true;
-        const own = kind(rows.find((row) => row.contains(element)));
-        return [...names, ...rows.filter((row) => kind(row) !== own)];
+        const those = (some, are) => [...Map.groupBy(some, (each) => alike(each.child)).values()]
+            .filter(are).flat().map((each) => each.child);
+        const names = new Set([...those(others, turns),
+            ...those(titled(others), apart), ...those(titled(items), apart)]);
+        if (!listed && rows.length > 1) {{
+            listed = true;
+            const own = kind(rows.find((row) => row.contains(element)));
+            for (const row of rows) if (kind(row) !== own) names.add(row);
+        }}
+        return [...names].filter((name) => !name.contains(element));
     }};
     const around = [];
     for (let node = element.parentElement; node; node = node.parentElement) {{
