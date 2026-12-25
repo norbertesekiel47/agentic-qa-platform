@@ -107,7 +107,8 @@ def receipt(
 ) -> Json:
     """One ended replay. `wall_seconds` is its time with its driver's start and stop,
     and `clients_built` the model clients that it asked for. `digest` is the hash of
-    all the rest, so a changed receipt can be told."""
+    all the rest. It covers this one receipt, and neither the report around it nor the
+    run that it came from."""
     document: Json = {
         "schema_version": SCHEMA_VERSION,
         **start._asdict(),

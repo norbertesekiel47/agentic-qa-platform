@@ -174,7 +174,7 @@ Four more choices come from #374's spec:
 - **A figure that nobody measured says "not measured" and why.** It is never null, zero or left out. That holds for flake, replay time and the strict replay cost until #454, for the verified table until #393, and for a rate, a count or a median with nothing under it.
 - **No option replaces a results JSON.** A mistake in the Markdown is mended by making it again from the JSON.
 
-The command refuses a report that was edited: a receipt that its digest doesn't match, or scores that aren't what its receipts give. That finds a mistake or a careless edit. Someone who computes the digests again gets past it.
+The command refuses a report that was edited: a receipt that its digest doesn't match, or scores that aren't what its receipts give. That finds a mistake or a careless edit. A digest covers one receipt, and neither the report around it nor the run that it came from. Someone who computes the digests again gets past it.
 
 **Acceptance.** The factory's orchestrator accepted both readings on 2026-12-23, before the first results file, under the maintainer's permission of that day (*Similar rules in the rest of M3*, in the #373 amendment above). The other choices come from #374's spec. The maintainer is told of the readings and has reviewed none of this.
 
@@ -204,7 +204,7 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 7. **Back to back is the same spec replayed again at once,** with the stack left running and only the reset hook in between.
 8. **Five cold and five back-to-back samples of each designated spec,** with the median and the slowest of each kind. Only a replay that passed gives a time. A failed sample is counted and shown, and never replaced. A designated spec whose script has fewer than 10 steps is marked. There is no single number across specs, and no interval.
    - Turned down: one sample, 20 samples, a mean, or the slowest spec as one headline. The number 5 is a free choice.
-9. **`$0` rests on a watch,** over every replay of a completed run. In the command's process, building any of five classes (`ModelRouter`, `AnthropicClient`, `ChatAnthropic`, `anthropic.Anthropic` and `anthropic.AsyncAnthropic`) is refused and counted. A count above 0 stops the run, whatever became of the error, and the report then states no cost.
+9. **`$0` rests on a watch,** over every replay of a completed run. In the command's process, building a `ModelRouter`, an `AnthropicClient`, a `ChatAnthropic` or any client of the Anthropic SDK is refused and counted. (Until #470, of the SDK's own only `Anthropic` and `AsyncAnthropic` were.) A count above 0 stops the run, whatever became of the error, and the report then states no cost.
    - Turned down: adding up the runs' cost lines, which would also give 0 for a call that nobody recorded.
    - Turned down: looking for the `anthropic` module among those that were imported. The runner imports it for an error type.
 
@@ -212,7 +212,7 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 
 **What isn't checked.**
 - **Nothing counts flake runs.** One can be made again, and only the report that is handed on shows. Every report says so. A start record for them would need a change to `starts.py`.
-- **`starts.admit` isn't called.** It refuses code from another checkout and an absolute path in the published command. #449, not merged when this was written, has it ask as well that the script that was started is `run.py`, which would be false here. The command has no `--root`, so what is left is `aqa_runner` and `aqa_core` from another environment, a copied harness module, and an absolute path. `run.py --split dev` has the same gaps. #454 is to give `starts.admit` the script's name and call it here.
+- **`starts.admit` isn't called.** That held until #470, whose amendment, below, has `flake.py` call it. It refuses code from another checkout and an absolute path in the published command. #449, not merged when this was written, has it ask as well that the script that was started is `run.py`, which would be false here. The command has no `--root`, so what is left is `aqa_runner` and `aqa_core` from another environment, a copied harness module, and an absolute path. `run.py --split dev` has the same gaps. #454 is to give `starts.admit` the script's name and call it here.
 
 **Further choices**
 
@@ -283,7 +283,7 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
   - `hashes` has to equal the split run's, besides `commit` and `tree`. A compiled script edited under `skip-worktree` leaves those two as they were, and only its hash tells. Turned down: comparing the commit and the tree alone.
 - **What isn't seen.** Nothing here proves that a report wasn't edited by hand. bench/README.md, *Results files*, lists the false reports that were tried on this code and got past.
   - A digest covers one receipt, and neither the report around it nor the run that it came from. So every field outside the receipts is the report's own word, those that the refusals read included: `commit`, `tree`, `hashes`, `diagnostic`, `completed`, `stops`, `source_unchanged`, `exit` and `clients_built`, as well as `steps`, `machine`, `commands` and `ended_at`.
-  - Several of those false reports need no digest computed again. One is of an earlier commit, with the split run's `commit`, `tree` and `hashes` copied in, and its `figures` don't even change. Another has a failed replay's receipt replaced by that of the same spec and round from another flake run, with `figures` to match.
+  - Several of those false reports need no digest computed again. One is of an earlier commit, with the split run's `commit`, `tree` and `hashes` copied in, and its `figures` don't even change. Another has a failed replay's receipt replaced by one of the same kind, spec and round from another flake run, with `figures` to match.
   - Someone who does compute the digests and `figures` again can write any ending that a replay can have, and any time that isn't negative.
   - No start record holds a flake report. On the test split, one holds a split run's `commit`, `tree` and `hashes`, since its hash is of the whole plan but for the spending limit.
   - Nobody counts how often a flake run was made, and the Markdown says so.
@@ -317,3 +317,49 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 The key is now also taken out of the environment when an interrupt lands just after it was set for a model client.
 
 **Consequences.** No planned run changes, and neither does a file in `--out`. *Cost impact:* none.
+
+## Amendment (2026-12-24): what a flake run refuses, and when an interrupt is too late (#470)
+
+`flake.py` checked less before it started than the test split's guard does, and a Ctrl-C or a model client in its last moments could be lost. bench/README.md, *Flake and replay time*, has the refusals, the exit codes and the steps of a full run. This amendment has the choices behind them. Every flake run is meant, with `--diagnostic` or without.
+
+**What it refuses**
+
+1. **Code that isn't this checkout's, and an absolute path in the command,** before it reads anything of the checkout. `starts.admit` takes the name of the script that was started, and judges that script as it judges any other code. `run.py`'s refusals keep their words. `flake.py` has no `--root`, so its message says "isn't this checkout's" where the guard's says "isn't that of `--root`".
+   - The absence of `--root` among the paths picks those words. Turned down: an argument for them, which `run.py` could be given by mistake.
+2. **What a clean `git status` can hide:** a file marked `skip-worktree` or `assume-unchanged`, and an `--out` in place of a path that Git tracks. The guard and `flake.py` share the function (`starts.nothing_hidden`). The guard also has it ask that the two hash files are committed. A flake run reads no split, so it asks for neither.
+   - It looks once, at the start, as the guard does. A file that is hidden later isn't seen, and neither are installed packages. The README says so.
+
+**What the watch covers**
+
+3. **Every client of the Anthropic SDK,** through the two base classes that they all inherit from, `SyncAPIClient` and `AsyncAPIClient`. In `anthropic` 1.9.0, `AnthropicBedrock`, `AnthropicVertex` and their async forms inherit from those two and not from `Anthropic`, so nothing counted them.
+   - `Anthropic` and `AsyncAnthropic` stay on the list beside them. They are public names, and a constructor of theirs that fails before it reaches the base class still counts, as before. One client counts once, because the first constructor it reaches raises.
+   - The two base classes are in a private module. The import has no fallback. When an upgrade takes a name away, every `flake.py` command ends in an `ImportError` before it reads its arguments. When the names stay and the clients no longer inherit from them, only two tests in `test_flake.py` find it.
+   - A client whose own constructor fails before it reaches the base class isn't counted, unless it is `Anthropic` or `AsyncAnthropic`. `AnthropicBedrock` without a region is one. No client exists then.
+   - Turned down: the two base classes in place of `Anthropic` and `AsyncAnthropic`. That would count less than before, and rest the clients that we do use on a private module alone.
+
+**How it ends**
+
+4. **An interrupt is too late once the command has stopped listening to Ctrl-C.** It does that after it has read the source for the last time and noted the time, and just before it looks for an interrupt (`signal.signal(SIGINT, SIG_IGN)`). Then it writes the report and sets its exit code, and only then does it listen again.
+   - Until now, one that landed after the last read gave exit 0 and figures. Inside `asyncio.run` the first Ctrl-C only asks the task to cancel, and `Run.finish` awaits nothing, so it never noticed.
+   - Before that moment, a Ctrl-C has asked the task to cancel, which the look sees, or has raised `KeyboardInterrupt` with nothing written. Python runs a handler that is still waiting before it changes the handler, which a test shows. After it, the system drops the signal. So nothing can come between the look, the report and the exit code, and the report's `exit` is always the command's.
+   - It listens again because the event loop can still hang as it closes, and a Ctrl-C has to end that.
+   - Turned down: a temporary file and a rename. That makes the file whole. It doesn't answer whether there was a Ctrl-C, and one between the look and the rename still gives figures and exit 0.
+   - Turned down: the look alone, which has the same gap.
+   - Turned down: `signal.pthread_sigmask`. It holds for the calling thread alone, and another thread can take the signal.
+   - Turned down: writing first and correcting afterwards. For a while there is then a report with figures, and a kill leaves it.
+5. **A model client that is asked for during that last read is a stop.** The run didn't complete, and `client_built` is added to `stops`, after what is there. So a `clients_built` above 0 always has its reason beside it, in a run that had stopped for something else too. An interrupt still decides the exit code.
+6. **A report that can't be finished leaves no file.** Its keys are sorted, so half of one can hold the figures. It is written as `run.py` writes its files (`run._kept`), and forced to disk. The plan and the receipts are written as before: forcing every receipt to disk would add time between two replays and protect nothing, since a flake run never resumes.
+
+**One helper for the driver**
+
+7. **`run.own_driver()`** gives each replay of either command a Playwright driver of its own, where each had its own copy of the same lines. It takes no argument, and each command still writes out its own call of `strict_replay`. So the helper can't change what either passes, and #485's verifier needs no change to it.
+   - Turned down: a function that passes options on, and a module of its own for ten lines.
+
+**Two refusals that #454's reviews offered are turned down**
+
+- **Run IDs that don't go up.** They would stop only a swapped receipt whose digest was left alone. The README already says that nothing proves that a report wasn't edited by hand.
+- **A median that overflows.** It takes two samples near 1.7e308 seconds, which no replay gives. Only a report that was edited by hand, with its digests computed again, gets there.
+
+**Acceptance.** The factory chose all of this on 2026-12-24: its intake and its spec writer proposed it, and its orchestrator accepted it. The maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes, covers the work. The maintainer hasn't reviewed these choices.
+
+**Consequences.** A diagnostic run needs a checkout with nothing hidden too. `run.py`'s own last moments have the gap of choice 4, and its dev split still takes a hidden change. #491 has both. *Cost impact:* none.
