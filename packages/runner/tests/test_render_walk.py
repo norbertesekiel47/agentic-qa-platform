@@ -42,6 +42,11 @@ TEXT = '<text id=held y=30 fill="#f00" font-size=24 font-weight=bold>{}</text>'
 SPLIT_TEXT = TEXT.format(f"<tspan>{START}</tspan><tspan>{END}</tspan>")
 USE = DRAWING.format("<use href=#held />")
 FORMULA = "<math><template><mtext>{}</mtext></template></math>"
+# Only XML has these: HTML's parser makes plain text of them, or a comment.
+SECTIONS = (
+    f'<p xmlns="http://www.w3.org/1999/xhtml" style="{LOOK}">'
+    f"<b><![CDATA[{START}]]></b><i><![CDATA[{END}]]></i></p>"
+)
 ICON = '<symbol id=held><rect width=20 height=20 fill="#0f0"/></symbol>'
 
 
@@ -121,6 +126,15 @@ WITHHELD = {
         (
             f'<p style="{LOOK}"><b>{START}</b><span id=host>Light</span><i>{END}</i>'
             "</p><script>host.attachShadow({mode: 'open'})</script>"
+        ),
+        SPELLED,
+    ),
+    "a split into CDATA sections": (
+        (
+            f"<iframe id=xhtml {SIZE}></iframe><script>"
+            f"const parts = [{quoted(SECTIONS)}];"
+            " xhtml.src = URL.createObjectURL("
+            "new Blob(parts, {type: 'application/xhtml+xml'}))</script>"
         ),
         SPELLED,
     ),
