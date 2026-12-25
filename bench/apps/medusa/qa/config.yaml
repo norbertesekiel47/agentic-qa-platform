@@ -32,3 +32,11 @@ subjects:
   # The order's status and the payment's stand side by side with the same classes. No part can name one of
   # them, so the subject is the line that holds both, and the check takes the lower contrast of the two.
   - { spec: order-history, expect: 2, region: main, part: div.text-compact-small.gap-x-4.mt-4 }  # REVIEW.md, `order-history` 2
+  # The search drawer is drawn outside the page's main part, in HeadlessUI's own element. When it finds
+  # nothing it repeats the typed text, so the part is the list of results and not the drawer.
+  - { spec: search-products, expect: 0, region: div#headlessui-portal-root, part: ul.py-2 }  # REVIEW.md, `search-products` 0
+  - { spec: search-products, expect: 1, region: div#headlessui-portal-root, part: ul.py-2 > li }  # REVIEW.md, `search-products` 1
+  # The footer names the category too, and it is inside the page's main part. So the part is the page's one
+  # first-level heading, and for its look the block around it, whose size doesn't depend on the text.
+  - { spec: browse-category, expect: 0, region: main, part: h1 }  # REVIEW.md, `browse-category` 0
+  - { spec: browse-category, expect: 3, region: main, part: div.flex-row.mb-8.text-2xl-semi }  # REVIEW.md, `browse-category` 3
