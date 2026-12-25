@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from playwright.sync_api import (
+    APIRequestContext,
     Browser,
     BrowserContext,
     Page,
@@ -33,10 +34,44 @@ PATIENCE_MS = 60_000
 PRODUCTS = [
     f"Medusa {name}" for name in ("Shorts", "Sweatpants", "Sweatshirt", "T-Shirt")
 ]
+# The one customer in the seed, the address she has saved and the order she has placed
+# (the app's README, "Seeded data").
+CUSTOMER = "customer@medusa.test"
+CUSTOMER_ADDRESS = {
+    "first_name": "Astrid",
+    "last_name": "Holm",
+    "address_1": "Testvej 12",
+    "postal_code": "2100",
+    "city": "Copenhagen",
+    "country_code": "dk",
+}
+SEEDED_ORDER = "order_01MAFYX387XK0YH6TDH287SZ7R"
+# The guest of verify.py, in the store's own names for an address's fields.
+GUEST = "guest@medusa.test"
+ADDRESS = {
+    "first_name": "Greta",
+    "last_name": "Guest",
+    "address_1": "Testvej 1",
+    "postal_code": "2100",
+    "city": "Copenhagen",
+    "country_code": "dk",
+}
+# A public test number, which the app's fake card accepts.
+CARD = "4242 4242 4242 4242"
+CHECKOUT_STEPS = ("delivery", "payment", "review")
 
 
 class StoreError(Exception):
     """The store did something no check can read a state from."""
+
+
+def ask(api: APIRequestContext, method: str, path: str, **data: object) -> Any:
+    """The store's answer, once it is 200."""
+    response = api.fetch(path, method=method, data=data or None)
+    if response.status != 200:
+        asked = f"{method} {path.partition('?')[0]}"
+        raise StoreError(f"{asked} returned {response.status}")
+    return response.json()
 
 
 def browser_args(origin: str, address: str) -> list[str]:
@@ -111,17 +146,29 @@ class MedusaSession:
     """A sandboxed browser plus the store's API, for one run of the checks."""
 
     def __init__(
-        self, playwright: Playwright, browser: Browser, address: str, origin: str
+        self,
+        playwright: Playwright,
+        browser: Browser,
+        address: str,
+        origin: str,
+        password: str,
     ) -> None:
-        self.api = playwright.request.new_context(
-            base_url=address,
-            extra_http_headers={"x-publishable-api-key": KEY},
-            timeout=PATIENCE_MS,
-        )
+        self.playwright = playwright
+        self.address = address
+        self.api = self._store_api()
         self.browser = browser
         self.origin = origin
+        self.password = password
         self.traffic: dict[BrowserContext, Traffic] = {}
         expect.set_options(timeout=PATIENCE_MS)
+
+    def _store_api(self, **headers: str) -> APIRequestContext:
+        """A client of the store's API that sends the publishable key and ``headers``."""
+        return self.playwright.request.new_context(
+            base_url=self.address,
+            extra_http_headers={"x-publishable-api-key": KEY, **headers},
+            timeout=PATIENCE_MS,
+        )
 
     def reset(self) -> None:
         response = self.api.post("/test-api/reset?fixture=seed")
@@ -206,13 +253,129 @@ class MedusaSession:
         )
         return cart
 
+    def fill_checkout(
+        self,
+        page: Page,
+        step: str,
+        *,
+        billing: Mapping[str, str] | None = None,
+        card: str = CARD,
+    ) -> str:
+        """Give the page's shopper a cart that is ready for a step of checkout, and
+        return the cart's ID.
+
+        It holds one sweatshirt, and what a guest has given before the step:
+
+        - "delivery": the email and both addresses. They are the same address unless
+          ``billing`` is given.
+        - "payment": those, and Express Shipping.
+        - "review": all of that, and a payment by the fake card with the number ``card``.
+
+        Call it before the page is opened, for the reason that `fill_cart` gives. Then
+        open the step by its address, `/dk/checkout?step=<step>`.
+        """
+        if step not in CHECKOUT_STEPS:
+            raise ValueError(f"no cart for checkout step {step!r}")
+        cart = self.fill_cart(page, {"sweatshirt": 1})
+        path = f"/store/carts/{cart}"
+        addresses = {
+            "shipping_address": ADDRESS,
+            "billing_address": ADDRESS if billing is None else billing,
+        }
+        self._ask("POST", path, email=GUEST, **addresses)
+        if step == "delivery":
+            return cart
+        listed = self._ask("GET", f"/store/shipping-options?cart_id={cart}")
+        options = {o["name"]: o["id"] for o in listed["shipping_options"]}
+        express = options["Express Shipping"]
+        self._ask("POST", f"{path}/shipping-methods", option_id=express)
+        if step == "payment":
+            return cart
+        made = self._ask("POST", "/store/payment-collections", cart_id=cart)
+        collection = made["payment_collection"]["id"]
+        self._ask(
+            "POST",
+            f"/store/payment-collections/{collection}/payment-sessions",
+            provider_id="pp_fake-card_fake-card",
+            data={"card_number": card},
+        )
+        return cart
+
+    def sign_in(self, page: Page | None = None) -> APIRequestContext:
+        """Sign the seeded customer in, and return a client of the store's API that acts
+        for her. `api` itself, and so the next check, stays signed out.
+
+        With ``page``, the page's shopper is signed in too: the browser gets the token in
+        the storefront's own cookie. Call it before the page is opened, for the reason
+        that `fill_cart` gives. It signs in through the store's API, not the page's form.
+
+        The token is in the client and the cookie only. Never print either, or pass one
+        to anything that quotes its value.
+        """
+        signed_in = self._ask(
+            "POST",
+            "/auth/customer/emailpass",
+            email=CUSTOMER,
+            password=self.password,
+        )
+        token: str = signed_in["token"]
+        if page is not None:
+            page.context.add_cookies(
+                [{"name": "_medusa_jwt", "value": token, "url": self.origin}]
+            )
+        return self._store_api(authorization=f"Bearer {token}")
+
+    def loadable_order(self, customer: APIRequestContext) -> str:
+        """The ID of an order that the store can load: two sweatshirts in size M, with
+        Standard Shipping. ``customer`` is what `sign_in` returned.
+
+        It is the seeded order, unless the store answers exactly 500 for that one. Then
+        it is a new order for the same things, paid with upstream's manual provider
+        instead of the fake card. It doesn't always place one, because a store that can't
+        place an order must not stop a check that only reads one.
+        """
+        path = f"/store/orders/{SEEDED_ORDER}"
+        status = customer.get(path).status
+        if status == 200:
+            return SEEDED_ORDER
+        if status != 500:
+            raise StoreError(f"GET {path} returned {status}")
+        return self._place_order(customer)
+
+    def _place_order(self, customer: APIRequestContext) -> str:
+        (region,) = ask(customer, "GET", "/store/regions")["regions"]
+        listed = ask(customer, "GET", "/store/products?fields=handle,*variants")
+        shirt = next(p for p in listed["products"] if p["handle"] == "sweatshirt")
+        sizes = {variant["title"]: variant["id"] for variant in shirt["variants"]}
+        made = ask(
+            customer,
+            "POST",
+            "/store/carts",
+            region_id=region["id"],
+            email=CUSTOMER,
+            items=[{"variant_id": sizes["M"], "quantity": 2}],
+            shipping_address=CUSTOMER_ADDRESS,
+            billing_address=CUSTOMER_ADDRESS,
+        )
+        cart = made["cart"]["id"]
+        path = f"/store/carts/{cart}"
+        listed = ask(customer, "GET", f"/store/shipping-options?cart_id={cart}")
+        options = {o["name"]: o["id"] for o in listed["shipping_options"]}
+        standard = options["Standard Shipping"]
+        ask(customer, "POST", f"{path}/shipping-methods", option_id=standard)
+        made = ask(customer, "POST", "/store/payment-collections", cart_id=cart)
+        payment = f"/store/payment-collections/{made['payment_collection']['id']}"
+        manual = "pp_system_default"
+        ask(customer, "POST", f"{payment}/payment-sessions", provider_id=manual)
+        done = ask(customer, "POST", f"{path}/complete")
+        if done["type"] != "order":
+            raise StoreError(f"POST {path}/complete placed no order")
+        order: str = done["order"]["id"]
+        return order
+
     def _ask(self, method: str, path: str, **data: object) -> Any:
-        """The store's answer, once it is 200."""
-        response = self.api.fetch(path, method=method, data=data or None)
-        if response.status != 200:
-            asked = f"{method} {path.partition('?')[0]}"
-            raise StoreError(f"{asked} returned {response.status}")
-        return response.json()
+        """The store's answer to a visitor who isn't signed in, once it is 200."""
+        return ask(self.api, method, path, **data)
 
 
 def smoke(session: MedusaSession) -> str:

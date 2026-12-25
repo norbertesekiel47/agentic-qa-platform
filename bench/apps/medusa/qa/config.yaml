@@ -1,5 +1,9 @@
 # Medusa's project config (DATA_MODEL §9). This directory is its spec root.
 base_url: "http://127.0.0.1:4200"   # the local stack (compose.yaml); `aqa explore --url` overrides it
+# The seeded customer's password (README.md, "Seeded data"): a public fixture that the specs still type
+# as a test secret, so it never reaches model input. Its value comes from AQA_SECRET_MEDUSA_CUSTOMER_PASSWORD.
+secrets:
+  MEDUSA_CUSTOMER_PASSWORD: { origins: [ start ], field: password }
 # Where these expectations' subjects bind (DATA_MODEL §9, ADR-0025). A product's page shows a
 # price on each related product's card too, so the part is the one in the form that adds the
 # product to the cart. Its photos' frames differ only by the image's ID, which seed/fixture.sql
@@ -14,3 +18,17 @@ subjects:
   - { spec: update-cart, expect: 0, region: main, part: div.sticky.top-12 }  # REVIEW.md, `update-cart` 0
   - { spec: update-cart, expect: 1, region: div.sticky.top-12, part: span.txt-xlarge-plus, leaf: true }  # REVIEW.md, `update-cart` 1
   - { spec: remove-from-cart, expect: 1, region: main, part: table }  # REVIEW.md, `remove-from-cart` 1
+  # Checkout sums up both addresses side by side, in columns with the same classes. No part can name one
+  # column, so the subject is the whole summary, and each check's text starts with its column's own label.
+  - { spec: checkout-address, expect: 0, region: main, part: div.flex.items-start.gap-x-8 }  # REVIEW.md, `checkout-address` 0
+  - { spec: checkout-address, expect: 1, region: main, part: div.flex.items-start.gap-x-8 }  # REVIEW.md, `checkout-address` 1
+  # Every saved address is a card with the same classes and test IDs, so no part can name one of them. The
+  # subject is the whole address book, and each check's text is one address from its name to its country.
+  - { spec: manage-addresses, expect: 0, region: main, part: div.grid.gap-4.flex-1.mt-4 }  # REVIEW.md, `manage-addresses` 0
+  - { spec: manage-addresses, expect: 1, region: main, part: div.grid.gap-4.flex-1.mt-4 }  # REVIEW.md, `manage-addresses` 1
+  - { spec: manage-addresses, expect: 2, region: main, part: div.grid.gap-4.flex-1.mt-4 }  # REVIEW.md, `manage-addresses` 2
+  # The page's one table holds the order's items.
+  - { spec: order-history, expect: 1, region: main, part: table }  # REVIEW.md, `order-history` 1
+  # The order's status and the payment's stand side by side with the same classes. No part can name one of
+  # them, so the subject is the line that holds both, and the check takes the lower contrast of the two.
+  - { spec: order-history, expect: 2, region: main, part: div.text-compact-small.gap-x-4.mt-4 }  # REVIEW.md, `order-history` 2

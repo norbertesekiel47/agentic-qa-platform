@@ -622,6 +622,238 @@
       "expected": [
         { "spec": "update-cart", "verdict": "drift_consistent" }
       ]
+    },
+    "medusa-bug-015": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "medusa-address-step",
+      "flag": "9se1",
+      "summary": "A separate billing address is dropped, and the shipping address is saved in its place",
+      "expected": [
+        { "spec": "checkout-address", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-016": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "medusa-address-step",
+      "flag": "wyk5",
+      "summary": "Checkout's address summary shows the billing address's city in the shipping address",
+      "expected": [
+        { "spec": "checkout-address", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
+    "medusa-bug-017": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "dev",
+      "family": "medusa-delivery-step",
+      "flag": "qhg5",
+      "summary": "Continue to payment sends the shopper back to the address step",
+      "expected": [
+        { "spec": "checkout-shipping", "verdict": "expectation_violated", "expect": [0] }
+      ]
+    },
+    "medusa-bug-018": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-place-order",
+      "flag": "i66m",
+      "summary": "Placing the order fails with HTTP 500",
+      "expected": [
+        { "spec": "guest-checkout", "verdict": "expectation_violated", "expect": [0, 1, 2], "invariants": ["console_errors", "http_5xx"] },
+        { "spec": "declined-card", "verdict": "expectation_violated", "expect": [0], "invariants": ["console_errors", "http_5xx"] }
+      ]
+    },
+    "medusa-bug-019": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "dev",
+      "family": "medusa-payment-step",
+      "flag": "05xi",
+      "summary": "Continuing from the payment step to the review throws a TypeError",
+      "expected": [
+        { "spec": "guest-checkout", "verdict": "expectation_violated", "invariants": ["js_exceptions"] },
+        { "spec": "declined-card", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-020": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "medusa-place-order",
+      "flag": "yub9",
+      "summary": "A declined card sends the shopper back to the cart with no error",
+      "expected": [
+        { "spec": "declined-card", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "medusa-bug-021": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-place-order",
+      "flag": "m8ed",
+      "summary": "The Place order button's label has the button's own color, so it can't be read",
+      "expected": [
+        { "spec": "declined-card", "verdict": "expectation_violated", "expect": [3] }
+      ]
+    },
+    "medusa-benign-006": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-address-step",
+      "flag": "e62j",
+      "summary": "The address step's Continue to delivery button is relabeled Save and choose delivery",
+      "expected": [
+        { "spec": "checkout-address", "verdict": "drift_consistent" },
+        { "spec": "checkout-shipping", "verdict": "drift_consistent" },
+        { "spec": "guest-checkout", "verdict": "drift_consistent" },
+        { "spec": "declined-card", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-007": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-place-order",
+      "flag": "k019",
+      "summary": "The Place order button is relabeled Complete purchase",
+      "expected": [
+        { "spec": "guest-checkout", "verdict": "drift_consistent" },
+        { "spec": "declined-card", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-bug-022": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "broken_flow",
+      "split": "test",
+      "family": "medusa-sign-in",
+      "flag": "awf9",
+      "summary": "Signing in with the right password leaves the customer on the sign-in form",
+      "expected": [
+        { "spec": "sign-in", "verdict": "expectation_violated", "expect": [0, 1] }
+      ]
+    },
+    "medusa-bug-023": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "functional",
+      "split": "test",
+      "family": "medusa-address-edit",
+      "flag": "a9ui",
+      "summary": "Saving an edited address adds a second address and leaves the first as it was",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-024": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-address-add",
+      "flag": "mc23",
+      "summary": "Adding an address to the account fails with HTTP 500",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "medusa-bug-025": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "js_error",
+      "split": "test",
+      "family": "medusa-address-add",
+      "flag": "djk9",
+      "summary": "Adding an address with no phone number saves it and throws a TypeError",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "expectation_violated", "invariants": ["js_exceptions"] }
+      ]
+    },
+    "medusa-bug-026": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "data_display",
+      "split": "test",
+      "family": "medusa-order-items",
+      "flag": "x9j7",
+      "summary": "An order's details show each item's quantity as one more than was ordered",
+      "expected": [
+        { "spec": "order-history", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-bug-027": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "visual",
+      "split": "test",
+      "family": "medusa-order-details",
+      "flag": "ww4d",
+      "summary": "An order's status is drawn in a gray too light to read on the page's white",
+      "expected": [
+        { "spec": "order-history", "verdict": "expectation_violated", "expect": [2] }
+      ]
+    },
+    "medusa-bug-028": {
+      "app": "medusa",
+      "kind": "bug",
+      "category": "backend_5xx",
+      "split": "test",
+      "family": "medusa-order-open",
+      "flag": "7cqt",
+      "summary": "Loading an order paid by card fails with HTTP 500 in the store API, so its page says it doesn't exist",
+      "expected": [
+        { "spec": "order-history", "verdict": "expectation_violated", "expect": [0] },
+        { "spec": "guest-checkout", "verdict": "expectation_violated", "expect": [1] }
+      ]
+    },
+    "medusa-benign-008": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-sign-in",
+      "flag": "6pl0",
+      "summary": "The sign-in form's Sign in button is relabeled Continue",
+      "expected": [
+        { "spec": "sign-in", "verdict": "drift_consistent" },
+        { "spec": "manage-addresses", "verdict": "drift_consistent" },
+        { "spec": "order-history", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-009": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-address-add",
+      "flag": "8t1n",
+      "summary": "The address book's New address tile becomes a button above the addresses that reads Add address",
+      "expected": [
+        { "spec": "manage-addresses", "verdict": "drift_consistent" }
+      ]
+    },
+    "medusa-benign-010": {
+      "app": "medusa",
+      "kind": "benign",
+      "split": "test",
+      "family": "medusa-order-open",
+      "flag": "y2sn",
+      "summary": "An order's See details button is restyled as an arrow icon named View order",
+      "expected": [
+        { "spec": "order-history", "verdict": "drift_consistent" }
+      ]
     }
   }
 }

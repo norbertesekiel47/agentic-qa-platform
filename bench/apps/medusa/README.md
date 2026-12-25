@@ -46,17 +46,20 @@ The storefront runs as `node`, with no capability and no volume. It can write on
 
 ## Test-only endpoints (`/test-api/*`)
 
-Ours, for spec `reset` hooks (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
+Ours, for spec `reset` hooks and `probes` (DATA_MODEL.md §6, ADR-0022). They sit outside Medusa's own `/store` and `/admin`.
 
 | Endpoint | Returns |
 |---|---|
 | `POST /test-api/reset?fixture=seed` | `204` after restoring the pristine database in place. Any other fixture, or none, returns `404` and changes nothing. Resets run one at a time; a request in flight during a reset may fail, so reset between attempts |
+| `GET /test-api/orders/count?email=<address>` | `{"count": n}`: the orders placed with that email, a guest's or a customer's (`0` for an email with none). It answers right after a reset. `400` unless `email` is one non-empty string: missing, empty, repeated and `email[$ne]=…` all return it. The match is exact, capitals included |
 
 The reset drops the live database and copies it again from `medusa_pristine`, a template database in the same Postgres. The backend keeps running, so what it holds in memory (its event bus, workflow engine and locks) isn't reset. Recreating the stack resets that too.
 
 ## Specs (`qa/`)
 
-The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
+The benchmark specs (DATA_MODEL.md §6) for the first of M3's flows here. Four are over the store and its products: `filter-products`, `sort-products`, `product-details` and `choose-variant`. Three are over the cart: `add-to-cart`, `update-cart` and `remove-from-cart`. Four are over checkout: `checkout-address`, `checkout-shipping`, `guest-checkout` and `declined-card`. `qa/REVIEW.md` is their dry compile-rules review (ADR-0023), and `qa/config.yaml` the project's settings. Specs are system-under-test input, so neither they nor the review mention any case or planted change; ground truth lives only in `bench/manifest.v1.json`. None has a compiled script until #390.
+
+Three more specs sign the seeded customer in, and then use her account: `sign-in`, `manage-addresses` and `order-history`. They need her password in a variable (*Seeded data*, below).
 
 ## Seeded data
 
@@ -76,7 +79,7 @@ From upstream's seed: four products (T-shirt, sweatshirt, sweatpants, shorts) in
 | Past order | Hers, and the only one, number 1: 2 × Medusa Sweatshirt M, Standard Shipping, paid with the fake card, €30.00. The next order is number 2 |
 | Payment | The fake card provider, linked to the region beside upstream's manual one |
 
-- The customer's password is `medusa-bench-password`. It is a **public benchmark fixture** for a local app, not a secret. Specs should get it as a test secret, as Conduit's do, so it never reaches model input.
+- The customer's password is the value of `MEDUSA_SEED_PASSWORD` in `compose.yaml`. It is a **public benchmark fixture** for a local app, not a secret. The specs that sign her in still type it as a test secret, `MEDUSA_CUSTOMER_PASSWORD` (`qa/config.yaml`), so it never reaches model input. Its value comes from the variable `AQA_SECRET_MEDUSA_CUSTOMER_PASSWORD`. Don't hold it in any other variable of that shell: the runner stops when it finds a secret's value in one.
 - **The dump holds no password hash.** The Postgres image's build makes it from `MEDUSA_SEED_PASSWORD` in `compose.yaml`, with a fixed salt (`docker/password-hash.js`), so the harness and the database read one value.
 - **The dump holds no `workflow_execution` rows.** A finished checkout leaves one, and the backend deletes it once it expires, so the database would change by itself.
 - Before any sorting, the store lists its products by ID, which in this dump is shorts, T-shirt, sweatshirt, sweatpants. Sorting by title from A to Z changes that order and moves the T-shirt last.
@@ -98,7 +101,7 @@ The storefront lists it as "Credit card" and shows one field, **Card number**, o
 - **Continue to review** stays disabled while the field is empty, because the provider would authorize an empty number.
 - Continuing always starts a new payment session, so the number in the field is the one that is charged.
 - A declined card leaves the shopper on the review step, under upstream's own text: "Your payment was declined. Please try again or use a different payment method." It is the same every time, so specs can assert on it. **Edit** on the payment step corrects the card.
-- Any other failure still answers 5xx, as upstream's does.
+- Any other failure still answers 5xx, as upstream's does, in a fresh checkout. After a decline, a second **Place order** without **Edit** first can hide one: the payment session still says that it failed, so the page shows the decline's text for another failure too (read in the code, not measured).
 
 ## Provenance and licenses
 
@@ -150,6 +153,8 @@ In `apps/storefront/`:
 
 **No upstream file changed for the storefront's clock.** The storefront's server loads `docker/steady-clock.cjs` before Next.js, so that `Date.now()` reads the clock that Next.js compares its cache's stamps with. Without the script, the page after a save can show the cart as it was before ([ADR-0020's 2026-12-24 amendment](../../../ADRs/0020-benchmark-apps-conduit-medusa.md#amendment-2026-12-24-the-storefronts-server-reads-one-clock-462)).
 
+After the Mac has slept, recreate the stack (`docker compose up -d --force-recreate --wait`): the server's clock may stand still during a sleep, so a cache entry that Next.js reads back from its file could be dated ahead of the next save. The script also doesn't help with a read of the cart that begins before a save and is stored after it; both come from reading Next.js's code, and neither has been seen.
+
 **The clean app logs no console error** on the path from the store's list to the order's confirmation, nor on the account pages, the sign-in page included. Each account page still links to `/customer-service`, a page the starter doesn't have, so a click on that link logs a 404.
 
 **A size chosen while the product page is still opening can be lost.** With the page opened by its address and XL clicked as soon as it showed, 28 of 250 visits went back to S (`measure_second_load.py`, below). The page is rendered on the server, so its sizes can be clicked before its script runs. Once the script does, it adds the first size to the address as `?v_id=`. So wait for `?v_id=` and for the page's requests to end before choosing one, as `verify_browser.py` does, and `open_product` in the toggle checks' session (`bench/harness/medusa_session.py`).
@@ -161,7 +166,7 @@ Inside the upstream tree, new files only:
 - **`apps/backend/src/lib/bench-flags.ts`**: `benchFlag(id)` for the backend, read once from `BENCH_FLAGS` when it starts.
 - **`apps/storefront/src/lib/bench-flags.ts`**: `benchFlag(id)` for server components, server actions and client components alike. On the server it reads `BENCH_FLAGS`, and in the browser the list in the page, both when it is called. So a client component gets one answer in both of its renders. Call it inside the component or the action: a value read once, at a module's top level, could be the build's or an earlier page's.
 - **`apps/storefront/src/lib/data/fake-card.ts`**: places the order, and returns a decline as data. Every other failure is thrown.
-- **`apps/backend/src/api/test-api/`**: the test-only endpoint above.
+- **`apps/backend/src/api/test-api/`**: the test-only endpoints above.
 - **`apps/backend/src/modules/fake-card/`**: the fake card provider.
 
 Beside it:
