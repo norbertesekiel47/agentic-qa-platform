@@ -12,7 +12,7 @@ from typing import Final, NamedTuple
 import pytest
 from aqa_core.compiled import ByCss, ByRole, Locator, Target
 from aqa_runner import locator_generation
-from aqa_runner.binding import is_among
+from aqa_runner.binding import ENGINE, is_among
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.locator_generation import (
     GeneratedUse,
@@ -200,19 +200,21 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[fx.App]:
         yield served
 
 
-def first_choice(attempt: Attempt) -> str:
-    return ref_of(attempt.observation or "", "radio")
-
-
 def test_a_choice_is_explored_by_the_name_under_it_then_replays(
     app: fx.App, tmp_path: Path
 ) -> None:
-    async def choosing(attempt: Attempt) -> tuple[str, Finished]:
-        done = await attempt.act(Click(ref=first_choice(attempt), meaning=MEANING))
+    async def choosing(attempt: Attempt) -> tuple[list[ActionResult], Finished]:
+        card = ref_of(attempt.observation or "", "radio")
+        # A meaning that holds the name is refused (ADR-0025's #234 amendment).
+        labelled = await attempt.act(Click(ref=card, meaning="the Credit card option"))
+        assert fx.read_steps(attempt.record.path) == []
+        assert app.paths() == ["/page/paying"]
+        done = await attempt.act(Click(ref=card, meaning=MEANING))
         await attempt.observe()
         chosen = refs(attempt, "- paragraph")[-1]
         await attempt.check(AssertCheck(check_id="a1", ref=chosen))
-        return str(done.text), await attempt.finish(Finish(steps=(1,)), lambda: BY)
+        ended = await attempt.finish(Finish(steps=(1,)), lambda: BY)
+        return [labelled, done], ended
 
     told, ended = on_app(
         app,
@@ -222,7 +224,10 @@ def test_a_choice_is_explored_by_the_name_under_it_then_replays(
         plan=checking("what the page says was chosen", text="Credit card chosen"),
     )
 
-    assert told == "step 1 ran, and the page settled"
+    assert [result.text for result in told] == [
+        f"click {NAMES_LABEL}",
+        "step 1 ran, and the page settled",
+    ]
     assert (ended.text, picks(app.seen)) == (COMPILED, ["/did/card"])
     assert ended.script is not None
     assert ended.script.targets["t1"].locators == (BY_NAME,)
@@ -231,21 +236,6 @@ def test_a_choice_is_explored_by_the_name_under_it_then_replays(
     run = replayed(app, tmp_path / "again", ended.script, PAGE, every=True)
 
     chosen_once(app, run, CARD)
-
-
-def test_a_meaning_that_holds_the_name_under_a_choice_is_refused(
-    app: fx.App, tmp_path: Path
-) -> None:
-    async def choosing(attempt: Attempt) -> ActionResult:
-        meaning = "the Credit card option"
-        return await attempt.act(Click(ref=first_choice(attempt), meaning=meaning))
-
-    result = on_app(app, tmp_path, choosing, page="/page/paying")
-
-    assert (result.step, result.text) == (None, f"click {NAMES_LABEL}")
-    assert app.paths() == ["/page/paying"]
-    assert app.record is not None
-    assert fx.read_steps(app.record) == []
 
 
 async def looked_at(
@@ -275,19 +265,24 @@ def names(handed: list[str]) -> set[str]:
     return {text for text in handed if text.startswith("^")}
 
 
+def questions(handed: list[str]) -> int:
+    """How often the page was asked whether an element is among others (`is_among`)."""
+    return sum(text.startswith(f"{ENGINE}=is:") for text in handed)
+
+
 class Case(NamedTuple):
-    """A page, the control of it that is clicked, what the click gets, and every name
-    that Playwright was asked about."""
+    """A page, the control of it that is clicked, what the click gets, the names it
+    was looked for by, and whether the page was asked about the one under it."""
 
     html: str
     role: str
     kept: tuple[Locator, ...] | str
-    asked: tuple[str, ...]
+    names: tuple[str, ...]
+    asked: bool = True
     nth: int = 0
 
 
 BESIDE: Final = choice("Manual Payment")
-TWICE: Final = choices(choice()) * 2
 ACTIONS: Final = {
     "alone": Case(choices(choice()), "radio", (BY_NAME, SPAN), ("Credit card",)),
     "alone, with a radio inside": Case(
@@ -338,26 +333,26 @@ ACTIONS: Final = {
         (ByRole(role="button", name="a" * 100), BUTTON),
         ("a" * 100,),
     ),
-    # No question is asked for what follows.
     "101 characters": Case(
-        f"<button><p>{'a' * 101}</p></button>", "button", (BUTTON,), ()
+        f"<button><p>{'a' * 101}</p></button>", "button", (BUTTON,), (), asked=False
     ),
     "the radio inside": Case(
         choices(choice(inner=INNER)),
         "radio",
         (ByCss(css="button[type=button]"),),
         (),
+        asked=False,
         nth=1,
     ),
     "a glyph for a name": Case(
-        "<button><p>&#xe001;</p></button>", "button", (BUTTON,), ()
+        "<button><p>&#xe001;</p></button>", "button", (BUTTON,), (), asked=False
     ),
-    # Its name is asked about as a candidate, and what is under it isn't.
     "a name on its line": Case(
         '<button aria-label="Close it"><p>x</p></button>',
         "button",
         (ByRole(role="button", name="Close it"), BUTTON),
         ("Close it",),
+        asked=False,
     ),
 }
 
@@ -371,11 +366,11 @@ def test_an_action_gets_the_name_under_a_control_that_the_page_confirms(
             seen = await looked_at(session, case.html, case.role, case.nth)
             handed.clear()
             kept = await located(session, seen, "click")
-            found[page] = (kept, names(handed))
+            found[page] = (kept, names(handed), questions(handed))
         return found
 
     assert in_session(scenario) == {
-        page: (case.kept, set(map(name_pattern, case.asked)))
+        page: (case.kept, set(map(name_pattern, case.names)), int(case.asked))
         for page, case in ACTIONS.items()
     }
 
@@ -383,9 +378,12 @@ def test_an_action_gets_the_name_under_a_control_that_the_page_confirms(
 ONLY_ROLE: Final = (ByRole(role="button"), BUTTON)
 
 
-def test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text() -> (
-    None
-):
+def test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def breaking(_found: PlaywrightLocator, _element: ElementHandle) -> bool:
+        raise Error("Execution context was destroyed")
+
     async def scenario(session: BrowserSession) -> dict[str, object]:
         beside = await looked_at(session, choices(choice(), BESIDE), "radio")
         found: dict[str, object] = {
@@ -399,32 +397,23 @@ def test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text
         found["a name the lines spell otherwise"] = await located(
             session, await looked_at(session, joined, "button"), "assertion"
         )
-        changing = await looked_at(session, "<button><p>Pay</p></button>", "button")
+        pay = await looked_at(session, "<button><p>Pay</p></button>", "button")
+        with monkeypatch.context() as patch:
+            patch.setattr(locator_generation, "is_among", breaking)
+            found["a page that breaks the question"] = await located(
+                session, pay, "assertion"
+            )
         await session.page.eval_on_selector("p", "(p) => { p.textContent = 'Sent'; }")
-        found["a name that changed"] = await located(session, changing, "assertion")
+        found["a name that changed"] = await located(session, pay, "assertion")
         return found
 
     assert in_session(scenario) == {
         "a choice beside another": (BY_NAME,),
         "a choice whose text is read": (ByRole(role="radio"), SPAN),
         "a name the lines spell otherwise": ONLY_ROLE,
+        "a page that breaks the question": ONLY_ROLE,
         "a name that changed": ONLY_ROLE,
     }
-
-
-def test_a_page_that_breaks_the_question_leaves_the_control_unnamed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def breaking(_found: PlaywrightLocator, _element: ElementHandle) -> bool:
-        raise Error("Execution context was destroyed")
-
-    async def scenario(session: BrowserSession) -> tuple[Locator, ...] | str:
-        seen = await looked_at(session, "<button><p>Pay</p></button>", "button")
-        return await located(session, seen, "assertion")
-
-    monkeypatch.setattr(locator_generation, "is_among", breaking)
-
-    assert in_session(scenario) == ONLY_ROLE
 
 
 def test_a_name_that_spells_a_bound_value_is_never_asked_about(
