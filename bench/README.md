@@ -9,6 +9,7 @@ The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.m
 | `apps/<app>/` | Vendored third-party apps, with our flag plumbing, `/test-api/*` routes and planted changes (see each app's README) | No: gitleaks only (ADR-0021) |
 | `apps/<app>/qa/` | That app's specs, their dry compile review (`REVIEW.md`), and the scripts `aqa explore` compiled from them (`.compiled/`) | No (inside `apps/`), so review them by hand |
 | `harness/` | Our Python harness, a uv workspace member (ADR-0027). `toggle_checks.py` and `medusa_session.py` run in the checks image (`checks.Dockerfile`, `checks-requirements.txt`, `chromium-seccomp.json`) | Yes |
+| `overlays/` | The six ablation configurations that `run.py --overlay` takes (*Overlays*, below) | Yes |
 | `manifest.v1.json` | Ground truth, keyed by case ID (format: DATA_MODEL.md §8) | Yes |
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
 | `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
@@ -35,7 +36,7 @@ uv run python bench/harness/toggle.py <app> --cycles 5 # every check on the clea
 uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only that case's flag (repeatable); every check still runs
 uv run python bench/harness/toggle.py medusa --smoke   # no case: can a check work on the stack that is up? Resets the store
 
-uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below)
+uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--overlay NAME] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below), on the committed config or on an ablation's (Overlays, below)
 uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
@@ -203,6 +204,7 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
   - a dirty source tree, an `--out` that exists (`--resume` takes one, *Resuming a stopped run*, below), an app with no stack, or an invalid stack variable;
   - a `--case` that isn't a dev case of the app, and a `--spec` that isn't one of its specs or is a twin;
   - a `--rerun-reason` with `--split dev`;
+  - an `--overlay` that *Overlays*, below, says is refused, once the app's QA project has loaded and before the named cases and specs are looked up;
   - a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
   - on a full run, a case that no result could score, such as a bug whose `expectation_violated` rows are all on twins. The command finds out by scoring a plain pass of every planned pair;
   - a Chromium that doesn't start with its sandbox on. The command starts one to read its version;
@@ -227,10 +229,10 @@ Everything it writes is under `--out`, but for the run records and, on the test 
 | `commands/0001.json` | Before the plan | The first command: its `number`, `command`, the line as typed, quoted for a shell, and `stop`, which is null |
 | `commands/NNNN.json` | By each resumed command, before its first Docker call | The same, with `stop` holding the stop that it resumes from, `after_run` and `why` |
 | `commands/NNNN.report.json` | By a resumed command, before its first Docker call | The `report.json` of the command `NNNN`, renamed and not changed |
-| `plan.json` | Before the first Docker call | The app, split, commit and tree; the cases and specs selected and omitted, with the twins listed apart (`model_checked`); the hashes of the manifest and of each selected spec and script; the healer's models, the price map's version and the money figures; `machine`, its `os` (system and release), `architecture` and `chromium` (the version), with no host name; `freeze`, what the two committed hash files hold (`split` and `content`), null for one that doesn't exist; and `rerun_reason`, null but on a second run of the test split. Nothing in it is read from a clock |
+| `plan.json` | Before the first Docker call | The app, split, commit and tree; the cases and specs selected and omitted, with the twins listed apart (`model_checked`); the hashes of the manifest and of each selected spec and script; the healer's `models`; `overlay`, the `name`, `values` (by the config's dotted keys) and `hash` (of the file's bytes) of what was laid over the config, null without one; `perception`, the run's `heal.perception`; the price map's version and the money figures; `machine`, its `os` (system and release), `architecture` and `chromium` (the version), with no host name; `freeze`, what the two committed hash files hold (`split` and `content`), null for one that doesn't exist; and `rerun_reason`, null but on a second run of the test split. Nothing in it is read from a clock |
 | `runs/NNNN.started.json` | Once a run has its record, before it acts | The start mark: the run's `number`, `case` (null on the clean app), `spec`, `attempt` (1, or 2 for a repeat) and `run_id` |
 | `runs/NNNN.json` | As the run ends, before anything else starts | The receipt: the start mark's fields; what the scorer read of the run (`FinishedRun`'s fields), each null when it refused the run's document or journal; `seconds`; `calls`, each priced response; `repeats`, the number and outcome of the run it repeats; `switch_seconds`, how long the switch just before it took, checks included; and `digest`, the canonical hash of the rest. The receipt of a run that a stop cut short is written by the command that resumes (*Resuming a stopped run*) |
-| `report.json` | At the end, or at a stop | The plan's fields; `runs`, every receipt; `unfinished`, the start mark and `calls` of a run that was under way at a stop; `pairs`, each with its run numbers and score; `scores`, the scorer's records after a completed full run; `spent_usd`; `completed`; `stops`; `source_unchanged`; `switched_back_seconds`; `exit`; `commands`, each command as typed, quoted for a shell; and `ended_at`, in UTC to the second. After a resume it covers the whole run: `runs`, `spent_usd`, `stops` and `commands` hold every command's, the plan's fields are the first command's, and `exit`, `switched_back_seconds` and `ended_at` the last one's |
+| `report.json` | At the end, or at a stop | The plan's fields, `overlay` and `perception` among them; `runs`, every receipt; `unfinished`, the start mark and `calls` of a run that was under way at a stop; `pairs`, each with its run numbers and score; `scores`, the scorer's records after a completed full run; `spent_usd`; `completed`; `stops`; `source_unchanged`; `switched_back_seconds`; `exit`; `commands`, each command as typed, quoted for a shell; and `ended_at`, in UTC to the second. After a resume it covers the whole run: `runs`, `spent_usd`, `stops` and `commands` hold every command's, the plan's fields are the first command's, and `exit`, `switched_back_seconds` and `ended_at` the last one's |
 
 A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`, or `model_checked` for a switched case's row on a twin. `stops` has one entry for each command that stopped, so `commands[n]` resumed after `stops[n-1]`. Each has `after_run`, the number of the last run that had a receipt at the stop (0 for none), and `why`: `interrupted`, `spend_limit`, `clean_unanswered`, `switch_failed` (a failed image build included), `source_changed`, `unexpected`, which includes evidence that couldn't be written or that the scorer refused, or `no_report`, for a command that ended without a report, as after a kill, a closed terminal or a power cut. A command has one stop, its first: a second Ctrl-C adds none.
 
@@ -241,6 +243,40 @@ A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`,
 | 3 | Stopped short, the source changed or couldn't be read at the end, the switch back to the clean app failed, or the report couldn't be written. After a stop the app is left as it is, and the run can be resumed. Once the report is written, a last line that can't be printed changes nothing |
 | 12 | A test secret can't be used, and nothing in exit 2's list was wrong up to then (*The test split* has two refusals that come later). Also found before any Docker call |
 | 130 | Interrupted, during a switch included. It wins over 3 |
+
+### Overlays
+
+An ablation is a dev run with one thing changed in the app's heal config. `--overlay NAME` lays one committed file, `overlays/<name>.yaml`, over `apps/<app>/qa/config.yaml` in memory (#393; ADR-0007's 2026-12-24 amendment on overlays has the choices and what was turned down):
+
+```bash
+uv run python bench/harness/run.py conduit --split dev --max-usd USD --out .scratch/<new dir> --overlay healer-haiku
+```
+
+| Overlay | Its one value |
+|---|---|
+| `tree-only` | `heal.perception`: `tree_only` |
+| `vision-only` | `heal.perception`: `vision_only` |
+| `healer-haiku` | `roles.healer.model`: `claude-haiku-4-5` |
+| `healer-opus` | `roles.healer.model`: `claude-opus-5-5` |
+| `vision-fallback-haiku` | `roles.vision_fallback.model`: `claude-haiku-4-5` |
+| `vision-fallback-opus` | `roles.vision_fallback.model`: `claude-opus-5-5` |
+
+- **What a file may set** is a closed list: the three keys in the table, nested as the config nests them. No overlay sets a provider, a fallback, an effort, a budget, a price or another role. All that a file doesn't name stays as the app's config has it.
+- **The config file is never written,** and it is read once. So the plan and every run's healer have the same config, whatever happens to the file meanwhile.
+- **The limits don't move.** One run's budget is still the committed `heal_model_usd`, and the command still needs `--max-usd`. Each response is priced at the rates that the pinned price map has for the model that gave it, so a dearer model reaches both limits in fewer calls.
+- **One configuration** is one `run.py` command for each app, with the same overlay, and then one `results.py write` over their folders. The baseline is the same without the option. Make every run that you want at one commit before the first `write`, since its two new files make the tree dirty.
+- **The name is shown** in the line that the command prints before the first run (`conduit, dev split, overlay healer-haiku, ...`), and it is in the plan, the report and the results file.
+- **It works with** `--case`, `--spec`, `--root` and `--resume`, and never on the test split, which runs on the committed config alone.
+
+**Refusals.** Each is exit 2, before the first Docker call, and leaves no `--out`, or a resumed one as it was. None repeats what you typed or what a file holds. In this order:
+1. A name other than the six, an empty one and a path among them. The names are a constant in `harness/overlays.py`, so nothing that you type is ever made into a path.
+2. A file that is missing or can't be read, that is a link or behind a linked folder, or that isn't a regular file.
+3. A file that isn't an overlay: not UTF-8, refused by the config's own parser (a key twice, an alias, a tag), with any key outside the list or a listed key written flat (`heal.perception: tree_only`), with a value that the config wouldn't take, or with no value at all.
+4. A model that its role can't use: not in the price map, another provider's, or without what the role needs.
+5. A value that the app's config has already, so that the run would be a baseline by another name.
+6. A model for a role that no heal calls under the run's `heal.perception`, such as the healer's under `vision_only`.
+
+The last three hold for each value, so one that counts doesn't excuse one that doesn't. The message names the file and the key.
 
 ### Resuming a stopped run
 
@@ -261,7 +297,7 @@ It works on both splits, as often as needed, after a Ctrl-C, an error, the spend
 2. On dev, a clean tree. On the test split, the guard's refusals 1 to 9 (*The test split*, below).
 3. `--out` is a folder with a `plan.json` that can be read, and no other command is using it. Every command locks its `--out` until it ends. So a run that is still going can't be resumed, and of two commands that resume one `--out` at once, one is refused. A killed command leaves no lock.
 4. What every run refuses (*Refusals*, above).
-5. The plan built now is the stopped run's, in everything but `max_usd`. So another commit, tree, app, split, selection, manifest, spec, script, model, price map, run budget, machine, freeze hash or reason is another run. The message names the plan's fields that differ.
+5. The plan built now is the stopped run's, in everything but `max_usd`. So another commit, tree, app, split, selection, manifest, spec, script, model, overlay, perception, price map, run budget, machine, freeze hash or reason is another run. The message names the plan's fields that differ.
 6. On the test split, the run has a start record, and it is the app's newest. The records are read once more just before the command writes its first file.
 7. `commands/` and `runs/` are plain folders, not links, and the files in them are whole and fit together: numbers with no gap, a receipt for every run but the last, each receipt with its own `digest` and start mark, and stops that never go back.
 8. The run that was under way, if one was: its start mark leads to a run record that is still there and is no other run's, and every line of that record's `costs.jsonl` can be read and holds an amount that a run can cost. A record without the file means that no response was priced.
@@ -316,7 +352,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 **What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` and the name of a branch or a tag are in quotes, with escapes, unless they have only ASCII letters, digits, `.`, `_`, `-` and `/`. Refusal 6 prints a path as it is. In this order:
 1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
-3. `--case` or `--spec`: the test split runs whole.
+3. `--case` or `--spec`: the test split runs whole. Then `--overlay`, whatever its name, an empty or unknown one included: the test split runs on the committed config alone (*Overlays*, above).
 4. A dirty tree. As on dev, untracked files count and `--out` doesn't. One thing more is left out: an untracked start record of a run at the commit that is checked out, byte for byte as the command writes it. So one app's record doesn't stop the other's run, and it can appear while the other runs. Any other file or change in `results/starts/` makes the tree dirty. An `--out` that holds that folder or is inside it is refused too, however it is spelled.
 5. A start record that Git or another worktree has, or may have, and this checkout doesn't, whichever app you ask for:
    - one in `HEAD` that is gone from the disk;
@@ -434,27 +470,29 @@ From then on, give `git stash apply` a commit from that first list, and never us
 
 ## Results files
 
-`results.py write` turns the `report.json` of finished runs, one for each app, into `results/<date>-<sha>-<split>.json` and a Markdown table beside it. `<date>` is the UTC date on which the last of the runs ended, never today's, and `<sha>` is the commit's first 12 digits, so the same reports always give the same name. It starts no Docker, no browser and no model, and `metrics.py` computes every figure. ADR-0015's #374 amendment has the choices and what was turned down.
+`results.py write` turns the `report.json` of finished runs, one for each app, into `results/<date>-<sha>-<split>.json` and a Markdown table beside it. `<date>` is the UTC date on which the last of the runs ended, never today's, and `<sha>` is the commit's first 12 digits, so the same reports always give the same name. An ablation's files have the overlay's name after the split, as in `<date>-<sha>-dev-healer-haiku.json`, so they never take the place of the baseline's. It starts no Docker, no browser and no model, and `metrics.py` computes every figure. ADR-0015's #374 amendment has the choices and what was turned down.
 
-The Markdown is made from the JSON alone. `results.py table` writes it again, over the one that is there. No option replaces a JSON file: when the JSON or the Markdown exists, `write` refuses. On dev, a file can lack an app that has dev cases, and then says so at the top. On the test split it can't.
+The Markdown is made from the JSON alone. `results.py table` writes it again, over the one that is there. No option replaces a JSON file: when the JSON or the Markdown exists, `write` refuses. On dev, a file can lack an app that has dev cases, and then says so at the top. On the test split it can't. The Markdown of an ablation says at the top that it isn't the baseline, which overlay its benchmark runs had, and what that sets.
 
 **Flake reports.** `--flake` takes the `--out` of a finished `flake.py` run (*Flake and replay time*, below), and is given once for each app (#454; ADR-0015's #454 amendment has the choices). With them the file also has flake, the replay times and the strict replay cost.
 - Give none, or exactly one for each app that the file holds. A figure over some of the apps would read as the whole.
 - Give them at the one `write`. The file's name and date come from the split runs alone, even when a flake run ended on a later day, and `write` refuses a name that exists.
 - Make the flake runs before that `write`, since its two new files make the tree dirty.
 - Every figure is computed again from the reports' plans and receipts. A report's own `figures` are compared with that, and never copied.
+- An ablation's file can have them too. `flake.py` takes no overlay, since a strict replay calls no model and nothing that an overlay sets could change it.
 
 | Key | Holds |
 |---|---|
 | `schema_version` | 1 |
 | `date`, `split`, `commit` | As in the file's name, the commit in full |
 | `manifest`, `freeze` | The manifest's `version` and `hash`, and what the two hash files held (`split`, `content`) |
+| `overlay` | What was laid over every app's config, as in the reports (`name`, `values`, `hash`), null in a baseline |
 | `apps` | `given`, the apps in this file, and `missing`, those with cases in the split that aren't |
-| `runs` | For each app: `commands`, `machine`, `models`, `price_map`, `hashes`, `spent_usd`, `source_unchanged` (the clean-tree flag), `stops`, `exit` and `ended_at`, as in its report, where `commands[n]` resumed after `stops[n-1]`; `cases` (`bugs` and `benign`) and `specs`, how many ran; `stopped_runs`, each run that a stop cut short, with its `run`, `case`, `spec` and `spent_usd`; and `start`, its start record's number, null on dev |
+| `runs` | For each app: `commands`, `machine`, `models`, `perception`, `price_map`, `hashes`, `spent_usd`, `source_unchanged` (the clean-tree flag), `stops`, `exit` and `ended_at`, as in its report, where `commands[n]` resumed after `stops[n-1]`; `cases` (`bugs` and `benign`) and `specs`, how many ran; `stopped_runs`, each run that a stop cut short, with its `run`, `case`, `spec` and `spent_usd`; and `start`, its start record's number, null on dev |
 | `starts` | On the test split, every start record for this manifest version, whole, so a run that stopped or was repeated shows. On dev, null |
 | `figures` | `total` and `by_app`: `detected`, `exact_match`, `invariants_only`, `heal_accuracy`, `false_positives`, `off_target` and `median_heal_cost`. `by_category`: the first three for each of the six categories. `median_heal_cost` leaves out the runs that a stop cut short. `flake`, `replay_time` and `strict_replay_cost` come from the flake reports, and without any each says "not measured" and `No flake report was given`:<br>`flake` has `pooled` and `incidence`, over the specs of every app together, and `broken` and `flaky`, lists of `app` and `spec`.<br>`replay_time` has `specs`, one entry for each designated spec: `app`, `spec`, `steps`, `ten_steps`, and `cold` and `back_to_back` apart. Each of these two has `samples`, `passed`, `outcomes`, and the `median` and the `slowest` of `seconds` and of `wall_seconds`.<br>`strict_replay_cost` has `usd` ("0"), `clients_built` (0) and `replays`, how many ran under the watch |
 | `flake_runs` | There only with flake reports. For each app: its flake run's `commands`, `machine` and `ended_at`, as in its report |
-| `verified` | #393's, for the checks that a model makes and their own cost |
+| `verified` | #485's, for the checks that a model makes and their own cost |
 | `pairs` | Every pair, with its app, its run numbers and its score, as in the report |
 | `misses` | `bugs_not_detected`, `bugs_not_matched_exactly`, `changes_not_repaired`, `clean_app_findings` and `off_target_findings`. Each entry has `app`, `case`, `spec` and `run`; `expected`, the manifest row (null when there is none); and `given`, what the scored run said |
 | `repeated`, `unanswered`, `model_checked` | Listed apart: pairs run twice, with both `runs` and `outcomes`, where a run that a stop cut short is `stopped_while_running`; pairs with no row and no answer; and rows on twins. The last two are in no figure |
@@ -462,12 +500,12 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 **Not measured.** Each figure has `measured`. When it is true, the rest is what `metrics.py` returned: a rate with its interval and that interval's `method`, `sidedness`, `level` and `assumption`, a plain count, or a median with its `seed` and `resamples`. When it is false, the only other key is `reason`, a fixed sentence, and the Markdown prints "not measured" and the reason. So nothing that wasn't measured can be read as a zero. With flake reports, a rate says so when no spec passed even once, and a time when none of its samples passed. The Markdown shows a time to a tenth of a second, as `aqa replay` does, and the JSON has it whole.
 
 **Refusals.** Exit 2, with nothing written, and a message that names a file, an app or a field and never a value:
-- a report that is missing, unreadable or badly shaped, or that is partial or didn't complete;
+- a report that is missing, unreadable or badly shaped, or that is partial or didn't complete. One without `overlay` or `perception` is badly shaped, and so is one whose overlay sets a key outside the closed list;
 - a receipt that its `digest` doesn't match, or `pairs` or `scores` that aren't what `scoring.py` gives for the receipts;
-- reports that differ in commit, split, manifest hash or freeze hashes, or an app given twice;
+- reports that differ in commit, split, manifest hash, freeze hashes or overlay (its name, its values or its hash, or one with an overlay and one without), or an app given twice;
 - a manifest that isn't the one the runs were made with, or a report without all of its app's cases and pairs;
-- once all of the rest is right, a report whose own account doesn't add up: `runs` that aren't numbered from 1 up; `commands` that aren't one more than `stops`; an `after_run` that goes down or is no run's number; a run cut short where no command stopped; `source_unchanged` true beside a `source_changed` stop; or a `spent_usd` that isn't the sum of the receipts' calls;
-- on the test split, also: `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report;
+- once all of the rest is right, a report whose own account doesn't add up: `runs` that aren't numbered from 1 up; `commands` that aren't one more than `stops`; an `after_run` that goes down or is no run's number; a run cut short where no command stopped; `source_unchanged` true beside a `source_changed` stop; a `spent_usd` that isn't the sum of the receipts' calls; or an `overlay` with a value that the report's own `perception` and `models` don't have;
+- on the test split, also: an `overlay` that isn't null, `source_unchanged` false, no start record for the report's plan, a `results/starts/` that the guard would refuse, or an app with test cases or a start record and no report;
 - a name that exists;
 - with `--flake`, once the split runs' reports are right:
   - a flake report that is missing, unreadable or badly shaped, or a split run's folder in its place. A flake run's folder in place of a split run's is refused too;
