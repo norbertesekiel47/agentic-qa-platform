@@ -24,6 +24,8 @@ from packages.cli.tests.report_fixtures import (
     GOAL,
     IN_SIGHT,
     LOOKED_AT,
+    MISCITED,
+    RATIONALES,
     Element,
     Ran,
     copied,
@@ -1877,3 +1879,361 @@ def test_a_strict_or_run_report_holds_nothing_of_a_verified_ones(
     assert shown.all(having("class", "said")) == []
     body = shown.one(tagged("body")).raw_text.lower()
     assert [word for word in ("verifier", "verified", "dashed") if word in body] == []
+
+
+CALLED: Final = "The verifier, a model, said"
+UNCALIBRATED: Final = "(model-reported, uncalibrated)"
+NO_ANSWER: Final = "No answer from the verifier is recorded for this check."
+UNREAD: Final = "What the verifier said couldn't be read."
+
+
+def answered(card: Element) -> Element:
+    """What `card` shows of the verifier's answer; an empty element for nothing."""
+    return next(iter(beside(card)[1:]), Element("none", {}))
+
+
+def fields(card: Element) -> dict[str, str]:
+    """What the box in `card` says the verifier said, by its label."""
+    return facts(answered(card))
+
+
+def boxes(page_tree: Element) -> list[Element]:
+    """Each box that holds what the verifier said."""
+    return page_tree.all(having("class", "said"))
+
+
+def words_of(ran: Ran, name: str) -> dict[str, Any]:
+    """What `ran`'s record holds of the verifier's answer on `name`."""
+    [held] = [
+        v["verifier"]
+        for v in ran.replay_json()["verdicts"]
+        if v.get("assertion") == name
+    ]
+    assert isinstance(held, dict)
+    return held
+
+
+def test_the_box_holds_what_the_verifier_said_whatever_aqa_decided(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A fail, a pass, and a `pass` aqa found inconclusive, as it was given.
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    cites = [
+        " ".join(words_of(verified, name)["evidence_refs"]) for name in ("a1", "a2")
+    ]
+    assert re.fullmatch(rf"{a_look(0)}/screenshot\.png e[0-9]+", cites[0])
+    assert [fields(card) for card in cards(shown)[:3]] == [
+        {
+            "Its answer": answer,
+            "Its rationale, in its own words": rationale,
+            "Its confidence": f"0.9 {UNCALIBRATED}",
+            "What it cited, as text": refs,
+        }
+        for answer, rationale, refs in zip(
+            ("expectation_violated", "pass", "pass"),
+            RATIONALES,
+            [*cites, " ".join(MISCITED)],
+            strict=True,
+        )
+    ]
+    for box in boxes(shown):
+        assert box.tag == "figure"
+        assert box.one(tagged("figcaption")).text == CALLED
+        assert box.one(tagged("blockquote")).text in RATIONALES
+
+
+def test_a_pass_aqa_found_inconclusive_is_never_drawn_as_aqas(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    card = cards(shown)[2]
+    assert [box.one(tagged("figcaption")).text for box in boxes(card)] == [CALLED]
+    [box] = boxes(card)
+    # aqa's verdict is the card's one status, and the verifier's answer is text.
+    [chip] = [e for e in card.all(having("class")) if "chip" in str(e.attrs["class"])]
+    assert chip.text == "? inconclusive"
+    assert fields(card)["Its answer"] == "pass"
+    outside = card.text.replace(box.text, "")
+    assert re.search(r"\bpass(ed)?\b", outside) is None
+    # The box holds no chip, status colour, status icon or link.
+    classes = " ".join(str(e.attrs["class"]) for e in box.all(having("class")))
+    assert re.search(r"chip|\bs-", classes) is None
+    assert box.all(having("href")) == []
+    assert box.all(having("aria-hidden")) == []
+    assert [icon for icon in "✓✗?⇄⊘" if icon in box.text] == []
+    # aqa's account, then the picture, then the model's words, in the markup.
+    [image] = card.all(tagged("img"))
+    order = card.all(lambda e: e in (chip, image, box))
+    assert order == [chip, image, box]
+
+
+def test_the_page_never_calls_the_verifiers_answer_a_verdict(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    html, shown = report_of(verified, tmp_path, monkeypatch)
+
+    assert [box.text.count("verdict") for box in boxes(shown)] == [0, 0, 0]
+    # Nor does the section speak of a before or an after, whose pictures it
+    # doesn't show, or of an intention.
+    assert re.search("before|after", section(shown), re.IGNORECASE) is None
+    assert "intentional" not in html.lower()
+
+
+def verifier_absent(ran: Ran) -> None:
+    def changed(document: dict[str, Any]) -> None:
+        [found] = [v for v in document["verdicts"] if v.get("assertion") == "a2"]
+        del found["verifier"]
+
+    ran.edit_replay_json(changed)
+
+
+NOTHING_SAID: Final[dict[str, object]] = {
+    "verdict": " ",
+    "evidence_refs": [],
+    "model_reported": {"confidence": None, "rationale": ""},
+}
+
+
+@pytest.mark.parametrize(
+    ("edit", "said"),
+    [
+        pytest.param(checked("a2", verifier=None), NO_ANSWER, id="null"),
+        pytest.param(verifier_absent, NO_ANSWER, id="absent"),
+        # An object that holds nothing the verifier said is no answer either.
+        pytest.param(checked("a2", verifier={}), NO_ANSWER, id="empty"),
+        pytest.param(checked("a2", verifier=NOTHING_SAID), NO_ANSWER, id="blank"),
+        *(
+            pytest.param(checked("a2", verifier=given), UNREAD, id=repr(given))
+            for given in ("pass", ["pass"], 7, False)
+        ),
+    ],
+)
+def test_with_no_answer_aqas_own_words_stand_outside_any_box(
+    verified: Ran,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[Ran], object],
+    said: str,
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch, edit)
+
+    card = cards(shown)[1]
+    assert answered(card).text == said
+    assert boxes(card) == []
+    # aqa's verdict and the picture stay.
+    assert f"aqa decided: ✓ passed {CAPTURED}" in card.text
+    assert images(card) == [f"{a_look(1)}/screenshot.png"]
+
+
+def test_a_check_the_budget_stopped_shows_neither_a_picture_nor_an_answer(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    assert cards(shown)[3].text == (
+        f"a4 {LOOKED_AT[3]} aqa decided: ? inconclusive Why: {SPENT} {NO_LOOK} "
+        f"{NO_ANSWER} {evidence_of('evidence/1')}"
+    )
+
+
+def test_a_withheld_picture_and_no_answer_both_show(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    why = "the screenshot was withheld, so the verifier wasn't called"
+    reason = "a DevTools call or the render failed"
+    held = {"path": a_look(1), "screenshot": {"path": None, "withheld": reason}}
+    edit = checked(
+        "a2", verdict="inconclusive", reason=why, evidence=held, verifier=None
+    )
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, edit)
+
+    assert cards(shown)[1].text == (
+        f"a2 {LOOKED_AT[1]} aqa decided: ? inconclusive Why: {why} {CAPTURED} "
+        f"Withheld: {reason}. {NO_ANSWER} {evidence_of(a_look(1))}"
+    )
+
+
+# Each field of an answer, what a record may hold in its place, and what the box
+# says instead.
+ANSWER: Final = "Its answer"
+RATIONALE: Final = "Its rationale, in its own words"
+CONFIDENCE: Final = "Its confidence"
+REFERENCES: Final = "What it cited, as text"
+UNREAD_REFERENCE: Final = "a reference that couldn't be read"
+NO_REFERENCES: Final[tuple[object, ...]] = ([], None, "e3", {"e3": 1})
+
+
+def reporting(**given: object) -> Callable[[dict[str, Any]], object]:
+    return lambda said: said["model_reported"].update(given)
+
+
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        *(
+            pytest.param(
+                lambda said, given=given: said.update(verdict=given),
+                {ANSWER: "no answer reported"},
+                id=f"answer-{given!r}",
+            )
+            for given in ("", " \n", "\u200b", None, 7)
+        ),
+        *(
+            pytest.param(
+                reporting(rationale=given),
+                {RATIONALE: "No rationale reported."},
+                id=f"rationale-{given!r}",
+            )
+            for given in ("", "  ", None, ["so"])
+        ),
+        *(
+            pytest.param(
+                reporting(confidence=given),
+                {CONFIDENCE: "no confidence reported"},
+                id=f"confidence-{given!r:.9}",
+            )
+            for given in (None, "0.9", True, 10**400)
+        ),
+        *(
+            pytest.param(
+                lambda said, given=given: said.update(evidence_refs=given),
+                {REFERENCES: "none reported"},
+                id=f"references-{given!r}",
+            )
+            for given in NO_REFERENCES
+        ),
+        pytest.param(
+            lambda said: said.update(evidence_refs=["e3", 7, " "]),
+            {REFERENCES: f"e3 {UNREAD_REFERENCE} {UNREAD_REFERENCE}"},
+            id="references-two-bad",
+        ),
+        pytest.param(
+            lambda said: said.update(model_reported="high"),
+            {
+                RATIONALE: "No rationale reported.",
+                CONFIDENCE: "no confidence reported",
+            },
+            id="report-not-an-object",
+        ),
+        pytest.param(
+            lambda said: said.update(verdict="a verdict of its own"),
+            {ANSWER: "a verdict of its own"},
+            id="answer-not-one-of-the-three",
+        ),
+    ],
+)
+def test_each_malformed_field_of_an_answer_leaves_the_rest(
+    verified: Ran,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[dict[str, Any]], object],
+    expected: dict[str, str],
+) -> None:
+    def edited(ran: Ran) -> None:
+        def changed(document: dict[str, Any]) -> None:
+            [found] = [v for v in document["verdicts"] if v.get("assertion") == "a3"]
+            edit(found["verifier"])
+
+        ran.edit_replay_json(changed)
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, edited)
+
+    card = cards(shown)[2]
+    assert (
+        fields(card)
+        == {
+            ANSWER: "pass",
+            RATIONALE: RATIONALES[2],
+            CONFIDENCE: f"0.9 {UNCALIBRATED}",
+            REFERENCES: " ".join(MISCITED),
+        }
+        | expected
+    )
+    # aqa's own verdict, its reason and the picture are what they were.
+    assert card.text.startswith(
+        f"a3 {LOOKED_AT[2]} aqa decided: ? inconclusive Why: {OTHER_REFS} {CAPTURED}"
+    )
+
+
+def test_a_long_reply_is_whole_and_comes_after_all_aqa_says(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    long = "the badge is green, " * 500 + "at last"
+    said = words_of(verified, "a3") | {
+        "model_reported": {"confidence": 0.9, "rationale": long}
+    }
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, checked("a3", verifier=said))
+
+    card = cards(shown)[2]
+    assert fields(card)[RATIONALE] == long
+    assert card.text.index(OTHER_REFS) < card.text.index(CALLED)
+
+
+def test_a_run_that_binds_a_test_secret_shows_the_scanned_words(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As `replay_result` writes them: each text scanned, its markers in place.
+    marked = "the page says [SECRET:TEST_PASSWORD]"
+    said = {
+        "verdict": "inconclusive",
+        "evidence_refs": ["[SECRET:TEST_PASSWORD]", "e3"],
+        "model_reported": {"confidence": 0.5, "rationale": marked},
+    }
+
+    def edited(ran: Ran) -> None:
+        checked("a3", verifier=said)(ran)
+        ran.edit_replay_json(lambda d: d.update(withheld=True))
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, edited)
+
+    assert fields(cards(shown)[2]) == {
+        ANSWER: "inconclusive",
+        RATIONALE: marked,
+        CONFIDENCE: f"0.5 {UNCALIBRATED}",
+        REFERENCES: "[SECRET:TEST_PASSWORD] e3",
+    }
+
+
+def test_what_the_verifier_cited_is_never_a_link_or_an_image(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Not even a path the record holds.
+    refs = [f"{a_look(0)}/screenshot.png", "evidence/1/a11y_snapshot.yaml", "e3"]
+    said = words_of(verified, "a3") | {"evidence_refs": refs}
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, checked("a3", verifier=said))
+
+    card = cards(shown)[2]
+    assert fields(card)[REFERENCES] == " ".join(refs)
+    assert images(card) == [f"{a_look(2)}/screenshot.png"]
+    assert all((href or "").startswith(f"{a_look(2)}/") for href in links(card))
+
+
+def test_no_attribute_holds_what_the_verifier_said_or_why_a_picture_was_withheld(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark = "said-by-the-record-4u49"
+    said = {
+        "verdict": mark,
+        "evidence_refs": [mark],
+        "model_reported": {"confidence": 0.5, "rationale": mark},
+    }
+    held = {"path": a_look(2), "screenshot": {"path": None, "withheld": mark}}
+
+    _, shown = report_of(
+        verified, tmp_path, monkeypatch, checked("a3", verifier=said, evidence=held)
+    )
+
+    card = cards(shown)[2]
+    assert card.text.count(mark) == 4
+    every = shown.all(lambda _: True)
+    assert all(mark not in (v or "") for each in every for v in each.attrs.values())
+    # Each of the verifier's texts is alone in its block, so right-to-left letters
+    # in one can't reorder our words.
+    [box] = boxes(card)
+    blocks = box.all(lambda e: e.tag in ("dd", "li", "blockquote") and e.text == mark)
+    assert [each.tag for each in blocks] == ["dd", "dd", "blockquote", "dd", "li"]
