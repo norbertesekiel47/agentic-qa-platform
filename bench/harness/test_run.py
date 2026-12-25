@@ -74,6 +74,8 @@ PRICED = {
         "output_usd_per_mtok": 1,
     }
 }
+# Limits above 1,000 USD, of which two would print thousands of digits.
+TOO_LARGE = ("1000.01", "1e1000000", "1e5000", "9" * 5000)
 # What a run's document can hold, and no file and no line of ours may.
 PRIVATE = "fake-sensitive http://fake-sensitive.test/page"
 BENIGN, BUG, OTHER = "conduit-benign-001", "conduit-bug-001", "conduit-bug-002"
@@ -606,6 +608,18 @@ class MoneyTests(RunTestCase):
         code, report = self.ended(limit="0.30")
         self.assertEqual((code, report["money"]["worst_case_usd"]), (0, "2.4"))
         self.assertEqual(report["money"]["max_usd"], "0.3")
+
+    def test_a_limit_of_1000_dollars_is_the_largest(self) -> None:
+        code, report = self.ended(limit="1000")
+        self.assertEqual((code, report["money"]["max_usd"]), (0, "1000"))
+
+    def test_a_limit_typed_with_thousands_of_digits_prints_as_a_short_one(self) -> None:
+        typed = f"5.{'0' * 5000}1"
+        code, shown = self.command(limit=typed)
+        self.assertEqual(code, 0)
+        self.assertIn("stops at --max-usd 5 USD\n", shown)
+        self.assertLess(max(len(line) for line in shown.splitlines()), 1000)
+        self.assertIn(typed, self.document("commands/0001.json")["command"])
 
     def test_the_command_stops_before_the_run_that_would_not_fit(self) -> None:
         """0.05 spent and 0.30 to come pass 0.34, and 0.34 alone would not."""
@@ -1167,6 +1181,21 @@ class RefusalTests(RunTestCase):
         self.bench.config["budgets"] = {"heal_model_usd": 6}
         self.assertIn("--max-usd", self.refused(limit="5"))
 
+    def test_a_limit_above_1000_dollars(self) -> None:
+        for limit in TOO_LARGE:
+            with self.subTest(limit[:9]):
+                self.fresh(limit[:9])
+                code, shown = self.command(limit=limit)
+                self.assertEqual((code, self.docker.calls), (2, []))
+                self.assertFalse(self.out.exists())
+                self.assertRegex(shown, "error: argument --max-usd: .* at most 1000\n$")
+                self.assertNotIn(limit, shown)
+        self.assertEqual(self.source_keyed, [])
+
+    def test_a_huge_limit_below_zero(self) -> None:
+        shown = self.refused("--max-usd=-1e1000000", limit=None)
+        self.assertRegex(shown, "^error: --max-usd: less than heal_model_usd")
+
     def test_a_dirty_tree(self) -> None:
         self.sources = [SOURCE._replace(dirty=True)]
         self.assertIn("uncommitted changes", self.refused())
@@ -1244,6 +1273,22 @@ class RefusalTests(RunTestCase):
         blind["expected"] = [row for row in blind["expected"] if row["spec"] == "twin"]
         self.assertIn(f"{BUG}: a bug whose", self.refused())
 
+    def test_a_test_secret_that_the_provider_key_holds(self) -> None:
+        """The environment no longer has the key when the secrets are bound."""
+        self.bench.config["secrets"] = BINDING
+        self.bench.specs["alpha"]["preconditions"]["account"] = ACCOUNT
+        for name, value in {"the key": KEY, "a part of it": KEY[:-4]}.items():
+            with self.subTest(name):
+                self.fresh(name)
+                os.environ |= dict.fromkeys(SECRET, value)
+                said = self.refused(want=12)
+                self.assertRegex(said, rf"^error: AQA_SECRET_\*: .*{KEY_VARIABLE}")
+                self.assertNotIn(value, said)
+                self.assertEqual(os.environ[KEY_VARIABLE], KEY)
+        self.assertIn("--max-usd", self.refused(limit="0.1"))
+        self.bench.uncompiled.add("beta")
+        self.assertIn("beta.json", self.refused())
+
 
 class KeyTests(RunTestCase):
     def test_only_a_client_being_built_sees_the_key(self) -> None:
@@ -1301,6 +1346,29 @@ class KeyTests(RunTestCase):
         if not isinstance(built, AnthropicClient):
             self.fail(f"built {built}")
         self.assertEqual(built.chat.anthropic_api_key.get_secret_value(), KEY)
+
+    def test_an_interrupt_just_after_the_key_was_set_leaves_none(self) -> None:
+        class Interrupted(dict[str, str]):
+            def __setitem__(self, name: str, value: str) -> None:
+                super().__setitem__(name, value)
+                raise KeyboardInterrupt
+
+        model = ModelRouter.from_config(ProjectConfig(), self.client).roles["healer"]
+        build = run.keyed(KEY, self.client)
+        self.client.keys.clear()
+        with (
+            patch("run.os.environ", Interrupted()) as environ,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            build(model.model, None)
+        self.assertEqual((environ, self.client.keys), ({}, []))
+
+    def test_a_key_that_cannot_be_set_is_the_error_that_shows(self) -> None:
+        del os.environ[KEY_VARIABLE]
+        model = ModelRouter.from_config(ProjectConfig(), self.client).roles["healer"]
+        with self.assertRaisesRegex(ValueError, "null byte"):
+            run.keyed("fake-\0-key", self.client)(model.model, None)
+        self.assertNotIn(KEY_VARIABLE, os.environ)
 
 
 class HealerTests(RunTestCase):

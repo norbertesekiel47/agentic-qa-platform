@@ -260,7 +260,7 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 - **The run cut short gets an ordinary receipt,** with the outcome `stopped_while_running`, and the resumed command writes it. A killed command can't write one, and one way for every stop is less to test. It isn't one of the tool's endings, so the scorer never reads it from a run.
 - **What can be equal.** A resumed run equals one that never stopped in its plan, its earlier receipts and its order and, with a scripted healer, in its scores. A pair that needed its repeat anyway can differ. Money, times, later run numbers and a real model's answers aren't equal.
 
-**Acceptance.** The factory's orchestrator accepted the rules on 2026-12-24, before any paid run, under the maintainer's delegation of 2026-12-23. The maintainer is told of them and hasn't reviewed them.
+**Acceptance.** The factory's orchestrator accepted the rules on 2026-12-24, before any paid run. A, B and C say how a figure is counted, and come under the maintainer's permission of 2026-12-23 for such rules (*Similar rules in the rest of M3*, in the #373 amendment above). D, E and F are choices about the command, which the orchestrator accepted under the maintainer's general go-ahead of 2026-12-22 to finish M3. ADR-0024's #371 amendment quotes that go-ahead. The maintainer is told of the rules and hasn't reviewed them.
 
 **Consequences.** `results.py` takes a completed report with stops, lists each run cut short, and refuses a report whose commands, stops, receipts and total don't add up. `schema_version` stays 1. Flake runs still don't resume (the #375 amendment's rule 2). *Cost impact:* none for this change, whose tests call no provider.
 
@@ -298,3 +298,22 @@ The command refuses a report that was edited: a receipt that its digest doesn't 
 **Acceptance.** The factory's orchestrator accepted the rule on 2026-12-24, before any flake run, under the maintainer's permission of 2026-12-23 (*Similar rules in the rest of M3*, in the #373 amendment above). It accepted the other choices under the maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes. The maintainer is told of them and hasn't reviewed them.
 
 **Consequences.** `schema_version` stays 1. A file written without flake reports differs from an earlier one in the three reasons alone, and one written with them also has `flake_runs`, each flake run's command, machine and end. No number here is a measurement, since no flake run has been made. *Cost impact:* none: `write` starts nothing and calls no model.
+
+## Amendment (2026-12-24): a bound on `--max-usd`, and the provider key as a test secret (#457)
+
+#428's security review found sharp edges in how `run.py` takes its limit and its key. Two choices settle them. ADR-0022's #457 amendment has those about the test split's guard.
+
+**Who chose:** the factory, on 2026-12-24. Its spec writer proposed both choices, its orchestrator accepted them, and its builder wrote the messages. The maintainer hasn't reviewed them.
+
+1. **`--max-usd` is refused above 1,000 USD,** with exit 2 like any other bad amount, and with `--resume` too. Any finite amount used to pass, so `1e1000000` ended in a traceback and `1e5000` printed thousands of digits.
+   - The bound catches a slip in the typing, such as a lost decimal point. It is no permission to spend. The maintainer's cap for all of M3's paid calls is still 50 USD (ADR-0024's #371 amendment).
+   - It is far above any planned run. The largest worst case in the #428 amendment's table is 183.60 USD, and twice that if every run were repeated.
+   - Turned down: no bound, which leaves the slip in.
+   - Turned down: a bound tied to the run's worst case. That would be a spending policy, and the #428 amendment's choice 1 turned one down.
+2. **A test secret that holds the provider key's value is refused,** with exit 12, on both splits and with `--resume`. `aqa run` refuses a test secret whose value is in a variable outside `AQA_SECRET_*`. This command takes the key out of the environment first (the #428 amendment's choice 3), so that check no longer saw it. Docker, git and Playwright's driver do inherit the test secrets, and would have got the key with them.
+   - The command compares the two itself, by the rule that the check uses (`Redactor.spells`), once the runs are admitted and before `--out` or a start record exists. The key doesn't go back into the environment for it, and the message shows neither value.
+   - A test secret that is longer than the key and contains it isn't refused, as before.
+
+The key is now also taken out of the environment when an interrupt lands just after it was set for a model client.
+
+**Consequences.** No planned run changes, and neither does a file in `--out`. *Cost impact:* none.

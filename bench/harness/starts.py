@@ -1,5 +1,5 @@
 """The guard that lets the benchmark's test split run once (ADR-0022, D2 and its
-#374 and #449 amendments; bench/README.md, *Benchmark run*).
+#374, #449 and #457 amendments; bench/README.md, *Benchmark run*).
 
 A run of an app's test split counts from the moment its start record is in place
 under bench/results/starts/, finished or not. A second run needs a reason, and
@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Iterable, Iterator, Mapping
@@ -40,6 +41,11 @@ VERSION: Final = manifest.MANIFEST.name.split(".")[1]
 # A record that isn't whole yet. The root .gitignore names the same suffix.
 PARTIAL: Final = ".partial"
 MAX_REASON: Final = 200
+# A start record's name, `<manifest>.<app>.<number>.json`, and the parts of it.
+_VERSION: Final = "v[1-9][0-9]*"
+_APP: Final = "[a-z][a-z0-9]*"
+_NAME: Final = re.compile(rf"{_VERSION}\.{_APP}\.[1-9][0-9]*\.json")
+_PLAIN: Final = re.compile("[A-Za-z0-9._/-]+")
 # How a file system says that it doesn't know a command.
 _NOT_KNOWN: Final = (errno.ENOTTY, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL)
 
@@ -80,8 +86,8 @@ class StartRecord(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     schema_version: Literal[1] = 1
-    app: str = Field(pattern=r"^[a-z][a-z0-9]*$")
-    manifest: str = Field(pattern=r"^v[1-9][0-9]*$")
+    app: str = Field(pattern=f"^{_APP}$")
+    manifest: str = Field(pattern=f"^{_VERSION}$")
     number: int = Field(ge=1)
     commit: Commit
     plan: Hash
@@ -103,13 +109,25 @@ def _record(root: Path, name: str) -> StartRecord | None:
     """The record in the file `name`, reached through no link: None unless the file
     is byte for byte what `claim` writes under that name."""
     raw = read_below(root.resolve(), (STARTS / name).as_posix())
-    if isinstance(raw, Unread):
+    record = None if isinstance(raw, Unread) else _parsed(raw)
+    if record is None or (record.name, record.content) != (name, raw):
         return None
+    return record
+
+
+def _parsed(raw: bytes) -> StartRecord | None:
+    """The start record that `raw` spells, under whatever name and spacing."""
     try:
-        record = StartRecord.model_validate_json(raw)
+        return StartRecord.model_validate_json(raw)
     except ValidationError:
         return None
-    return record if (record.name, record.content) == (name, raw) else None
+
+
+def _printed(path: str | Path) -> str:
+    """`path`, or a ref's name, for a message: quoted and escaped unless it is plain,
+    since either can hold what a terminal obeys."""
+    text = str(path)
+    return text if _PLAIN.fullmatch(text) else ascii(text)
 
 
 def _names(root: Path) -> list[str]:
@@ -134,7 +152,7 @@ def records(root: Path) -> tuple[StartRecord, ...]:
     for name in names:
         record = _record(root, name)
         if record is None:
-            raise ValueError(f"{STARTS / name}: not a start record")
+            raise ValueError(f"{_printed(STARTS / name)}: not a start record")
         found.append(record)
     found.sort(key=lambda each: (*_series(each), each.number))
     for (version, app), series in groupby(found, _series):
@@ -207,8 +225,10 @@ def read_source(root: Path, out: Path) -> Source:
 
 def _git(root: Path, *args: str) -> bytes:
     """What Git prints at `root`, without inherited GIT_* variables: GIT_DIR would
-    outrank `root`."""
+    outrank `root`. It reads each object as it was stored: one that `git replace` put
+    in its place could hide a start record."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return subprocess.check_output(["git", *args], cwd=root, env=env)
 
 
@@ -216,6 +236,12 @@ def _listed(root: Path, command: str, *args: str) -> list[str]:
     """The entries of a Git command that can end each one with a NUL."""
     entries = _git(root, command, "-z", *args).split(b"\0")
     return [os.fsdecode(each) for each in entries if each]
+
+
+def _lines(root: Path, *args: str) -> list[str]:
+    """The lines that a Git command prints. `str.splitlines` would also end one at
+    U+0085, which a ref's name can hold."""
+    return [each for each in _git(root, *args).decode().split("\n") if each]
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -283,13 +309,13 @@ def _merged(root: Path) -> None:
     for entry in sorted(ours):
         name = entry.partition("\t")[2]
         if not (root / name).is_file():
-            raise ValueError(f"HEAD: its start record {name} isn't on disk")
+            raise ValueError(f"HEAD: its start record {_printed(name)} isn't on disk")
     kinds = ("refs/heads", "refs/remotes", "refs/tags")
-    listed = _git(root, "for-each-ref", "--format=%(refname)", *kinds)
-    for ref in listed.decode().splitlines():
+    for ref in _lines(root, "for-each-ref", "--format=%(refname)", *kinds):
         if not _held(root, ref) <= ours:
             raise ValueError(
-                f"{ref}: it has a start record that HEAD doesn't, so merge it first"
+                f"{_printed(ref)}: it has a start record that HEAD doesn't, so merge "
+                "it first"
             )
 
 
@@ -307,8 +333,8 @@ def _stashed(root: Path) -> None:
         for tree in (commit, *parents[1:]):
             if lost := _lost(root, tree):
                 raise ValueError(
-                    f"stash@{{{number}}}: its start record {lost[0]} isn't on disk here, "
-                    "byte for byte, so bring it back first "
+                    f"stash@{{{number}}}: its start record {_printed(lost[0])} isn't "
+                    "on disk here, byte for byte, so bring it back first "
                     f"(git stash apply stash@{{{number}}})"
                 )
 
@@ -318,25 +344,33 @@ def _stashes(root: Path) -> list[list[str]]:
 
     Without a word, Git leaves out an entry whose commit or line in the log is lost,
     and every entry when the ref is. So the list must have an entry for each line of
-    the log, and start with the ref's."""
+    the log, and start with the ref's. A ref's file must name an entry, and the log
+    must end with a whole line: a power cut can leave either otherwise, with no line
+    to count (#457)."""
     ref = "refs/stash"
     newest = _commits(root, "for-each-ref", "--format=%(objectname) %(parent)", ref)
     listed = _commits(root, "rev-list", "-g", "--parents", ref) if newest else []
     whole = not listed or listed[0] == newest[0]
-    log = os.fsdecode(_git(root, "rev-parse", "--git-path", f"logs/{ref}"))
+    whole = whole and (bool(newest) or not _git_path(root, ref).is_file())
     # There is no such file without a stash, or when the refs aren't kept as files.
     with suppress(FileNotFoundError):
-        lines = (root / log.rstrip("\n")).read_bytes().count(b"\n")
-        whole = whole and lines == len(listed)
+        *lines, rest = _git_path(root, f"logs/{ref}").read_bytes().split(b"\n")
+        whole = whole and not rest and len(lines) == len(listed)
     if not whole:
         raise ValueError(f"{ref}: Git can't read all of its entries")
     # The ref outlives an emptied log, and still leads to its newest entry.
     return listed or newest
 
 
+def _git_path(root: Path, name: str) -> Path:
+    """Where Git keeps its file `name`, which all worktrees share for a stash."""
+    path = _git(root, "rev-parse", "--git-path", name)
+    return root / os.fsdecode(path).removesuffix("\n")
+
+
 def _commits(root: Path, *args: str) -> list[list[str]]:
     """The commits on each line that a Git command prints."""
-    return [line.split() for line in _git(root, *args).decode().splitlines()]
+    return [line.split() for line in _lines(root, *args)]
 
 
 def _lost(root: Path, tree: str) -> list[str]:
@@ -361,7 +395,8 @@ def _is_blob(raw: bytes, blob: str) -> bool:
 
 def _in_worktrees(root: Path) -> None:
     """Refuse a start record that another worktree has and this checkout's disk
-    doesn't, and a folder or a file there that can't be read.
+    doesn't, and a folder or a file there that can't be read. Any other file there is
+    refused too, but only one that can't be a record is called one to delete.
 
     Only a folder that isn't there is passed over, whatever Git calls the worktree:
     one that it can't read is `prunable` too."""
@@ -372,11 +407,19 @@ def _in_worktrees(root: Path) -> None:
         other = Path(path)
         for name in _others(root, other):
             place = (STARTS / name).as_posix()
-            if _there(other, place) != read_below(root.resolve(), place):
+            raw = _there(other, place)
+            if raw == read_below(root.resolve(), place):
+                continue
+            if _NAME.fullmatch(name) is None and _parsed(raw) is None:
                 raise ValueError(
-                    f"worktree {other}: its start record {place} isn't on disk here, "
-                    "byte for byte, so bring it here first"
+                    f"worktree {other}: {_printed(place)} is no start record, and its "
+                    "folder holds nothing but start records, so this file can be "
+                    "deleted there"
                 )
+            raise ValueError(
+                f"worktree {other}: its start record {_printed(place)} isn't on disk "
+                "here, byte for byte, so bring it here first"
+            )
 
 
 def _others(root: Path, other: Path) -> list[str]:
@@ -396,7 +439,7 @@ def _there(other: Path, place: str) -> bytes:
     raw = read_below(other.resolve(), place)
     if isinstance(raw, bytes):
         return raw
-    raise ValueError(f"worktree {other}: its {place} can't be read")
+    raise ValueError(f"worktree {other}: its {_printed(place)} can't be read")
 
 
 def _shown(root: Path, out: Path) -> None:

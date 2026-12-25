@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import flags
 import freeze
@@ -42,6 +42,7 @@ from aqa_core.model_costs import CostRecord
 from aqa_core.model_roles import RoutedModel
 from aqa_core.project import SpecError
 from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
+from aqa_runner.bound_secrets import PREFIX
 from aqa_runner.chat_client import ChatClient, ClientFactory
 from aqa_runner.heal import Healing
 from aqa_runner.locator_generation import register_identity_engine
@@ -62,6 +63,10 @@ from run_inputs import Selection
 from run_report import Json, Money, Progress, Record, Setting, Start, Why, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
 from starts import StartRecord
+
+# The largest `--max-usd`, far above any run's worst case. It catches a slip in the
+# typing, and allows no spending (ADR-0015's #457 amendment).
+MAX_USD: Final = 1000
 
 # What builds one run's healer, once the run has its record.
 type HealFactory = Callable[[Spending], Healing]
@@ -97,11 +102,11 @@ def keyed(key: str, client: ClientFactory) -> ClientFactory:
     one. Building doesn't await, so no process can start meanwhile and inherit it."""
 
     def build(model: RoutedModel, effort: Effort | None) -> ChatClient:
-        os.environ[KEY_VARIABLE] = key
         try:
+            os.environ[KEY_VARIABLE] = key
             return client(model, effort)
         finally:
-            del os.environ[KEY_VARIABLE]
+            os.environ.pop(KEY_VARIABLE, None)
 
     return build
 
@@ -416,7 +421,7 @@ def _typed(_: asyncio.AbstractEventLoop, report: dict[str, Any]) -> None:
     print(f"error in a background task: {name}", file=sys.stderr)
 
 
-def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
+def _prepare(args: argparse.Namespace, tools: Tools, key: str) -> Run:
     """Every input admitted before anything changes, or a refusal: one of our
     ValueErrors, or an error whose type alone is shown. An unusable test secret
     comes last of what every run refuses, since it has an exit code of its own."""
@@ -439,6 +444,12 @@ def _prepare(args: argparse.Namespace, tools: Tools) -> Run:
         run_inputs.rehearse(selection)
     setting = Setting(tools.machine(), freeze.committed(root), args.rerun_reason)
     runs = run_inputs.strict_runs(selection, stack)
+    # `bound_secrets` looks for such a value in the environment, which `key` has left.
+    if run_inputs.scan_of(runs).spells(key):
+        raise UnusableSecretError(
+            f"{PREFIX}*: a test secret's value is in {KEY_VARIABLE} too, and Docker, "
+            "git and Playwright's driver inherit the test secrets"
+        )
     hashes = run_inputs.hashes(root, runs)
     plan = run_report.plan_document(selection, start, money, hashes, setting)
     run = Run(root, out, selection, runs, start, money, plan, tools)
@@ -604,12 +615,15 @@ def _split(text: str) -> str:
 
 
 def _amount(text: str) -> Decimal:
-    """An amount in dollars. An infinite one would switch the limit off."""
+    """An amount in dollars, up to `MAX_USD`. An infinite one would switch the limit
+    off, and a huge one can't be printed."""
     with suppress(InvalidOperation):
         amount = Decimal(text)
-        if amount.is_finite():
+        if amount.is_finite() and amount <= MAX_USD:
             return amount
-    raise argparse.ArgumentTypeError("must be an amount in US dollars, such as 5")
+    raise argparse.ArgumentTypeError(
+        f"must be an amount in US dollars, such as 5, and at most {MAX_USD}"
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -674,14 +688,14 @@ def main(
     )
     try:
         with ExitStack() as args.held:  # `--out`'s lock, once it is taken
-            return _main(args, tools)
+            return _main(args, tools, key)
     finally:
         os.environ[KEY_VARIABLE] = key
 
 
-def _main(args: argparse.Namespace, tools: Tools) -> int:
+def _main(args: argparse.Namespace, tools: Tools, key: str) -> int:
     try:
-        run = _prepare(args, tools)
+        run = _prepare(args, tools, key)
     except (
         ValueError,
         flags.FlagError,
