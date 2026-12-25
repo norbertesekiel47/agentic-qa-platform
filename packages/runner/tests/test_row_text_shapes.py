@@ -297,6 +297,9 @@ FLAT: Final[dict[str, Later]] = {
         HEAD.replace("<tr>", '<tr class="of-NAME">'), LINE, TABLE, "Alice", "Bob", "Cid"
     ),
     "a-first-table-head-with-no-orders": owed(HEAD, LINE, TABLE, "Bob", "Alice"),
+    "a-name-in-a-plain-row-under-each-table-head": owed(
+        "<tr><th>Orders</th></tr><tr><td>NAME</td></tr>", LINE, TABLE, "Alice", "Bob"
+    ),
     "a-table-head-over-rows-with-heads": owed(
         HEAD, "<tr><th>THING</th><td>BUTTON</td></tr>", TABLE, "Alice", "Bob"
     ),

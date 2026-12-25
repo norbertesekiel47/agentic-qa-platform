@@ -230,9 +230,11 @@ _WORDS = re.compile(r"\w+")
 #     row, or the other way round. A note before a list and one after it don't;
 #   - two or more headings of one level, terms, or table heads and rows with
 #     one, with anything between two of them, whatever their classes: one can
-#     be there for a group that has no rows. It is asked of those that aren't
-#     rows, and again of them all, as a group's heading may hold a button like
-#     its things' own. The element's own row is never a name;
+#     be there for a group that has no rows. A table's plain rows are names
+#     along with its heads, since one of them may say whose the group is. It is
+#     asked of those that aren't rows, and again of every heading, as a group's
+#     may hold a button like its things' own. The element's own row is never a
+#     name;
 #   - in the nearest list, the first ancestor with two rows or more, each row
 #     of another tag or class than the element's own, such as the row that a
 #     row of details is under.
@@ -295,8 +297,9 @@ _AROUND = f"""(element) => {{
             same.at(-1).place - same[0].place >= same.length;
         const those = (some, are) => [...Map.groupBy(some, (each) => alike(each.child)).values()]
             .filter(are).flat().map((each) => each.child);
-        const names = new Set([...those(others, turns),
-            ...those(titled(others), apart), ...those(titled(items), apart)]);
+        const names = new Set([
+            ...those(others, (same) => turns(same) || apart(titled(same))),
+            ...those(titled(items), apart)]);
         if (!listed && rows.length > 1) {{
             listed = true;
             const own = kind(rows.find((row) => row.contains(element)));
