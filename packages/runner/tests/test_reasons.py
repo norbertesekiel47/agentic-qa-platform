@@ -430,6 +430,12 @@ SUBJECT = "this check's subject"
             "action",
             "the page repeats this element too often to tell its copies apart",
         ),
+        (
+            "too_much_to_check",
+            None,
+            "action",
+            "the page holds too much around this element to check it for copies",
+        ),
     ],
 )
 def test_a_binding_refusal_is_fixed_text_naming_its_contract(
@@ -443,6 +449,7 @@ def test_a_binding_refusal_is_fixed_text_naming_its_contract(
         "not_leaf",
         "unlisted_copies",
         "too_many",
+        "too_much_to_check",
     ],
     contract: Contract | None,
     use: Use,
