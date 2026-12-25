@@ -296,6 +296,17 @@ def test_copy_and_child_bounds_refuse_rather_than_pick(
     in_session(scenario)
 
 
+def test_a_custom_element_beside_one_of_another_class_is_a_copy_itself() -> None:
+    async def scenario(session: BrowserSession) -> None:
+        await put(
+            session,
+            '<main><x-item class="a"></x-item><x-item class="b"></x-item></main>',
+        )
+        assert await verdict(session, "x-item", None) == Refused("unlisted_copies")
+
+    in_session(scenario)
+
+
 def test_a_listed_subject_does_not_consult_the_copy_detector() -> None:
     async def scenario(session: BrowserSession) -> None:
         html = (
@@ -786,9 +797,10 @@ def test_past_a_million_reads_the_check_says_so_unless_it_found_a_copy(
 
 
 # Asks the engine for `window.offered`'s copies in the page's own world, whose
-# natives count what they hand out: one for each ancestor and each child, a class
-# list's characters when it is gone through, and one for each thousand characters
-# of a tag. The engine looks its natives up on first use, so it gets these.
+# natives count what they hand out: one for each ancestor and each child, one for
+# each hundred characters of a tag, and a class list's characters when it is asked
+# for, since a page with no doctype can have it split into names then. The engine
+# looks its natives up on first use, so it gets these.
 COUNTED = """(source) => {
     let read = 0;
     const natively = (type, name, seen) => {
@@ -797,31 +809,28 @@ COUNTED = """(source) => {
             ...own, get() { return seen(own.get.call(this)); },
         });
     };
-    const watched = (list, note) => new Proxy(list, { get: (target, key) => {
-        note(key);
+    natively(Node, "parentElement", (above) => { read += 1; return above; });
+    natively(Element, "children", (all) => new Proxy(all, { get: (target, key) => {
+        if (/^[0-9]+$/.test(String(key))) read += 1;
         const value = Reflect.get(target, key, target);
         return typeof value === "function" && key !== Symbol.iterator
             ? value.bind(target) : value;
-    } });
-    natively(Node, "parentElement", (above) => { read += 1; return above; });
-    natively(Element, "children", (all) => watched(all, (key) => {
-        if (/^[0-9]+$/.test(String(key))) read += 1;
-    }));
-    natively(Element, "classList", (names) => watched(names, (key) => {
-        if (key === Symbol.iterator) read += names.value.length;
-    }));
+    } }));
+    natively(Element, "classList", (names) => { read += names.value.length; return names; });
     natively(Element, "localName", (tag) => {
-        read += Math.floor(tag.length / 1000); return tag;
+        read += Math.floor(tag.length / 100); return tag;
     });
     (0, eval)(source).queryAll(window.offered, "copies");
     return read;
 }"""
 
 
-async def counted(session: BrowserSession, build: str) -> int:
+async def counted(
+    session: BrowserSession, build: str, doctype: str = "<!doctype html>"
+) -> int:
     """What the check reads on the page `build` makes, whose `offered` is the
     element asked about. The page isn't drawn, which the check never asks."""
-    await put(session, "<!doctype html><body hidden></body>")
+    await put(session, f"{doctype}<body hidden></body>")
     await session.page.evaluate(build)
     read: int = await session.page.evaluate(COUNTED, SCRIPT)
     return read
@@ -839,6 +848,23 @@ def test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list() -> None:
     by_hand = 4 + (1 + 3 + 2 * 2) + len("first" + "second" + "third")
 
     assert in_session(lambda session: counted(session, build)) == by_hand
+
+
+def test_with_no_doctype_a_class_list_past_the_limit_is_never_asked_for() -> None:
+    # Chromium splits the attribute again there, when the list is asked for.
+    build = """() => {
+        document.body.innerHTML = '<main><div><x-item><span></span></x-item></div>' +
+            '<div class="second"><x-item><span></span></x-item></div></main>';
+        window.offered = document.querySelector("span");
+        document.querySelector("div").className = "Aa ".repeat(400000);
+    }"""
+
+    async def scenario(session: BrowserSession) -> tuple[str, int]:
+        read = await counted(session, build, doctype="")
+        return await session.page.evaluate("document.compatMode"), read
+
+    # The span's three ancestors, the first branch's child and the two branches.
+    assert in_session(scenario) == ("BackCompat", 3 + 1 + 2)
 
 
 @pytest.mark.parametrize(
@@ -872,7 +898,27 @@ def test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list() -> None:
         ),
         pytest.param(
             """() => {
-                const long = "b".repeat(4999), tag = (end) => document.createElement(long + end);
+                const names = "u-v ".repeat(25000);
+                let at = document.body;
+                for (let level = 0; level < 15; level++) {
+                    const tag = level === 14 ? "x-item" : "div";
+                    const like = Array.from({ length: 64 }, () => {
+                        const e = document.createElement(tag);
+                        e.setAttributeNS("urn:decoy", "class", "");
+                        e.className = names;
+                        return e;
+                    });
+                    at.append(...like);
+                    at = like[0];
+                }
+                if (at.getAttribute("class") !== "" || at.classList.length !== 1) throw at;
+                window.offered = at.appendChild(document.createElement("span"));
+            }""",
+            id="the-same-behind-an-empty-class-in-another-namespace",
+        ),
+        pytest.param(
+            """() => {
+                const long = "b".repeat(799), tag = (end) => document.createElement(long + end);
                 document.body.innerHTML = '<main><div class="first"><x-item></x-item></div>' +
                     '<div class="second"><x-item></x-item></div></main>';
                 const [own, other] = document.querySelectorAll("x-item");
@@ -880,7 +926,7 @@ def test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list() -> None:
                 const unlike = [tag("b"), tag("c")];
                 for (let i = 0; i < 200000; i++) other.append(unlike[i % 2].cloneNode());
             }""",
-            id="200000-tags-of-5000-characters",
+            id="200000-tags-of-800-characters",
         ),
         pytest.param(
             """() => {
