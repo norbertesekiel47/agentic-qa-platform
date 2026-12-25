@@ -83,10 +83,10 @@ def test_a_fast_mirror_is_kept(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "::warning::" not in result.stdout
     # Reading the lists from a cold disk can take 10 seconds, so the limit starts
-    # after it and times the mirror alone.
-    assert [call[0] for call in calls] == ["apt-cache", "timeout"]
-    # Stopping a download can't interrupt dpkg; stopping an install could.
-    assert "--download-only" in calls[1]
+    # after it and times the mirror alone. Stopping a download can't interrupt
+    # dpkg; stopping an install could.
+    fetch = "apt-get install -y --download-only fonts-wqy-zenhei"
+    assert calls == [["apt-cache", "gencaches"], ["timeout", "10", *fetch.split()]]
 
 
 @pytest.mark.parametrize("fetch", [124, 100], ids=["too-slow", "apt-fails"])
@@ -149,7 +149,9 @@ def test_only_the_nearest_mirror_leaves_the_list(tmp_path: Path, nearest: str) -
 
 def test_the_mirror_is_tried_before_a_time_limited_install() -> None:
     names = step_names()
+    limit = step(INSTALL)["timeout-minutes"]
 
     assert SKIP in names
     assert names.index(SKIP) < names.index(INSTALL)
-    assert step(INSTALL)["timeout-minutes"] < shard_job()["timeout-minutes"]
+    assert limit == 3
+    assert limit < shard_job()["timeout-minutes"]
