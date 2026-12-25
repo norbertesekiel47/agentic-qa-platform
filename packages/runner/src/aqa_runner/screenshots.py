@@ -953,7 +953,7 @@ async def _render(
                 "the snapshot's fields, frames, options and editable elements "
                 "don't match its render's"
             )
-        await _require_walked(page)
+        unwalked = await _unwalked(page)
         # What the render's parser and fields made of the scrubbed text: text
         # an element splits, which its text joins, or a newline a text field
         # takes out, can join a value. A NUL it drops is a gap, which the
@@ -978,6 +978,12 @@ async def _render(
             async with _devtools(page) as devtools:
                 read = await _text_read(page, devtools)
             await asyncio.to_thread(_require_clean, *read, session.redactor)
+        # An SVG's own animation can still draw one of these, and a shadow
+        # root's sheet beats any style that would hide it. The text check reads
+        # them first. Innermost first, since emptying a document takes the
+        # frames in it out.
+        for frame in reversed(unwalked):
+            await frame.evaluate(EMPTY)
         # In CSS pixels, as the live page's capture is.
         png = await page.screenshot(
             type="png", animations="disabled", caret="hide", scale="css"
@@ -998,13 +1004,12 @@ async def _render(
         await context.close()
 
 
-async def _require_walked(page: Page) -> None:
-    """Withholds the picture of a render that draws a document RESTORE didn't
-    walk, whatever element holds it, and empties each that isn't drawn: an
-    SVG's own animation can still draw it later, and a shadow root's sheet
-    beats any style that would hide it. The browser lists every document's
-    frame, each after the one around it. An error here withholds the picture
-    too, as any of the render's does."""
+async def _unwalked(page: Page) -> list[Frame]:
+    """The render's frames whose documents RESTORE didn't walk, whatever
+    element holds each, when it draws none of them: otherwise its picture is
+    withheld. The browser lists every document's frame, each after the one
+    around it. An error here withholds the picture too, as any of the render's
+    does."""
     # Not by `child_frames`, which keep the frames that are gone.
     drawn: dict[Frame | None, bool] = {page.main_frame: True}
     unwalked: list[Frame] = []
@@ -1020,9 +1025,7 @@ async def _require_walked(page: Page) -> None:
                 "the render shows a document that wasn't scrubbed"
             )
         unwalked.append(frame)
-    # Innermost first, since emptying a document takes the frames in it out.
-    for frame in reversed(unwalked):
-        await frame.evaluate(EMPTY)
+    return unwalked
 
 
 async def _answer(parts: _Parts, route: Route) -> None:
