@@ -9,7 +9,7 @@ The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.m
 | `apps/<app>/` | Vendored third-party apps, with our flag plumbing, `/test-api/*` routes and planted changes (see each app's README) | No: gitleaks only (ADR-0021) |
 | `apps/<app>/qa/` | That app's specs, their dry compile review (`REVIEW.md`), and the scripts `aqa explore` compiled from them (`.compiled/`) | No (inside `apps/`), so review them by hand |
 | `harness/` | Our Python harness, a uv workspace member (ADR-0027). `toggle_checks.py` and `medusa_session.py` run in the checks image (`checks.Dockerfile`, `checks-requirements.txt`, `chromium-seccomp.json`) | Yes |
-| `overlays/` | The six ablation configurations that `run.py --overlay` takes (*Overlays*, below) | Yes |
+| `overlays/` | The eight ablation configurations (*Overlays*, below): six that `run.py --overlay` takes, and two that `verified.py --overlay` does | Yes |
 | `manifest.v1.json` | Ground truth, keyed by case ID (format: DATA_MODEL.md §8) | Yes |
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
 | `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
@@ -41,6 +41,7 @@ uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scrat
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
 uv run python bench/harness/flake.py <app> --out .scratch/<new dir> [--diagnostic [--repeat N] [--spec <id> ...]]   # flake, replay time and the $0 strict replay cost on the clean app, with no model call (Flake and replay time, below)
+uv run python bench/harness/verified.py <app> --max-usd USD --out .scratch/<new dir> [--overlay NAME]   # the app's twins in verified mode, scored, under a limit of their own; it makes paid model calls (The twins, in verified mode, below)
 
 uv run python bench/harness/pilot.py <app> --out .scratch/<new dir> [--spec <id> ...] [--repeat 3] [--compiled-dir DIR] [--patches DIR]
 uv run python bench/harness/pilot.py conduit --spec login --spec read-article --spec post-comment --spec favorite-article --spec publish-article --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the five pilot specs' committed scripts and the hand-written benign patches
@@ -181,7 +182,7 @@ An expectation that no check can prove stops its whole spec from compiling, so t
   - *medusa-bug-028:* `order-history` reads the order's items and the look of its status, and the customer ends on a page that says the order doesn't exist. So those two checks end neither passed nor failed.
   - *medusa-bug-031:* `search-products` reads the drawer's list of results and the look of one of them, and the drawer never gets a list. So both checks end neither passed nor failed, and only the uncaught error tells.
   - *The ceilings:* the exact-match rate can reach 33 of 40 on the test split, 21 of 26 for Medusa and 12 of 14 for Conduit, at most. Detection doesn't change, because under each of the seven another check fails or an invariant is violated.
-- **Three controls our runner couldn't click when the flows were written** stay in them, all Medusa's: the store's sort list, the button that removes an item from the cart, and a country in the menu's list. The sort list's radios are `display: none`, and a click on such a radio stays refused (ADR-0025's #409 amendment): #463 tracks it. The remove buttons have no name and are the same in every row, so until #434 explore had no way to say which row's it meant. Now it can find one by the row that holds the spec's own words, and a strict replay presses the same one or drifts, but for the cases that SECURITY.md §4 lists (ADR-0025's #434 amendment). That was tested on pages of our own, and not on Medusa's cart. A country sits 17 levels deep in the page, and until #464 the runner refused anything deeper than 16 as if the page repeated it. That limit is gone, and one on the work of the check took its place (ADR-0025's #464 amendment). Nobody has run it on Medusa's own menu yet. The results say whether the runner could click them by then. The product options were one too, until #409 let a click go through a hidden radio's own label. No agent has run on Medusa yet: this comes from its markup, tried with the runner's own code on a copy, or for the countries on the running app.
+- **Three controls our runner couldn't click when the flows were written** stay in them, all Medusa's: the store's sort list, the button that removes an item from the cart, and a country in the menu's list. The sort list's radios are `display: none`, and a click on such a radio stays refused (ADR-0025's #409 amendment). Since #463 a click that is refused on an option's row means the option's label, which is found by its `for` (ADR-0025's #463 amendment). That was tested on a page of our own with rows like the list's, and not on Medusa's. The remove buttons have no name and are the same in every row, so until #434 explore had no way to say which row's it meant. Now it can find one by the row that holds the spec's own words, and a strict replay presses the same one or drifts, but for the cases that SECURITY.md §4 lists (ADR-0025's #434 amendment). That was tested on pages of our own, and not on Medusa's cart. A country sits 17 levels deep in the page, and until #464 the runner refused anything deeper than 16 as if the page repeated it. That limit is gone, and one on the work of the check took its place (ADR-0025's #464 amendment). Nobody has run it on Medusa's own menu yet. The results say whether the runner could click them by then. The product options were one too, until #409 let a click go through a hidden radio's own label. No agent has run on Medusa yet: this comes from its markup, tried with the runner's own code on a copy, or for the countries on the running app.
 - **One field our runner couldn't fill** until #458 stays in `manage-addresses`: the empty Postal code field of Medusa's Add address dialog, whose floating label covers its center. A fill now needs four free points of eight around the center, and this label leaves seven (ADR-0025's #458 amendment). That was tested on a page of our own with the same layout, and not on Medusa.
 
 ### Flows left out
@@ -218,7 +219,7 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
   - a test secret that can't be used (exit 12), once nothing else here is wrong. It isn't set or is too short, its value is in another variable too, or Playwright would log it (`DEBUG`, `DEBUGP`). One whose value is the provider key's, or a part of it, is refused as well (*The key*, below).
 - **Order.** It builds the images once, then switches to the clean app and to each selected case, in case-ID order. Under each, every selected spec runs once, in spec-ID order. There is one switch for each, and none between specs or for a repeat. Before it switches a case on, it checks that the next run fits the limit and that the source hasn't changed. A dev run never switches a test-split case, and a test run never a dev one.
 - **Each run is one `aqa run` of one spec,** with a Playwright driver and a healer of its own, built from the config values that `aqa run` reads. Its record goes where `aqa run` puts it, `apps/<app>/qa/.aqa/runs/`, which git ignores. The records may hold page text and stay private.
-- **Twins.** A spec with a `visual: model` expectation never runs, since `aqa run` refuses it. The command finds the twins in the spec files, lists them in the plan, and names them to the scorer, which leaves their rows out.
+- **Twins.** A spec with a `visual: model` expectation never runs, since `aqa run` refuses it. The command finds the twins in the spec files, lists them in the plan, and names them to the scorer, which leaves their rows out. `verified.py` runs them, on its own and under its own limit (*The twins, in verified mode*, below).
 - **Narrowing.** `--case` and `--spec`, both repeatable, narrow a dev run. The clean app still runs, for the selected specs. The plan and the report are then marked `partial`, whatever was named, and the report holds each pair's score but no app-level records.
 - **The repeat.** A run that gave no answer (TESTING.md §5, *How a finished run scores*) is run once more, after its reset hook like any run. An answered run is never repeated, and both runs are kept. Two unanswered runs on the clean app stop the command before any case is switched on. Under a case it goes on, and the pair is scored.
 - **Money.** `--max-usd` is the limit for the whole run, whatever number of commands make it. No run starts, a repeat included, unless the money spent so far plus one whole `heal_model_usd` fits in it, and otherwise the command stops. The run can then be resumed with a larger limit. Two more figures are printed and recorded before the first Docker call, and refuse nothing:
@@ -253,35 +254,38 @@ A pair's score has a `kind`: `bug`, `benign`, `unscored`, `unanswered`, `clean`,
 
 ### Overlays
 
-An ablation is a dev run with one thing changed in the app's heal config. `--overlay NAME` lays one committed file, `overlays/<name>.yaml`, over `apps/<app>/qa/config.yaml` in memory (#393; ADR-0007's 2026-12-24 amendment on overlays has the choices and what was turned down):
+An ablation is a dev run with one thing changed: in the app's heal config for `run.py`, or the verifier's model for `verified.py` (*The twins, in verified mode*, below). `--overlay NAME` lays one committed file, `overlays/<name>.yaml`, over `apps/<app>/qa/config.yaml` in memory (#393 and #485; ADR-0007's 2026-12-24 amendment on overlays and its 2026-12-25 one have the choices and what was turned down):
 
 ```bash
 uv run python bench/harness/run.py conduit --split dev --max-usd USD --out .scratch/<new dir> --overlay healer-haiku
+uv run python bench/harness/verified.py conduit --max-usd USD --out .scratch/<new dir> --overlay verifier-haiku
 ```
 
-| Overlay | Its one value |
-|---|---|
-| `tree-only` | `heal.perception`: `tree_only` |
-| `vision-only` | `heal.perception`: `vision_only` |
-| `healer-haiku` | `roles.healer.model`: `claude-haiku-4-5` |
-| `healer-opus` | `roles.healer.model`: `claude-opus-5-5` |
-| `vision-fallback-haiku` | `roles.vision_fallback.model`: `claude-haiku-4-5` |
-| `vision-fallback-opus` | `roles.vision_fallback.model`: `claude-opus-5-5` |
+| Overlay | Its one value | The command that takes it |
+|---|---|---|
+| `tree-only` | `heal.perception`: `tree_only` | `run.py` |
+| `vision-only` | `heal.perception`: `vision_only` | `run.py` |
+| `healer-haiku` | `roles.healer.model`: `claude-haiku-4-5` | `run.py` |
+| `healer-opus` | `roles.healer.model`: `claude-opus-5-5` | `run.py` |
+| `vision-fallback-haiku` | `roles.vision_fallback.model`: `claude-haiku-4-5` | `run.py` |
+| `vision-fallback-opus` | `roles.vision_fallback.model`: `claude-opus-5-5` | `run.py` |
+| `verifier-haiku` | `roles.verifier.model`: `claude-haiku-4-5` | `verified.py` |
+| `verifier-opus` | `roles.verifier.model`: `claude-opus-5-5` | `verified.py` |
 
-- **What a file may set** is a closed list: the three keys in the table, nested as the config nests them. No overlay sets a provider, a fallback, an effort, a budget, a price or another role. All that a file doesn't name stays as the app's config has it.
-- **The config file is never written,** and it is read once. So the plan and every run's healer have the same config, whatever happens to the file meanwhile.
-- **The limits don't move.** One run's budget is still the committed `heal_model_usd`, and the command still needs `--max-usd`. Each response is priced at the rates of the model that gave it: those of a `models:` entry in the app's config or, without one, the pinned price map's. Neither app has such an entry and no overlay can add one, so a dearer model reaches both limits in fewer calls.
-- **One configuration** is one `run.py` command for each app, with the same overlay, and then one `results.py write` over their folders. The baseline is the same without the option. Make every run that you want at one commit before the first `write`, since its two new files make the tree dirty.
-- **The name is shown** in the line that the command prints before the first run (`conduit, dev split, overlay healer-haiku, ...`), and it is in the plan, the report and the results file.
-- **It works with** `--case`, `--spec`, `--root` and `--resume`, and never on the test split, which runs on the committed config alone.
+- **What a file may set** is a closed list: the four keys in the table, nested as the config nests them. No overlay sets a provider, a fallback, an effort, a budget, a price or another role. All that a file doesn't name stays as the app's config has it.
+- **The config file is never written,** and it is read once. So the plan and every run's healer, or its verifier, have the same config, whatever happens to the file meanwhile.
+- **The limits don't move.** One run's budget is still the committed `heal_model_usd`, or `verified_model_usd` for `verified.py`, and each command still needs `--max-usd`. Each response is priced at the rates of the model that gave it: those of a `models:` entry in the app's config or, without one, the pinned price map's. Neither app has such an entry and no overlay can add one, so a dearer model reaches both limits in fewer calls.
+- **One configuration** of a heal is one `run.py` command for each app, with the same overlay, and then one `results.py write` over their folders. The baseline is the same without the option. Make every run that you want at one commit before the first `write`, since its two new files make the tree dirty. One configuration of the verifier is one `verified.py` command, and no results file takes its report yet (#486).
+- **The name is shown** in the line that the command prints before the first run (`conduit, dev split, overlay healer-haiku, ...` or `conduit, verified, overlay verifier-haiku, ...`), and it is in the plan and the report, and in the results file of a `run.py` configuration.
+- **In `run.py` it works with** `--case`, `--spec`, `--root` and `--resume`, and never on the test split, which runs on the committed config alone. `verified.py` has none of these options, and no split to choose.
 
 **Refusals.** Each is exit 2, before the first Docker call, and leaves no `--out`, or a resumed one as it was. None repeats what you typed or what a file holds. In this order:
-1. A name other than the six, an empty one and a path among them. The names are a constant in `harness/overlays.py`, so nothing that you type is ever made into a path.
+1. A name other than the eight, an empty one and a path among them. The names are a constant in `harness/overlays.py`, so nothing that you type is ever made into a path.
 2. A file that is missing or can't be read, that is a link or behind a linked folder, or that isn't a regular file.
 3. A file that isn't an overlay: not UTF-8, refused by the config's own parser (a key twice, an alias, a tag), with any key outside the list or a listed key written flat (`heal.perception: tree_only`), with a value that the config wouldn't take, or with no value at all.
 4. A model that its role can't use: not in the price map, another provider's, or without what the role needs.
 5. A value that the app's config has already, so that the run would be a baseline by another name.
-6. A model for a role that no heal calls under the run's `heal.perception`, such as the healer's under `vision_only`.
+6. A value that doesn't count in the command's runs. In `run.py`, that is a model for a role that no heal calls under the run's `heal.perception`: the healer's under `vision_only`, for example, and the verifier's under any. In `verified.py`, it is every value but the verifier's model, so it refuses each of the six heal overlays.
 
 The last three hold for each value, so one that counts doesn't excuse one that doesn't. The message names the file and the key.
 
@@ -519,7 +523,7 @@ The Markdown is made from the JSON alone. `results.py table` writes it again, ov
 | `starts` | On the test split, every start record for this manifest version, whole, so a run that stopped or was repeated shows. On dev, null |
 | `figures` | `total` and `by_app`: `detected`, `exact_match`, `invariants_only`, `heal_accuracy`, `false_positives`, `off_target` and `median_heal_cost`. `by_category`: the first three for each of the six categories. `median_heal_cost` leaves out the runs that a stop cut short. `flake`, `replay_time` and `strict_replay_cost` come from the flake reports, and without any each says "not measured" and `No flake report was given`:<br>`flake` has `pooled` and `incidence`, over the specs of every app together, and `broken` and `flaky`, lists of `app` and `spec`.<br>`replay_time` has `specs`, one entry for each designated spec: `app`, `spec`, `steps`, `ten_steps`, and `cold` and `back_to_back` apart. Each of these two has `samples`, `passed`, `outcomes`, and the `median` and the `slowest` of `seconds` and of `wall_seconds`.<br>`strict_replay_cost` has `usd` ("0"), `clients_built` (0) and `replays`, how many ran under the watch |
 | `flake_runs` | There only with flake reports. For each app: its flake run's `commands`, `machine` and `ended_at`, as in its report |
-| `verified` | #485's, for the checks that a model makes and their own cost |
+| `verified` | Not measured yet, for the checks that a model makes and their own cost. `verified.py` measures them (*The twins, in verified mode*, below), and `write` takes none of its reports until #486 |
 | `pairs` | Every pair, with its app, its run numbers and its score, as in the report |
 | `misses` | `bugs_not_detected`, `bugs_not_matched_exactly`, `changes_not_repaired`, `clean_app_findings` and `off_target_findings`. Each entry has `app`, `case`, `spec` and `run`; `expected`, the manifest row (null when there is none); and `given`, what the scored run said |
 | `repeated`, `unanswered`, `model_checked` | Listed apart: pairs run twice, with both `runs` and `outcomes`, where a run that a stop cut short is `stopped_while_running`; pairs with no row and no answer; and rows on twins. The last two are in no figure |
@@ -644,6 +648,71 @@ Each entry in `stops` has `after_run`, the number of the last finished replay (0
 | 130 | Interrupted, after the last replay included, up to the moment when the command has read the source for the last time and starts on its report. It wins over 3. A Ctrl-C after that moment is too late: the report keeps its figures and its `exit` |
 
 The app is left clean and used: no flag was ever on, and no switch follows the last replay.
+
+## The twins, in verified mode
+
+`verified.py` runs an app's twins, which `run.py` never runs, and scores them (#485; ADR-0015's #485 amendment has the counting rules and what was turned down). A twin is a copy of a spec whose visual expectation a model checks (`visual: model`). The report says how many of the twins' bugs that model caught, how often it saw one on the clean app, and what its calls cost. It makes a paid model call for each such check, up to `--max-usd` and one call's responses.
+
+```bash
+uv run python bench/harness/verified.py conduit --max-usd 5 --out .scratch/<new dir>
+```
+
+That is 6 planned runs with a worst case of 1.80 USD: Conduit's three twins once each on the clean app, and each once under its one case. No twin has a compiled script until #391, so until then the command is refused before any Docker call. Medusa has no twin, so it is always refused.
+
+Start it with `uv run` from the checkout's root, with relative paths. It reads the provider key from `ANTHROPIC_API_KEY` and each twin's test secret from its `AQA_SECRET_<NAME>` variable, as `run.py` does.
+
+- **Refusals.** Everything is read before the first Docker call and before `--out` exists, so a refusal (exit 2 or 12) changes nothing. Its message names a path, an ID, an option or a variable, and never quotes a file or a value. An error that isn't ours shows its type alone. In this order, it refuses:
+  1. a command that holds the provider key's value anywhere, any option but `--max-usd`, `--out` and `--overlay`, a `--max-usd` that isn't a finite amount or is above 1,000 USD, and no `ANTHROPIC_API_KEY`;
+  2. code that isn't this checkout's own, and an absolute path in the script's own path or in `--out`, as `flake.py` does (*Flake and replay time*, above);
+  3. a dirty source tree, judged as `flake.py` judges it, then what a clean `git status` can hide;
+  4. an `--out` that exists;
+  5. an app with no stack, or an invalid stack variable;
+  6. a roster, a QA project or a manifest that doesn't load, an app without a twin in the roster, and twins that break the rule below;
+  7. an `--overlay` that *Overlays*, above, says is refused;
+  8. a `--max-usd` below one run's `verified_model_usd`;
+  9. a Chromium that doesn't start with its sandbox on, and a twin that admission refuses, such as one with no compiled script. It is `aqa replay --mode verified`'s admission, with the pilot's rules on top (*Pilot acceptance*, below);
+  10. a test secret that can't be used (exit 12), once nothing else is wrong. One whose value is the provider key's, or a part of it, is refused as well.
+- **The twin rule** (ADR-0022's 2026-12-23 amendment). A twin runs under its own dev bugs alone. The command reads the whole manifest to check this, the test split's cases included, and names the IDs that break it. The cases that it runs come from the dev split alone.
+  - The roster's twins for the app are exactly its `visual: model` specs.
+  - The manifest and the roster pair the same cases and twins.
+  - Each such case is a dev bug, and each row on a twin is `expectation_violated`. A verified replay heals nothing, so a `drift_consistent` row could only be a miss.
+- **Order.** It builds the images once, switches to the clean app, and runs each twin once, in spec-ID order. Then it switches to each case that has a twin, in case-ID order, and runs that case's twins once. Then the app goes back to clean. Before it switches a case on, it checks that the next run fits the limit and that the source hasn't changed.
+- **Each run** is one verified replay of the twin's compiled script, after its reset hook. It has no healer, and a Playwright driver and a verifier of its own, built from the config values that `aqa replay --mode verified` reads. Its record goes to `apps/<app>/qa/.aqa/runs/`, which git ignores. The records may hold page text and stay private.
+- **Scoring** is `scoring.py`'s, as for `run.py`. A run that gave no answer is run once more, and the repeat is scored. Two of them are a miss under a case, and stop the command on the clean app. `inconclusive` is an answer: a miss under a case, and no finding on the clean app.
+- **Money.** `--max-usd` is this command's alone, and `run.py`'s spending isn't in it. No run starts, a repeat included, unless every priced response so far plus one whole `verified_model_usd` fits in it, and otherwise the command stops. The worst case is every planned run spending its whole budget, repeats aside. It is printed and recorded before the first Docker call, and refuses nothing. The total can pass the limit by one call's responses, because a run checks its budget before each call.
+- **A cost that isn't known** stops the command after the run, whose receipt is kept, and the run isn't repeated:
+  - `no_response`: a verifier call got no response. The provider may bill it, and nobody priced it. Look at the provider's own usage page before you start again. The run's `outcome` can be another one, since a more decisive ending hides this one there;
+  - `unplanned_call`: a priced response of a role, a mode or a model that the plan doesn't name;
+  - `unexpected`: the run's own document gives another cost than the responses that the command counted.
+- **The key** is out of the environment while the command runs, but for the moments when a model client is being built, as in `run.py` (*Benchmark run*, above).
+- **Nothing resumes.** A command that stopped leaves the app as it is and has no table. Start again with a new `--out`. No run has a time limit, and Ctrl-C ends one that hangs.
+
+**What the figures say, and what they don't:**
+- **They cover one app, one model and few cases.** With three cases the intervals are wide, so a difference between two models' tables can be chance.
+- **They stay apart.** No figure of `run.py`'s report or of a results file has a twin in it, and no results file takes this report yet (#486).
+- **There is no off-target figure,** because a twin runs under its own cases alone, and no heal accuracy, because nothing heals.
+- **The cost is every priced response of the command:** clean runs, repeats and runs that gave no answer included. It has no median and no interval. A try that the provider's SDK retried by itself is priced nowhere, so it isn't in it.
+- **Nothing counts verified runs.** One can be made again, and only the report that is handed on shows. Every report says so.
+
+Everything it writes is under `--out`, but for the run records. Each file is JSON with `schema_version: 1`, written once, and dollar amounts are strings. None of them, and nothing printed, holds a URL, error text, a reason, page text or anything that the verifier said. The command line is kept as you type it. Where `run.py`'s report has a field for the same thing, the name and the shape are the same.
+
+| File | Written | Holds |
+|---|---|---|
+| `plan.json` | Before the first Docker call | `kind`, always `verified`; the app, `split` (`dev`), commit and tree; `cases` and `specs`, each with its `selected` IDs; the hashes of the manifest and of each twin and its script; `models`, the verifier's as resolved; `overlay`, null without one; the price map's version; `money`: `verified_model_usd`, `planned_runs`, `worst_case_usd` and `max_usd`; and `machine` |
+| `runs/NNNN.json` | As the run ends, before anything else starts | The receipt, as *Benchmark run*, above, describes it. `switch_seconds` is always null and `proposed` always false |
+| `report.json` | At the end, or at a stop | The plan's fields; `runs`, every receipt; `unfinished`, the start mark and `calls` of a run under way at a stop; `pairs`, each with its run numbers and score; `table`; `spent_usd`, what the limit counted; `completed`; `stops`; `source_unchanged`; `switched_back_seconds`; `exit`; `commands`; `ended_at`; and `notes`, four fixed sentences on what the table can't say |
+
+`table` is null unless the command exits 0. It has `detected` and `exact_match` over the cases and `false_positives` over the clean runs, each a count and a total with its interval, then `cost_usd`, and `cost_by_run`, each run's number and cost.
+
+Each entry in `stops` has `after_run`, the number of the last run that has a receipt (0 for none), and `why`: `interrupted`, `spend_limit`, `clean_unanswered`, `switch_failed` (a failed image build included), `source_changed`, `no_response`, `unplanned_call` or `unexpected`. The last one also covers evidence that couldn't be written or that the scorer refused.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every planned run ended and was scored, the report is written, the source didn't change and the app is back to clean. A miss is a result, so it doesn't change this |
+| 2 | Refused before any Docker call. A command whose first line can't be printed, because its stdout is closed, ends so too, but its `--out` has the plan by then |
+| 3 | Stopped short, the source changed or couldn't be read at the end, the switch back to the clean app failed, or the report couldn't be written, which leaves no `report.json`. Once the report is written, a last line that can't be printed changes nothing |
+| 12 | A test secret can't be used, and nothing in exit 2's list was wrong. Also found before any Docker call |
+| 130 | Interrupted, up to the moment when the command has read the source for the last time and starts on its report. It wins over 3. A Ctrl-C after that moment is too late: the report keeps its table and its `exit` |
 
 ## Pilot acceptance
 

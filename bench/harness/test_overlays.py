@@ -28,6 +28,7 @@ import results
 import run
 import run_inputs
 import run_report
+import scoring
 import starts
 from aqa_core.config import Effort, ModelRole, ModelRoleName
 from aqa_core.model_costs import Usage
@@ -71,18 +72,25 @@ MATRIX = {
     "vision-fallback-haiku": ("roles.vision_fallback.model", "claude-haiku-4-5"),
     "vision-fallback-opus": ("roles.vision_fallback.model", "claude-opus-5-5"),
 }
+# The verifier's two, which `verified.py` alone takes (#485).
+VERIFIERS = {
+    "verifier-haiku": ("roles.verifier.model", "claude-haiku-4-5"),
+    "verifier-opus": ("roles.verifier.model", "claude-opus-5-5"),
+}
 UNKNOWN = (
-    "--overlay: not one of healer-haiku, healer-opus, tree-only, "
-    "vision-fallback-haiku, vision-fallback-opus, vision-only"
+    "--overlay: not one of healer-haiku, healer-opus, tree-only, verifier-haiku, "
+    "verifier-opus, vision-fallback-haiku, vision-fallback-opus, vision-only"
 )
 UNREAD = "can't be read as a plain file"
 UNFIT = (
-    "not an overlay: it sets one or more of heal.perception, roles.healer.model and "
-    "roles.vision_fallback.model, each to a value the config takes, and nothing else"
+    "not an overlay: it sets one or more of heal.perception, roles.healer.model, "
+    "roles.vision_fallback.model and roles.verifier.model, each to a value the config "
+    "takes, and nothing else"
 )
 UNUSABLE = "not a model that this role can use"
 UNCHANGED = "the app's config has this already, so it changes nothing"
 UNCALLED = "no heal calls this role under the run's heal.perception"
+UNVERIFIED = "a verified replay calls the verifier alone, so this changes nothing"
 DEV_ONLY = "only for the dev split"
 # The four refusals of the test split, each in words of its own.
 GUARDED = "--split test: --overlay: the test split runs on the committed config alone"
@@ -91,6 +99,7 @@ UNRECORDED = (
 )
 UNPUBLISHED = "overlay: a run of the test split has none"
 HEALER, VISION = "roles.healer.model", "roles.vision_fallback.model"
+VERIFIER = "roles.verifier.model"
 HAIKU, OPUS, SONNET = "claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-5-5"
 
 
@@ -104,14 +113,14 @@ def piece(key: str, value: object) -> Any:
 def lay(root: Path) -> None:
     """Every overlay's file below `root`, each with text that no refusal may show."""
     (root / FOLDER).mkdir(parents=True)
-    for name, (key, value) in MATRIX.items():
+    for name, (key, value) in (MATRIX | VERIFIERS).items():
         text = f"# fake-comment\n{json.dumps(piece(key, value))}\n"
         (root / FOLDER / f"{name}.yaml").write_text(text)
 
 
 def recorded(root: Path, name: str) -> dict[str, Any]:
     """The overlay `name` as a plan has it."""
-    key, value = MATRIX[name]
+    key, value = (MATRIX | VERIFIERS)[name]
     digest = sha256((root / FOLDER / f"{name}.yaml").read_bytes()).hexdigest()
     return {"name": name, "values": {key: value}, "hash": f"sha256:{digest}"}
 
@@ -170,17 +179,18 @@ class MatrixTests(unittest.TestCase):
     """The committed files, over both apps' committed configs."""
 
     def test_the_six_files_are_the_matrix_and_each_changes_one_value(self) -> None:
-        root = manifest.REPO_ROOT
+        root, every = manifest.REPO_ROOT, MATRIX | VERIFIERS
         found = {path.name for path in (root / FOLDER).iterdir()}
-        self.assertEqual(found, {f"{name}.yaml" for name in MATRIX})
-        self.assertEqual(overlays.NAMES, tuple(sorted(MATRIX)))
+        self.assertEqual(found, {f"{name}.yaml" for name in every})
+        self.assertEqual(overlays.NAMES, tuple(sorted(every)))
         for app in ("conduit", "medusa"):
             config = load_config(root / manifest.APPS / app / "qa" / "config.yaml")
-            for name, (key, value) in MATRIX.items():
+            for name, (key, value) in every.items():
                 with self.subTest(app, overlay=name):
                     overlay = overlays.read(root, name)
                     self.assertEqual(overlay._asdict(), recorded(root, name))
-                    laid = overlays.laid(config, overlay, "dev")
+                    mode: scoring.Mode = "verified" if name in VERIFIERS else "run"
+                    laid = overlays.laid(config, overlay, "dev", mode)
                     wanted = config.model_dump()
                     if key == "heal.perception":
                         wanted["heal"]["perception"] = value
@@ -449,7 +459,6 @@ class RefusalTests(OverlaidTestCase):
             "a fallback": f"roles: {{ healer: {{ model: {HAIKU}, fallback: {OPUS} }} }}",
             "an effort": f"roles: {{ healer: {{ model: {HAIKU}, effort: low }} }}",
             "the navigator": f"roles: {{ navigator: {{ model: {HAIKU} }} }}",
-            "the verifier": f"roles: {{ verifier: {{ model: {HAIKU} }} }}",
             "null": "heal: { perception: null }",
             "a null model": "roles: { healer: { model: } }",
             "an empty model": 'roles: { healer: { model: "" } }',
@@ -496,12 +505,43 @@ class RefusalTests(OverlaidTestCase):
         self.refuses("vision-fallback-opus", f"{VISION}: {UNCALLED}")
         self.bench.config["heal"] = {"perception": "vision_only"}
         self.refuses("healer-opus", f"{HEALER}: {UNCALLED}")
+        # No heal calls the verifier under any.
+        for perception in overlays.ROLES:
+            self.bench.config["heal"] = {"perception": perception}
+            for name in VERIFIERS:
+                self.refuses(name, f"{VERIFIER}: {UNCALLED}")
+        self.bench.config["heal"] = {"perception": "vision_only"}
         # The run's perception decides, which can be the overlay's own.
         text = (
             f"heal: {{ perception: hybrid }}\nroles: {{ healer: {{ model: {OPUS} }} }}"
         )
         self.write("healer-opus", text)
         self.assertEqual(self.command("--overlay", "healer-opus")[0], 0)
+
+    def test_a_verified_run_takes_the_verifiers_overlays_alone(self) -> None:
+        self.bench.save()
+        config = load_config(self.bench.qa() / "config.yaml")
+
+        def refused(name: str, said: str) -> None:
+            overlay = overlays.read(self.root, name)
+            with self.subTest(name), self.assertRaises(ValueError) as raised:
+                overlays.laid(config, overlay, "dev", "verified")
+            self.assertEqual(str(raised.exception), f"{FOLDER}/{name}.yaml: {said}")
+
+        for name, (key, _) in MATRIX.items():
+            refused(name, f"{key}: {UNVERIFIED}")
+        for name, (key, value) in VERIFIERS.items():
+            laid = overlays.laid(
+                config, overlays.read(self.root, name), "dev", "verified"
+            )
+            self.assertEqual(laid.roles, {"verifier": ModelRole(model=value)})
+            self.write(name, json.dumps(piece(key, SONNET)))
+            refused(name, f"{key}: {UNCHANGED}")
+            self.write(name, json.dumps(piece(key, "gpt-4o")))
+            refused(name, f"{key}: {UNUSABLE}")
+            both = piece(key, HAIKU) | piece("heal.perception", "tree_only")
+            self.write(name, json.dumps(both))
+            refused(name, f"heal.perception: {UNVERIFIED}")
 
     def test_each_value_of_a_file_has_to_count_and_the_first_fault_is_said(
         self,
@@ -721,6 +761,21 @@ class TestSplitTests(GuardTestCase):
         report = self.ran()
         self.assertEqual((report["overlay"], report["perception"]), (None, "hybrid"))
 
+    def test_a_verifiers_is_refused_on_the_test_split_in_either_mode(self) -> None:
+        config = load_config(self.bench.qa() / "config.yaml")
+        modes: tuple[scoring.Mode, ...] = ("run", "verified")
+        for name in VERIFIERS:
+            overlay = overlays.read(self.root, name)
+            for mode in modes:
+                for split in ("test", "Dev", ""):
+                    with (
+                        self.subTest(name, mode=mode, split=split),
+                        self.assertRaises(ValueError) as raised,
+                    ):
+                        overlays.laid(config, overlay, split, mode)
+                    said = f"{FOLDER}/{name}.yaml: {DEV_ONLY}"
+                    self.assertEqual(str(raised.exception), said)
+
     def test_the_function_that_lays_one_refuses_any_split_but_dev(self) -> None:
         config = load_config(self.bench.qa() / "config.yaml")
         for name in MATRIX:
@@ -892,7 +947,7 @@ class PublishedTests(AblationTestCase):
     def test_the_verified_table_waits_for_its_own_ticket(self) -> None:
         self.assertEqual(
             results.NO_VERIFIED,
-            "The checks that a model makes aren't measured yet (#485)",
+            "The checks that a model makes aren't measured yet (#486)",
         )
 
 

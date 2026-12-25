@@ -45,7 +45,7 @@ from aqa_core.project import path_on_origin
 from aqa_core.schema import Contract
 from aqa_core.spec import Spec
 from aqa_core.text import has_text, normalize
-from playwright.async_api import Error
+from playwright.async_api import ElementHandle, Error
 
 from aqa_runner import evaluation, executor, reasons
 from aqa_runner.bound_secrets import BoundSecret
@@ -64,6 +64,7 @@ from aqa_runner.locator_generation import (
     LocatorError,
     Seen,
     TargetUses,
+    label_meant,
     seen_element,
     snapshot_elements,
 )
@@ -673,12 +674,7 @@ class Attempt:
                 pass
             key = call.key if isinstance(call, Press) else None
             return None, session.reload if key is None else lambda: session.press(key)
-        seen = await seen_element(session, self.observation or "", call.ref)
-        uses = self.uses(call.meaning)
-        async with session.observing_page() as page:
-            index = await uses.add(page, seen, USES[TOOL_NAMES[type(call)]])
-        target = uses.targets[index]
-        element = seen.element
+        target, element = await self._used(call)
         if isinstance(call, Click):
             return target, lambda: session.click(element)
         if isinstance(call, Fill):
@@ -688,6 +684,28 @@ class Attempt:
         secret = self.secrets[call.name]
         await session.secret_refusal(element, secret)
         return target, lambda: session.fill_secret(element, secret)
+
+    async def _used(
+        self, call: Click | Fill | FillSecret | Select
+    ) -> tuple[Target, ElementHandle]:
+        """The target `call`'s element gets, and the element: the one `call.ref`
+        names, or, for a click refused on it, the label that is all it shows
+        (`label_meant`), from then on the target like any other element."""
+        session, observation = self.session, self.observation or ""
+        seen = await seen_element(session, observation, call.ref)
+        uses, use = self.uses(call.meaning), USES[TOOL_NAMES[type(call)]]
+        async with session.observing_page() as page:
+            try:
+                index = await uses.add(page, seen, use)
+            except LocatorError:
+                if not isinstance(call, Click):
+                    raise
+                label = await label_meant(page, observation, call.ref, seen)
+                if label is None:
+                    raise
+                seen = label
+                index = await uses.add(page, seen, use)
+        return uses.targets[index], seen.element
 
     def _option(self, call: AssertCheck, check: PlannedCheck) -> ProbePath | str:
         """The JSON path of the option `call.ref` names, or why it can't bind

@@ -90,6 +90,7 @@ from aqa_runner.locator_generation import (
     LocatorError,
     Seen,
     TargetUses,
+    label_meant,
     seen_element,
 )
 from aqa_runner.locators import use_of
@@ -578,7 +579,9 @@ async def _picked(
     context: _Heal, call: Rebind, snapshot: Redacted
 ) -> Offer | _Stop | str:
     """The offer of the element `call` picked by its ref (`_bound`), or what
-    ends the turns, a run interrupted by now among them, or why not it."""
+    ends the turns, a run interrupted by now among them, or why not it. A pick
+    refused for a committed click is the label that is all it shows, if one is
+    (`_label_picked`), judged on its own: nothing said of the pick is kept."""
     if context.drift.interrupted():
         return _Stop(_INTERRUPTED)
     session, seconds = context.session, context.healing.seconds
@@ -591,7 +594,29 @@ async def _picked(
     reported = ModelReported(
         call.confidence, one_line(call.rationale, context.redactor)
     )
-    return await _bound(context, seen, reported)
+    outside = context.outside_region
+    bound = await _bound(context, seen, reported)
+    if not isinstance(bound, str) or _use(context) != "click":
+        return bound
+    label = await _label_picked(context, call, snapshot, seen)
+    if label is None:
+        return bound
+    context.outside_region = outside
+    return await _bound(context, label, reported)
+
+
+async def _label_picked(
+    context: _Heal, call: Rebind, snapshot: Redacted, box: Seen
+) -> Seen | None:
+    """The label that `call`'s pick, `box`, means once it is refused (`label_meant`),
+    or None, as when the page doesn't answer, or changes under the read: the next
+    turn's look says so."""
+    session, seconds = context.session, context.healing.seconds
+    try:
+        async with session.observing_page() as page:
+            return await cut_off(label_meant(page, snapshot, call.ref, box), seconds)
+    except PolicyEventError, DocumentChangedError, UnansweredError, Error:
+        return None
 
 
 async def _bound(
@@ -872,26 +897,30 @@ def _inserting(
     return Offer(offered, basis)
 
 
+def _use(context: _Heal) -> GeneratedUse:
+    """What the drifted target's locators are generated for: its step's use, or an
+    assertion's when a check of the script reads the target."""
+    script, at = context.drift.script, context.drift.at
+    asserted = any(
+        isinstance(check, TargetCheck) and check.target == at.target
+        for check in script.assertions
+    )
+    if isinstance(at, StepAt) and not asserted:
+        return use_of(at.step, inserted=context.drift.inserted)
+    return "assertion"
+
+
 async def _generated(context: _Heal, seen: Seen) -> tuple[Locator, ...]:
     """The locators the generator writes for `seen`, inside the target's
     contract, of the kinds the validator holds the target's uses to, each found
     alone (`_dropping` says which it never tries)."""
-    script, at = context.drift.script, context.drift.at
-    name = at.target
-    target = script.targets[name]
-    claims = text_claims(script).get(target.semantic, [])
+    target = context.target
+    claims = text_claims(context.drift.script).get(target.semantic, [])
     dropped = _dropping(context.redactor, claims)
-    asserted = any(
-        isinstance(check, TargetCheck) and check.target == name
-        for check in script.assertions
-    )
-    use: GeneratedUse = "assertion"
-    if isinstance(at, StepAt) and not asserted:
-        use = use_of(at.step, inserted=context.drift.inserted)
     return await _generating(
         context,
         seen,
-        use,
+        _use(context),
         lambda: TargetUses(
             target.semantic,
             checks_text=bool(claims),
