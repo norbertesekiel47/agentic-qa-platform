@@ -18,7 +18,9 @@ a snapshot, which the page can't steer:
   viewport, scale and colour scheme and the live page's scroll. Its fields,
   frames, options and editable elements must be the snapshot's, so a scrub
   that cut markup is caught, and the field values and text it then shows
-  are scanned again before that page is captured.
+  are scanned again before that page is captured. A render that navigates,
+  as a page's `<meta>` refresh makes one without a script, gives no picture
+  (#452).
 The render has no canvas, web fonts, adopted style sheets, shadow-root
 `<style>`, inner scroll or element with a `hidden` attribute, and a value
 the page draws into an image is drawn there too (ADR-0034's residuals).
@@ -443,15 +445,15 @@ async def take_screenshot(
     the scrub; an element is editable in a way the snapshot doesn't hold;
     or the render's fields, frames, options and editable elements don't
     match the snapshot's, it shows a copy of an editable option's content,
-    or it spells a bound value. In a run that binds a secret, it
+    it spells a bound value, or it, or a frame in it, navigates before its
+    picture is taken, or just after (#452). In a run that binds a secret, it
     is withheld too when the image's text, as OCR reads it, spells a bound
     value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over `OCR_SECONDS` to
     read, or when the OCR engine raises, a missing model file included
     (ADR-0035's #251 amendment). With `check_text`, in a run that binds a
     secret, so is one whose page's own text, its frames' with it, spells a
     bound value, in pieces too, or can't all be read (#369): the live page's
-    text, as it is at that moment, or the render's, which is withheld too if it
-    moves on from that text before its picture. Without it, a render is only
+    text, as it is at that moment, or the render's. Without it, a render is only
     scanned for a value its text or a field holds whole.
 
     A live capture DevTools answers `UNCAPTURED`, as Chromium does under CPU
@@ -896,6 +898,12 @@ async def _render(
         await context.route("**/*", partial(_answer, parts))
         page = await context.new_page()
         await page.goto(main, wait_until="load")
+        # No script runs in a render, but a `<meta>` refresh can still load it
+        # again, and nothing empties the new document (#452). So a navigation
+        # of the page, or of any frame in it, withholds the picture, from here,
+        # before RESTORE is sent, until the page's answer after the picture.
+        moved = asyncio.Event()
+        page.on("framenavigated", lambda _: moved.set())
         shown = _SHOWN.validate_python(
             await page.evaluate(RESTORE, {"plan": plan, "scroll": scroll})
         )
@@ -922,11 +930,9 @@ async def _render(
                 if session.redactor.overlaps(value, SHARED_RUN)
             ],
         )
-        moved = asyncio.Event()
         if check_text:
             # As the live page's text is, but nothing is held: no script runs
-            # in a render, and only a `<meta>` refresh moves it on.
-            page.on("framenavigated", lambda _: moved.set())
+            # in a render, and one that moves on is withheld below.
             async with _devtools(page) as devtools:
                 read = await _text_read(page, devtools)
             await asyncio.to_thread(_require_clean, *read, session.redactor)
@@ -934,9 +940,16 @@ async def _render(
         png = await page.screenshot(
             type="png", animations="disabled", caret="hide", scale="css"
         )
+        # Only a check after the picture tells: Chromium holds a capture while
+        # a navigation is pending, then captures the new document. Nothing
+        # promises that a navigation is reported before the picture that shows
+        # it, but this answer is the page's own, after the reports of those
+        # before it. With none by now, the document RESTORE emptied, and its
+        # frames', were there until the picture was taken.
+        await page.evaluate("0")
         if moved.is_set():
             raise ScreenshotWithheldError(
-                "the render moved on from the document whose text was read"
+                "the render moved on from the document that was scrubbed"
             )
         return png
     finally:
