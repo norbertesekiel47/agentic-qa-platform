@@ -21,6 +21,9 @@ RUN pnpm exec medusa build \
 COPY --chmod=0755 docker/bench-flags.sh /usr/local/bin/bench-flags
 
 WORKDIR /repo/apps/backend/.medusa/server
+# compose.yaml runs the container as node, which may write one folder of the app: the seed's
+# script runs from it (seed/make-fixture.sh), and MikroORM's cache folder has that name.
+RUN mkdir -p temp && chown -R node:node temp
 ENV NODE_ENV=production PORT=9000
 EXPOSE 9000
 ENTRYPOINT ["bench-flags"]
