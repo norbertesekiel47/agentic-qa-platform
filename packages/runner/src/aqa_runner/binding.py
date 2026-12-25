@@ -323,25 +323,36 @@ SCRIPT = (
     };
     // What a click on `e` may press: `e`, that control, and each of its labels'.
     const pressedBy = (e) => [e, ...partOf(e), ...controlsOf(e)];
-    // Whether a style sheet draws something before or after what `e` holds.
-    const drawsAround = (e) =>
-        (checkVisibility(e) || getComputedStyle(e).display === "contents") &&
-        ["::before", "::after"].some((part) => {
-            const { content, visibility } = getComputedStyle(e, part);
-            return visibility === "visible" && !["none", "normal", '""'].includes(content);
-        });
-    const saidBy = (e) => innerText(e).replace(/\\s+/g, " ").trim();
-    // The one label that `box` shows, or none when it shows, or may show, anything
-    // else that says something or takes a click (ADR-0025's #463 amendment).
-    const onlyLabel = (box) => {
+    // What a style sheet writes before or after what `e` holds (`part`): the words of
+    // one plain string, spaced as Playwright's snapshot spaces them, any other
+    // `content` as it is, or "" when there is none to see.
+    const written = (e, part) => {
+        const { content, display, visibility } = getComputedStyle(e, part);
+        if (display === "none" || visibility !== "visible" ||
+            ["none", "normal", '""'].includes(content)) return "";
+        const words = content.replace(/^"([^"\\\\]*)"$/, "$1");
+        return display === "inline" ? words : ` ${words} `;
+    };
+    const around = ["::before", "::after"];
+    // The words of a text, whatever its white space and its letters' case, which a
+    // style sheet can change.
+    const wordsOf = (text) => text.replace(/\\s+/g, " ").trim().toLowerCase();
+    // The one label that `box` shows, if its words are `read`, or none when `box`
+    // shows, or may show, anything else that says something or takes a click
+    // (ADR-0025's #463 amendment).
+    const onlyLabel = (box, read) => {
         const inside = inElement(box, "*");
         if (inside.length > $BOX_ELEMENTS) return [];
         const labels = [...inside].filter((e) => fits(e, "label") && visible(e));
         if (labels.length !== 1) return [];
         const [label] = labels, others = [box, ...inside].filter((e) => !contains(label, e));
-        if (others.some((e) => shadowRoot(e) || fits(e, "slot") || drawsAround(e) ||
+        if (others.some((e) => shadowRoot(e) || fits(e, "slot") ||
+            around.some((part) => written(e, part)) ||
             (isControl(e) && visible(e)))) return [];
-        return saidBy(box) === saidBy(label) ? [label] : [];
+        const drawn = innerText(label);
+        if (wordsOf(innerText(box)) !== wordsOf(drawn)) return [];
+        const [before, after] = around.map((part) => written(label, part));
+        return wordsOf(read) === wordsOf(before + drawn + after) ? [label] : [];
     };
     const clickedBy = $CLICKED_BY;
     const queryAll = (root, body) => {
@@ -362,7 +373,7 @@ SCRIPT = (
         if (verb === "shown") return visible(root) ? [root] : [];
         if (verb === "document") return [document];
         if (verb === "label") return labelOf(root);
-        if (verb === "only") return onlyLabel(root);
+        if (verb === "only") return onlyLabel(root, JSON.parse(body.slice(colon + 1)));
         if (verb === "control") return controlOf(root);
         if (verb === "controls") return controlsOf(root);
         if (verb === "clicked")
@@ -497,16 +508,18 @@ async def label_for_click(control: ElementHandle) -> ElementHandle | None:
     return next(iter(await _query(control, "label:")), None)
 
 
-async def only_label(box: ElementHandle) -> ElementHandle | None:
-    """The one label that `box` shows, at any depth, or None when it shows
-    another, or anything else a person could read or click there: text that
-    isn't the label's, a style sheet's included, a control, or what an open
-    shadow root or a slot brings in (ADR-0025's #463 amendment). What isn't
-    drawn, and an image, which its line in the snapshot says if it has a name,
-    don't count. A box of more than `BOX_ELEMENTS` elements has none. One read
-    in the utility world, through natives the engine captured, so the page's
-    scripts can't answer."""
-    return next(iter(await _query(box, "only:")), None)
+async def only_label(box: ElementHandle, read: str) -> ElementHandle | None:
+    """The one label that `box` shows, at any depth, whose words are `read`, what
+    the snapshot says of `box`, or None when `box` shows another, or anything
+    else a person could read or click there: text that isn't the label's, a
+    style sheet's included, a control, or what an open shadow root or a slot
+    brings in (ADR-0025's #463 amendment). What isn't drawn doesn't count, unless
+    the snapshot has words for it, which are in `read` then. The words' white
+    space and their letters' case aren't compared. A box of more than
+    `BOX_ELEMENTS` elements has none. One read in the utility world, through
+    natives the engine captured, so the page's scripts can't answer."""
+    # As JSON, no quote or `>>` in the page's words can end the selector.
+    return next(iter(await _query(box, f"only:{json.dumps(read)}")), None)
 
 
 async def labelled_control(element: ElementHandle) -> ElementHandle | None:

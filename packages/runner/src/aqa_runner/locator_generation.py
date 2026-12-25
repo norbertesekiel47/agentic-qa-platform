@@ -415,30 +415,42 @@ async def seen_element(session: BrowserSession, snapshot: str, ref: str) -> Seen
     return Seen(element, role, name)
 
 
-def _reads_as_text(snapshot: str, ref: str) -> bool:
-    """Whether a session's `snapshot` gives the element `ref` no name, and its text
-    with no line under it."""
+def _text_read(snapshot: str, ref: str) -> str | None:
+    """The text that a session's `snapshot` gives the element `ref`, or None when it
+    gives a name, no text or a line under it. Playwright quotes a text that YAML
+    would misread as JSON does, but for a control character, and one with such a
+    character reads as none."""
     for line in LINE.finditer(snapshot):
         _, key, own = key_parts(line)
         if own is None or own[1] != ref:
             continue
         described = _DESCRIBED.fullmatch(key, 0, own.start())
         unnamed = described is not None and described["name"] is None
-        return unnamed and line["rest"].startswith(": ")
-    return False
+        if not unnamed or not line["rest"].startswith(": "):
+            return None
+        text = line["rest"][2:]
+        if not text.startswith('"'):
+            return text
+        try:
+            quoted: str = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+        return quoted
+    return None
 
 
 async def label_meant(page: Page, snapshot: str, ref: str, box: Seen) -> Seen | None:
     """The label that a click on `box`, the element `ref` names in the session's
     `snapshot`, means once `box` itself is refused, or None (ADR-0025's #463
     amendment). Playwright gives a box that shows only its label the label's words
-    and the only ref. So the click means the label when the model read nothing but
-    text there, and that label is all the box shows on the page now (`only_label`).
-    The label has no ref of its own, so no role or name. A page that breaks the
-    reading leaves the box's refusal as it was."""
-    if not _reads_as_text(snapshot, ref):
+    and the only ref. So the click means the label when the model read the label's
+    own words there and nothing else, and that label is all the box shows on the
+    page now (`only_label`). The label has no ref of its own, so no role or name. A
+    page that breaks the reading leaves the box's refusal as it was."""
+    read = _text_read(snapshot, ref)
+    if read is None:
         return None
-    label = await _unless_the_page_breaks(page, only_label(box.element), None)
+    label = await _unless_the_page_breaks(page, only_label(box.element, read), None)
     return None if label is None else Seen(label)
 
 
