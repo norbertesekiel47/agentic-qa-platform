@@ -438,6 +438,7 @@ D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and eac
 **The five counting rules**
 
 1. **One commit, not a range.** Every file has the baseline's `commit`, in full, and none has a run whose source changed. One commit fixes the tool, the harness, the price list, the specs, the scripts and the overlays, so a row differs from the baseline by its overlay alone.
+   - What it rests on: on the dev split, `commit`, `tree`, `source_unchanged` and the hashes of the specs and the scripts are the report's own word. `write` asks Git only for an overlay's file at an ablation's commit.
    - Turned down: a range that is checked for changes to the files that a run reads. It needs a list of those files, which would be a rule of its own.
    - Turned down: any commits, each shown in its row. A difference could then come from the code, and nothing would say so.
    - What it costs: when the tool changes after a baseline's runs, the ablations need a baseline of their own commit. That is one more paid run of the dev split, and the verified runs again if the table is to show them.
@@ -458,10 +459,15 @@ D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and eac
 - Turned down: reading the disk.
 - Turned down: printing `HEAD`'s ID. The commit that adds the table changes it, and a rebase merge replaces it, so the command in the table could never make the same table again.
 
-**A string has to be one.** `results_table.escaped` escapes a string's characters. Given a JSON list or an object, it returns the strings inside as they are. So the command refuses a file that holds either where it prints a string by itself. `results.py table` doesn't refuse one: #509 changes nothing in `results_table.py`. `write` can't give such a file, so it takes an edit by hand.
+**A string has to be one.** `results_table.escaped` escapes a string's characters. Given a JSON list or an object, it returns the strings inside as they are. So the command refuses a file that holds either where it prints a string by itself. `write` can't give such a file, so it takes an edit by hand. #509 changes nothing in `results_table.py`, and #524 has what that leaves open:
+- `results.py table` prints most strings of a file as they are, and a list's strings too.
+- GitHub makes a link of a bare address, such as `https://…`, though it was escaped. That holds for `comparison.py` too.
+- Both commands write through a symbolic link that has the output's name.
 
 **What `write` believes, beside point 6 of the #486 amendment.** A split run's `models` has to name exactly the roles that its `perception` calls (`overlays.ROLES`). Before, a `hybrid` report whose `perception` and `overlay` were edited to `tree-only` or `vision-only` was written under that name, even with a call that such a run can't make, and a row of the table would have had the wrong name.
-- What still passes, beside the #486 amendment's list: the same edit with the unused role deleted from `models` too, when no run called that role.
+- What still passes, beside the #486 amendment's list: a dev report under another `perception`, once `models` was edited to have exactly its roles and `overlay` to match, unless a run called a role that `models` then lacks. It works both ways:
+  - A `hybrid` report passes as `tree-only` or `vision-only` only when no run called the role that was deleted.
+  - A `tree-only` or `vision-only` report passes as a `hybrid` configuration whatever its runs called, since only a role was added: as the baseline, or as an ablation that changes the added role's model. Its *Command* line in the results file still names the real overlay, and the comparison doesn't print that line.
 
 **Acceptance.** The factory's orchestrator accepted the five rules on 2026-12-25, under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The other choices come from #509's spec and its builder, under the general go-ahead of 2026-12-22 for M3. The maintainer is told of the rules and hasn't reviewed any of this.
 
