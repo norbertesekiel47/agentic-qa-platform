@@ -18,9 +18,11 @@ from typing import Any
 import flags
 import run_inputs
 from pilot_inputs import UnusableSecretError
+from scoring import finished_run
 from test_pilot import case
 from test_pilot_replay import ACCOUNT, BINDING, COMPILED
 from test_run_inputs import MODEL, Bench
+from test_scoring import Went, document, ended, journal, script
 
 # The twins in ID order, and the one case of each. The cases are in another order.
 EARLY, LATE, MIDDLE = "early-model", "late-model", "middle-model"
@@ -112,6 +114,40 @@ class AdmissionModeTests(unittest.TestCase):
             run_inputs.strict_runs(
                 self.selected(EARLY), flags.stack_for("conduit"), mode="verified"
             )
+
+
+class VerifiedDocumentTests(unittest.TestCase):
+    """What `scoring.finished_run` reads of a verified replay's document, which the
+    runner itself made here."""
+
+    def test_a_verified_document_shows_what_a_runs_does(self) -> None:
+        for went in (Went(), Went(checks={"a1": "failed"}, violated=("http_5xx",))):
+            with self.subTest(went):
+                made = document(went, mode="verified")
+                self.assertNotIn("heal_proposal", made)
+                found = finished_run(made, script(), journal(went), mode="verified")
+                self.assertEqual(found, ended(went))
+                self.assertFalse(found.proposed)
+
+    def test_a_proposal_that_a_verified_replay_cannot_make_is_not_read(self) -> None:
+        made = document(mode="verified") | {"heal_proposal": {"id": "fake-id"}}
+        found = finished_run(made, script(), journal(), mode="verified")
+        self.assertFalse(found.proposed)
+
+    def test_each_mode_refuses_the_others_document(self) -> None:
+        for given in ("run", "strict"):
+            with self.subTest(given):
+                with self.assertRaises(ValueError) as raised:
+                    finished_run(
+                        document(mode=given), script(), journal(), mode="verified"
+                    )
+                self.assertEqual(
+                    str(raised.exception), "sign-in: the document's mode isn't verified"
+                )
+        made = document(mode="verified") | {"heal_proposal": None}
+        with self.assertRaises(ValueError) as raised:
+            finished_run(made, script(), journal())
+        self.assertEqual(str(raised.exception), "sign-in: the document's mode isn't run")
 
 
 if __name__ == "__main__":
