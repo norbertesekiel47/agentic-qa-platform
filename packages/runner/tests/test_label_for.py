@@ -1,7 +1,8 @@
 """A label found by the `for` it names (#463; ADR-0025's #463 amendment): the way
 to a choice whose own control isn't drawn, as a store's sort list is. The label is
 explored, compiled, replayed and healed as an element of its own, its `for` is
-written only as one stable identifier, before its classes, and nothing about the
+written only as one stable identifier or, in quotes, as a path
+(`test_label_for_paths.py`), before its classes, and nothing about the
 control is asked: what the click did is the network's and the checks' to say. The
 snapshot gives a row that draws only its label the label's words and the only ref,
 so a click on a box that is refused, and shows one label and nothing else, means
