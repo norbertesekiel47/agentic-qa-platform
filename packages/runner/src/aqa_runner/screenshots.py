@@ -21,7 +21,8 @@ a snapshot, which the page can't steer:
   are scanned again before that page is captured. A render that navigates,
   as a page's `<meta>` refresh makes one without a script, gives no picture
   (#452). Neither does one that draws a document the checks didn't reach,
-  such as one in an `<object>` or an `<embed>` (#499).
+  such as one in an `<object>` or an `<embed>` (#499), nor one that holds a
+  closed shadow root, which only the render's own parser makes (#516).
 The render has no canvas, web fonts, adopted style sheets, shadow-root
 `<style>`, inner scroll or element with a `hidden` attribute, and a value
 the page draws into an image is drawn there too (ADR-0034's residuals).
@@ -136,34 +137,43 @@ _SHADOW = re.compile(r'<template shadowmode="(?:open|closed)"')
 
 # In the render, before its capture: walks each document's flat tree, as a
 # DOM snapshot lists it (each shadow root's content, then what each slot
-# shows), and each frame's document; drops <noscript>, which a page with
-# script never showed; checks that the kinds of its fields, its frames, its
-# options (with their select and whether it takes several) and its elements
-# with a `contenteditable` attribute are the snapshot's, in order, and gives
+# shows), then what that leaves out of the document and its shadow roots, and
+# each frame's document; drops <noscript>, which a page with script never
+# showed; checks that the kinds of its fields, its frames, its options (with
+# their select and whether it takes several) and its elements with a
+# `contenteditable` attribute are the snapshot's, in order, and gives
 # each field its value or its checked state and each option its chosen
 # state; walks again, without choosing, since a choice can copy an option's
 # content; marks each frame whose document it walks, for DRAWN, and hides
 # each it can't reach; empties each such element and every editing host;
 # checks each option's chosen state, and that no select shows a copy of an
-# editable option; and scrolls to the live page's place. Null when they don't
+# editable option; scrolls to the live page's place; and settles every
+# animation as the picture will, before the checks look. Null when they don't
 # match, or a document is still loading; otherwise the values of the fields and
-# the text left.
+# the text left. It can't enter a closed shadow root, so `_require_open` lets
+# no picture show one (#516).
 RESTORE = """({plan, scroll}) => {
-    const fields = [], texts = [], emptied = [], chosen = [], copies = [];
+    const fields = [], texts = [], left = [], emptied = [], chosen = [], copies = [];
+    const roots = [];
+    // A node's property by its prototypes' own: an element that the page names
+    // for it stands in for a document's or a form's.
+    const own = (node, name) => Reflect.get(Object.getPrototypeOf(node), name, node);
+    // A CDATA section, which only an XML document holds, is drawn as text too.
+    const isText = (node) =>
+        [Node.TEXT_NODE, Node.CDATA_SECTION_NODE].includes(own(node, "nodeType"));
     const walk = (document, plan, choosing) => {
-        // The rest of it would come after the walk. By the prototype's own, as
-        // an element that the page names `readyState` stands in for it.
-        const ready = Object.getOwnPropertyDescriptor(Document.prototype, "readyState");
-        if (ready.get.call(document) !== "complete") return false;
+        // The rest of it would come after the walk.
+        if (own(document, "readyState") !== "complete") return false;
+        const visited = new Set();
         const kinds = [], inputs = [], frames = [], options = [];
         let selects = 0;
         // `owner`: the kind of an option in `node`, as `_plan` gives it.
         const visit = (node, owner) => {
-            if (node.nodeType === Node.TEXT_NODE) texts.push(node);
-            if (node.nodeType === Node.ELEMENT_NODE) {
-                const name = node.localName.toLowerCase();
+            visited.add(node);
+            if (isText(node)) texts.push(node);
+            if (own(node, "nodeType") === Node.ELEMENT_NODE) {
+                const name = own(node, "localName").toLowerCase();
                 if (name === "noscript") return node.remove();
-                if (name === "template") return;
                 if (name === "select") {
                     owner = `${selects++}${node.hasAttribute("multiple") ? " multiple" : ""}`;
                 }
@@ -180,24 +190,44 @@ RESTORE = """({plan, scroll}) => {
                 } else if (name === "iframe" || name === "frame") {
                     frames.push(node);
                     kinds.push([name, null]);
-                } else if (node.hasAttribute("contenteditable")) {
+                } else if (own(node, "hasAttribute").call(node, "contenteditable")) {
                     emptied.push(node);
                     kinds.push([name, "contenteditable"]);
                 } else if (name === "option") {
                     kinds.push([name, owner]);
                 }
-                if (node.isContentEditable && !node.parentElement?.isContentEditable) {
+                // Only the outermost: a <select> in it keeps its options, and
+                // so its choice.
+                const around = own(node, "parentElement");
+                if (own(node, "isContentEditable")
+                    && !(around && own(around, "isContentEditable"))) {
                     emptied.push(node);
                 }
             }
-            let kids = node.shadowRoot?.childNodes ?? node.childNodes;
-            if (node.localName === "slot" && node.getRootNode() instanceof ShadowRoot) {
-                const assigned = node.assignedNodes();
-                if (assigned.length > 0) kids = assigned;
-            }
+            const root = own(node, "shadowRoot");
+            if (root) roots.push(root);
+            let kids = root?.childNodes ?? own(node, "childNodes");
+            // A slot outside a shadow tree is assigned none.
+            const assigned = own(node, "assignedNodes")?.call(node) ?? [];
+            if (assigned.length > 0) kids = assigned;
             for (const kid of [...kids]) visit(kid, owner);
         };
+        // What the flat tree leaves out isn't drawn, but an SVG <use> can draw
+        // a copy of it: a host's children that no slot shows, and what a slot
+        // holds itself while it shows others.
+        const rest = (node) => {
+            if (!visited.has(node)) {
+                if (isText(node)) left.push(node);
+                if (own(node, "hasAttribute")?.call(node, "contenteditable")) {
+                    emptied.push(node);
+                }
+            }
+            for (const kid of own(node, "shadowRoot")?.childNodes ?? []) rest(kid);
+            for (const kid of own(node, "childNodes")) rest(kid);
+        };
+        roots.push(document);
         visit(document, null);
+        rest(document);
         if (plan && JSON.stringify(kinds) !== JSON.stringify(plan.kinds)) return false;
         if (plan && choosing) {
             // Any other input's `value` is its attribute, which the archive
@@ -235,21 +265,48 @@ RESTORE = """({plan, scroll}) => {
     // into a <selectedcontent> it had passed, so a second walk checks, lists,
     // empties and scans the final DOM. It chooses nothing: in a select that
     // takes the choices otherwise than the page's did, each copies anew.
-    fields.length = texts.length = emptied.length = copies.length = 0;
+    fields.length = texts.length = left.length = 0;
+    emptied.length = copies.length = roots.length = 0;
     if (!walk(document, plan, false)) return null;
-    for (const element of emptied) element.replaceChildren();
+    for (const element of emptied) own(element, "replaceChildren").call(element);
     // Emptying an element that holds an option takes the option out, and its
     // select chooses again.
     if (chosen.some(([option, planned]) => option.selected !== planned)) return null;
     // The emptying doesn't reach a copy of an editable option's content.
     if (copies.some((copy) => copy.hasChildNodes())) return null;
     window.scrollTo({left: scroll[0], top: scroll[1], behavior: "instant"});
+    // As Playwright does for a picture with `animations="disabled"`, which
+    // fast-forwards finite animations and transitions to their end and cancels
+    // endless ones:
+    // https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
+    // Until each is at its end or cancelled: settling one can start another,
+    // or lengthen one that had ended, and the picture would settle that too.
+    // `playState` doesn't say so: one that is paused with no timeline is never
+    // "finished", and a scroller's can be, though the picture cancels it.
+    // CAPTURE_SECONDS bounds it.
+    const unsettled = () => roots
+        .flatMap((root) => own(root, "getAnimations").call(root))
+        .filter((animation) => {
+            const end = animation.effect.getComputedTiming().endTime;
+            return !Number.isFinite(end) || animation.currentTime < end;
+        });
+    // For DRAWN too, whose look is a step later: one can start in between.
+    window.settleAnimations = () => {
+        for (let going = unsettled(); going.length > 0; going = unsettled()) {
+            for (const animation of going) {
+                if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
+                else animation.cancel();
+            }
+        }
+    };
+    settleAnimations();
     const shown = (nodes) => nodes.filter((node) => node.isConnected);
     // For DROP: nothing but our own scripts runs in a render.
     window.renderedFields = shown(fields);
     return {
         values: renderedFields.map((field) => field.value),
-        text: shown(texts).map((text) => text.data).join(""),
+        // What is left out comes last, so it parts no text that is drawn.
+        text: shown([...texts, ...left]).map((text) => text.data).join(""),
     };
 }"""
 
@@ -259,32 +316,16 @@ DROP = """(dropped) => {
 }"""
 
 # Whether RESTORE walked a frame's document, and whether the picture draws the
-# frame's element, in a document that it draws or not (`around`). For a picture
-# with `animations="disabled"`, Playwright fast-forwards finite animations and
-# transitions to their end and cancels endless ones, so the script does that
-# first, in the document and each shadow root around the element:
-# https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
-# It climbs by the prototypes' own (LAB_NOTES, 2026-10-08): an element that the
-# page names `host`, or a form's control named `parentNode`, stands in for that
-# property.
+# frame's element, in a document that it draws or not (`around`), or that isn't
+# listed (null). In the same step, first settles what started since RESTORE,
+# such as an animation by a scroll-state query, which the browser answers a
+# frame later. RESTORE walked each document that is drawn, so `top` can be read.
 DRAWN = """(owner, around) => {
-    const own = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name);
-    const slot = own(Element, "assignedSlot").get, parent = own(Node, "parentNode").get;
-    let node = owner;
-    while (node) {
-        if (node instanceof Element) {
-            node = slot.call(node) ?? parent.call(node);
-            continue;
-        }
-        const root = node instanceof ShadowRoot ? ShadowRoot : Document;
-        for (const animation of own(root, "getAnimations").value.call(node)) {
-            if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
-            else animation.cancel();
-        }
-        node = root === ShadowRoot ? node.host : null;
-    }
-    const drawn = around && owner.checkVisibility({visibilityProperty: true});
-    return [owner.walked === true, drawn];
+    if (around) top.settleAnimations();
+    return [
+        owner.walked === true,
+        around !== false && owner.checkVisibility({visibilityProperty: true}),
+    ];
 }"""
 
 # Empties a document, whatever its page names `replaceChildren`.
@@ -356,6 +397,7 @@ class _Nodes(TypedDict):
     contentDocumentIndex: NotRequired[_Rare]
     inputChecked: NotRequired[_Flags]
     optionSelected: NotRequired[_Flags]
+    shadowRootType: NotRequired[_Rare]
 
 
 class _Layout(TypedDict):
@@ -389,9 +431,10 @@ def _aligned(snapshot: _Snapshot) -> _Snapshot:
     for place, document in enumerate(snapshot["documents"]):
         nodes, layout = document["nodes"], document["layout"]
         count = len(nodes["nodeName"])
-        values, texts, frames = (
+        values, texts, roots, frames = (
             nodes.get("inputValue"),
             nodes.get("textValue"),
+            nodes.get("shadowRootType"),
             nodes.get("contentDocumentIndex"),
         )
         lengths = [
@@ -400,7 +443,7 @@ def _aligned(snapshot: _Snapshot) -> _Snapshot:
             (len(layout["styles"]), len(layout["nodeIndex"])),
             *(
                 (len(data["value"]), len(data["index"]))
-                for data in (values, texts, frames)
+                for data in (values, texts, roots, frames)
                 if data
             ),
         ]
@@ -414,7 +457,10 @@ def _aligned(snapshot: _Snapshot) -> _Snapshot:
             *(data["value"] for data in (values, texts) if data),
         )
         if not (
-            all(0 <= name < strings for name in nodes["nodeName"])
+            all(
+                0 <= name < strings
+                for name in chain(nodes["nodeName"], _rare(roots).values())
+            )
             and all(-1 <= index < strings for index in named)
             and all(-1 <= up < node for node, up in enumerate(nodes["parentIndex"]))
             and all(0 <= node < count for node in layout["nodeIndex"])
@@ -485,13 +531,13 @@ async def take_screenshot(
     or the render's fields, frames, options and editable elements don't
     match the snapshot's, a document in it is still loading, it shows a
     copy of an editable option's content, it draws a document that wasn't
-    scrubbed, such as one in an `<object>` or an `<embed>` (#499), it spells
-    a bound value, or it, or a frame in it, navigates before its picture is
-    taken, or just after (#452). In a run that binds a secret, it
-    is withheld too when the image's text, as OCR reads it, spells a bound
-    value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over `OCR_SECONDS` to
-    read, or when the OCR engine raises, a missing model file included
-    (ADR-0035's #251 amendment). With `check_text`, in a run that binds a
+    scrubbed, such as one in an `<object>` or an `<embed>` (#499), it holds
+    a closed shadow root (#516), it spells a bound value, or it, or a frame in
+    it, navigates before its picture is taken, or just after (#452). In a run
+    that binds a secret, it is withheld too when the image's text, as OCR reads
+    it, spells a bound value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over
+    `OCR_SECONDS` to read, or when the OCR engine raises, a missing model file
+    included (ADR-0035's #251 amendment). With `check_text`, in a run that binds a
     secret, so is one whose page's own text, its frames' with it, spells a
     bound value, in pieces too, or can't all be read (#369): the live page's
     text, as it is at that moment, or the render's. Without it, a render is only
@@ -660,6 +706,22 @@ def _require_clean(dom: object, frames: int, redactor: Redactor) -> None:
         )
     if redactor.finds_in_pieces(text):
         raise ScreenshotWithheldError("the page's text spells a bound value")
+
+
+def _require_open(dom: object) -> None:
+    """Withholds a picture of the render that `dom` is a snapshot of when a
+    node of it is in a closed shadow root, which RESTORE can't enter. For a
+    thread, as a scrub is."""
+    snapshot = _SNAPSHOT.validate_python(dom)
+    # https://chromedevtools.github.io/devtools-protocol/tot/DOMSnapshot/#type-NodeTreeSnapshot
+    if any(
+        snapshot["strings"][kind] == "closed"
+        for document in snapshot["documents"]
+        for kind in _rare(document["nodes"].get("shadowRootType")).values()
+    ):
+        raise ScreenshotWithheldError(
+            "the render holds a closed shadow root, which can't be scrubbed"
+        )
 
 
 def _prepared(
@@ -972,12 +1034,15 @@ async def _render(
                 if session.redactor.overlaps(value, SHARED_RUN)
             ],
         )
+        # As the live page's text is read, but nothing is held: no script runs
+        # in a render, and one that moves on is withheld below. In every render,
+        # as its parser makes a closed root of an escaped `srcdoc` or an XSLT
+        # too, with no `<template` in the archive (#516).
+        async with _devtools(page) as devtools:
+            dom, frames = await _text_read(page, devtools)
+        await asyncio.to_thread(_require_open, dom)
         if check_text:
-            # As the live page's text is, but nothing is held: no script runs
-            # in a render, and one that moves on is withheld below.
-            async with _devtools(page) as devtools:
-                read = await _text_read(page, devtools)
-            await asyncio.to_thread(_require_clean, *read, session.redactor)
+            await asyncio.to_thread(_require_clean, dom, frames, session.redactor)
         # An SVG's own animation can still draw one of these, and a shadow
         # root's sheet beats any style that would hide it. The text check reads
         # them first. Innermost first, since emptying a document takes the
@@ -1015,8 +1080,8 @@ async def _unwalked(page: Page) -> list[Frame]:
     unwalked: list[Frame] = []
     for frame in page.frames[1:]:
         owner = await frame.frame_element()
-        # In a parent that isn't listed, it counts as drawn.
-        around = drawn.get(frame.parent_frame, True)
+        # A parent that isn't listed counts as drawn.
+        around = drawn.get(frame.parent_frame)
         walked, drawn[frame] = await owner.evaluate(DRAWN, around)
         if walked:
             continue

@@ -473,15 +473,16 @@ RENDER = [
 
 
 # Only a run that binds a secret reads the page's text, and only when asked;
-# before a fill it holds the page for it, and after one it reads the render's,
-# with one more snapshot. Strict replay, which never asks, sends what it did.
+# before a fill it holds the page for it, and after one it reads the render's.
+# A render's one more snapshot is taken unasked, in strict replay too: only the
+# browser's own tree shows a closed shadow root (#516).
 @pytest.mark.parametrize(
     ("binds", "check_text", "filled", "sent"),
     [
         (True, False, False, LIVE),
         (False, True, False, LIVE),
         (True, True, True, [*RENDER, "DOMSnapshot.captureSnapshot"]),
-        (True, False, True, RENDER),
+        (True, False, True, [*RENDER, "DOMSnapshot.captureSnapshot"]),
     ],
     ids=["unasked", "no secret", "filled", "filled, unasked"],
 )
