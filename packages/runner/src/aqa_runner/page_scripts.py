@@ -1,8 +1,10 @@
 """Scripts the browser session runs inside a page's documents: whether a
-frame's element is inside what a click lands in, or is transformed; a fill
-that never goes through the page's keyboard, and the kinds of element it
-fills; whether a control received a click; and the refusal of service workers
-that every document runs first."""
+frame's element is inside what a click lands in, or is transformed; which
+points of a list the pointer can go to; a fill that never goes through the
+page's keyboard, and the kinds of element it fills; whether a control received
+a click; and the refusal of service workers that every document runs first."""
+
+import json
 
 # Whether `owner`, a frame's element, is inside what a click on `element`
 # lands in, run in the element's own frame, where both are. That is the
@@ -40,6 +42,35 @@ TRANSFORMED = """(owner) => {
     }
     return false;
 }"""
+
+# The points of a list that a `select` can move the pointer to, in the order it
+# tries them: each one's column and row, in sixths of the list's box. Its center,
+# then the eight that `locators._POINTS_FREE` counts around a covered center.
+CELLS = ((3, 3), (1, 1), (1, 3), (1, 5), (3, 1), (3, 5), (5, 1), (5, 3), (5, 5))
+
+# Which of `CELLS` find `element`, each tested as `locators._POINTS_FREE` tests its
+# points: text with one character a point, "1" for one that does. Never a coordinate,
+# which would be the page's own number to give: `Infinity` or `NaN` kills Playwright's
+# driver, and a page can make a number arrive as nothing (LAB_NOTES, 2026-12-24 and
+# 2026-12-25).
+CELLS_FREE = (
+    f"(element) => {{ const cells = {json.dumps(CELLS)};"
+    """
+    const piece = [...element.getClientRects()].find(
+        (rect) => rect.width > 0 && rect.height > 0
+    );
+    if (piece === undefined) return "";
+    const root = element.getRootNode();
+    let free = "";
+    for (const [column, row] of cells) {
+        const hit = root.elementFromPoint(
+            piece.left + piece.width * column / 6, piece.top + piece.height * row / 6
+        );
+        free += hit !== null && element.contains(hit) ? "1" : "0";
+    }
+    return free;
+}"""
+)
 
 # How `FILL` fills an element, by its kind: its value is "set", text is "typed"
 # over what it holds, or its content is "edited". Null for any other kind.
