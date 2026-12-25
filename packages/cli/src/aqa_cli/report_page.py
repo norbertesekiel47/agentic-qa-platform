@@ -1,20 +1,22 @@
-"""The run viewer `aqa report` writes (UX_SPEC §3.5 and §6; API.md §7; #249, #313):
-one HTML document holding the run's header, its step timeline, five tabs of the
-selected step's evidence, the Screenshot tab first, and the verdict panel.
+"""The run viewer `aqa report` writes (UX_SPEC §3.5 and §6; API.md §7; #249, #313,
+#395): one HTML document holding the run's header, its step timeline, five tabs of
+the selected step's evidence, the Screenshot tab first, the verdict panel, and,
+for a verified replay, a section with a card for each check for the verifier.
 
 Every text from the record, the page, the model or the spec is escaped as the
 CLI's output is (`common._visible`), then by `html.escape`, line by line where it
 spans lines, and is placed only in element content: never in the script, the
 style or an attribute. The only attribute values the record decides are the
 paths `report_record` validated, a screenshot's `<img src>` among them, and
-integers; an image's alt text is fixed words and its step's seq. Page text and
-model text are shown inside elements that say whose words they are. The style
-and the script are fixed text, each allowed by its hash, and the page's CSP adds
-only `img-src 'self'`, for the record's own screenshots, so the file works
-offline and a hostile record stays text. On a page opened from `file:`, `'self'`
-matches any `file:` URL, so what keeps each image inside the record is the check
-`report_record` makes of its path as the page is written (ADR-0024's #313
-amendment)."""
+integers; an image's alt text is fixed words, with a step's seq. Page text and
+model text are shown inside elements that say whose words they are, and only
+aqa's verdict is drawn as a status: what the verifier said is plain text in the
+page's one dashed box. The style and the script are fixed text, each allowed by
+its hash, and the page's CSP adds only `img-src 'self'`, for the record's own
+screenshots, so the file works offline and a hostile record stays text. On a page
+opened from `file:`, `'self'` matches any `file:` URL, so what keeps each image
+inside the record is the check `report_record` makes of its path as the page is
+written (ADR-0024's #313 amendment)."""
 
 import base64
 import hashlib

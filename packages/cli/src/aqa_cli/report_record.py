@@ -6,9 +6,9 @@ unreadable or malformed, or an entry in one that is, gives what it would show a
 fixed state (`Gap`), and never stops the report. Nothing here reads the spec, the
 config or a compiled file: what the run's own record doesn't hold is "not
 recorded". A screenshot (#313) is only checked: its path must be `screenshot.png`
-in the folder its own verdict or heal cites, `evidence/<seq>/` or
-`heals/<key>/`, and a regular file reached through no link. Its bytes are never
-read."""
+in the folder its own verdict or heal cites, `evidence/<seq>/`, `heals/<key>/` or,
+for an assertion of a verified replay (#395), `verified/assertion-<index>/`, and a
+regular file reached through no link. Its bytes are never read."""
 
 import json
 import math
