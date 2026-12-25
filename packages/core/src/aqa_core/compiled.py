@@ -404,6 +404,11 @@ _RowText = Annotated[
 ]
 
 
+# Where a selector starts at an element it doesn't name: `:scope`, or at a
+# combinator with nothing before it. Right after `:has(` one is the row's own.
+_UNNAMED_START = re.compile(r":scope(?![\w-])|(?:^|,|:(?:is|not|where)\()\s*[>+~]")
+
+
 class ByCss(_Locator):
     """A CSS selector, and what each element it finds must hold: the value an
     earlier step typed, or `holds_text`, runs of the spec's own words, every
@@ -419,6 +424,18 @@ class ByCss(_Locator):
     holds_text: (
         Annotated[ListOf[_RowText], Field(max_length=ROW_TEXTS), AtLeastOne] | None
     ) = Field(default=None, exclude_if=lambda texts: texts is None)
+
+    @model_validator(mode="after")
+    def _a_rows_css_names_the_row(self) -> Self:
+        # A replay also looks for it outwards from what is in the row, with the
+        # DOM's `closest`, which reads no such start (locators.in_its_row).
+        read = "".join(css_tokens(self.css))
+        if self.holds_text is not None and _UNNAMED_START.search(read):
+            raise ValueError(
+                f"{self.css!r} starts at another element: a row's css names the "
+                "row itself, with no combinator first and no :scope"
+            )
+        return self
 
 
 _KINDS = ("role", "label", "placeholder", "testid", "css")
