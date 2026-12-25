@@ -4,7 +4,7 @@ offers, and the record of each handoff. The executor decides when something
 drifted; `Handing` does the rest."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
@@ -167,21 +167,57 @@ type At = StepAt | AssertionAt
 
 
 @dataclass(frozen=True)
+class OtherClick:
+    """A target that clicks of the committed script other than the step judged act
+    through: `bound`, the target as committed and, when a repair rebound it, as it
+    is bound now; `counted`, whether the script doesn't say of one of those clicks
+    that it presses the judged step's own control (`_one_control`); and `own`,
+    whether the judged step acts through it too."""
+
+    bound: tuple[Target, ...]
+    counted: bool
+    own: bool
+
+
+@dataclass(frozen=True)
 class OtherSteps:
     """What the committed script's steps but the one judged may press an element
-    with, each in step order (`other_steps`): `clicked`, the target of each other
-    click, once, as committed and, when a repair rebound it, as it is bound now;
-    `apart`, those of the clicks that the script doesn't say press the judged
-    step's own control (`_one_control`); `along`, whether such a click acts
-    through the judged step's own target, which its rebind moves along with it;
-    `pressed`, the key of each press step; and `effects`, those pressed as a side
-    effect. No other kind of step clicks anything by itself."""
+    with, each in step order (`other_steps`): the targets of its clicks, once
+    each, and its press steps. No other kind of step clicks anything by itself."""
 
-    clicked: tuple[Target, ...]
-    apart: tuple[Target, ...]
-    along: bool
-    pressed: tuple[str, ...]
-    effects: tuple[str, ...]
+    clicks: tuple[OtherClick, ...]
+    presses: tuple[Press, ...]
+
+    @property
+    def clicked(self) -> tuple[Target, ...]:
+        """What every other click may find its element with."""
+        return tuple(target for click in self.clicks for target in click.bound)
+
+    @property
+    def apart(self) -> tuple[Target, ...]:
+        """The same, of the counted clicks through a target not the step's own."""
+        return tuple(
+            target
+            for click in self.clicks
+            if click.counted and not click.own
+            for target in click.bound
+        )
+
+    @property
+    def along(self) -> bool:
+        """Whether a counted click acts through the judged step's own target,
+        which its rebind moves along with it."""
+        return any(click.counted and click.own for click in self.clicks)
+
+    @property
+    def pressed(self) -> tuple[str, ...]:
+        """The key of each press step."""
+        return tuple(step.key for step in self.presses)
+
+    @property
+    def effects(self) -> tuple[str, ...]:
+        """The keys pressed as a side effect."""
+        return tuple(step.key for step in self.presses if step.side_effect)
 
 
 @dataclass(frozen=True)
@@ -458,18 +494,19 @@ def other_steps(
         for step in committed.steps
         if isinstance(step, Click) and (own is None or step.seq != own.seq)
     ]
-    counted = [
-        step for step in clicks if own is None or not _one_control(committed, own, step)
-    ]
-    presses = [step for step in committed.steps if isinstance(step, Press)]
+    counted = {
+        step.target
+        for step in clicks
+        if own is None or not _one_control(committed, own, step)
+    }
     return OtherSteps(
-        clicked=_bound_to(committed, in_use, clicks),
-        apart=_bound_to(
-            committed, in_use, (step for step in counted if step.target != at.target)
+        clicks=tuple(
+            OtherClick(
+                _bound(committed, in_use, name), name in counted, name == at.target
+            )
+            for name in dict.fromkeys(step.target for step in clicks)
         ),
-        along=any(step.target == at.target for step in counted),
-        pressed=tuple(step.key for step in presses),
-        effects=tuple(step.key for step in presses if step.side_effect),
+        presses=tuple(step for step in committed.steps if isinstance(step, Press)),
     )
 
 
@@ -489,17 +526,14 @@ def _one_control(committed: CompiledScript, own: Targeted, other: Click) -> bool
     )
 
 
-def _bound_to(
-    committed: CompiledScript, in_use: Mapping[str, Target], clicks: Iterable[Click]
+def _bound(
+    committed: CompiledScript, in_use: Mapping[str, Target], name: str
 ) -> tuple[Target, ...]:
-    """The target of each of `clicks`, once: as `committed`, then as `in_use` has
-    it when a repair of the run rebound it."""
-    bound: list[Target] = []
-    for name in dict.fromkeys(step.target for step in clicks):
-        bound.append(committed.targets[name])
-        if in_use[name] != committed.targets[name]:
-            bound.append(in_use[name])
-    return tuple(bound)
+    """The target `name`: as `committed`, then as `in_use` has it when a repair of
+    the run rebound it."""
+    if in_use[name] == committed.targets[name]:
+        return (committed.targets[name],)
+    return committed.targets[name], in_use[name]
 
 
 async def rebind_refusal(
