@@ -734,12 +734,12 @@ class EndingTests(FlakeTestCase):
 
     def test_a_ctrl_c_after_the_moment_is_too_late(self) -> None:
         """Two at once: the first only asks a task to end, and the second raises."""
+        left = [signal.SIGINT] * 2
 
         def written(path: Path, document: Mapping[str, object]) -> None:
             pilot_report.write_once(path, document)
-            if path.name == "report.json":
-                signal.raise_signal(signal.SIGINT)
-                signal.raise_signal(signal.SIGINT)
+            while path.name == "report.json" and left:
+                signal.raise_signal(left.pop())
 
         for name, landing in {
             "not heard": self.at_the_moment(after=2),
