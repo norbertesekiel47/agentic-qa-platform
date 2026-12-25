@@ -163,3 +163,10 @@ This settles which ablations M3 runs on the dev split, and how often. It shapes 
 - **Consequences:**
   - #378's roster lists the twin specs, and #370 makes explore compile a `visual: model` spec, which full explore refuses today (ADR-0024's #327 amendment).
   - #393 builds the ablation overlays and tables, the verified one apart with its own cost, and #394 runs each configuration once.
+
+## Amendment (2026-12-24): exception E-001 is renewed until 2027-03-24 (#423)
+
+E-001, the mypy override for vcrpy's missing types, now expires on 2027-03-24. This replaces "expires 2026-12-29" in the 2026-10-01 amendment on the router, whose text is left as it was. The new date is 90 days after the renewal, the most that CONSTRAINTS.md allows. The override itself doesn't change: `ignore_missing_imports` for `vcr` and `vcr.*` only.
+
+- **Why it is still needed.** Checked on 2026-12-24: the wheel of vcrpy 10.0.0 (released on 2026-12-20) holds no `py.typed` and no `.pyi` file, and neither `types-vcrpy` nor `vcrpy-stubs` is on PyPI. The cassette tests still import vcrpy, pinned at 8.3.0.
+- **Approval.** The maintainer chose "Approve the renewal (Recommended)" on 2026-12-24. ADR-0028's 2026-12-24 amendment has the row's old and new wording.
