@@ -82,6 +82,11 @@ def read(root: Path, name: str) -> Overlay:
     raw = read_below(root.resolve(), place(name))
     if raw is Unread.ABSENT or raw is Unread.BROKEN:
         raise ValueError(f"{place(name)}: can't be read as a plain file")
+    return parsed(name, raw)
+
+
+def parsed(name: str, raw: bytes) -> Overlay:
+    """The overlay that `raw`, the bytes of the file of `name`, spells."""
     try:
         leaves = _leaves(strict_yaml.parse(raw.decode()))
         values = _SHAPE.validate_python(

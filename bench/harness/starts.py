@@ -241,9 +241,25 @@ def _git(root: Path, *args: str) -> bytes:
     """What Git prints at `root`, without inherited GIT_* variables: GIT_DIR would
     outrank `root`. It reads each object as it was stored: one that `git replace` put
     in its place could hide a start record."""
+    return subprocess.check_output(["git", *args], cwd=root, env=_env())
+
+
+def _env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    return subprocess.check_output(["git", *args], cwd=root, env=env)
+    return env | {"GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+def file_at(root: Path, commit: str, name: str) -> bytes:
+    """What the file `name` holds in `commit`, read from Git as `_git` reads. So a change
+    on disk that Git was told not to show isn't in it (#486). What Git says of a failure
+    names the commit, so it is dropped."""
+    command = ["git", "cat-file", "blob", f"{commit}:{name}"]
+    found = subprocess.run(
+        command, cwd=root, env=_env(), capture_output=True, check=False
+    )
+    if found.returncode:
+        raise ValueError(f"{name}: Git has no such file at the report's commit")
+    return found.stdout
 
 
 def _listed(root: Path, command: str, *args: str) -> list[str]:

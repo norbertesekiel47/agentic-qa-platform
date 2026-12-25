@@ -89,6 +89,10 @@ class _Read(BaseModel):
 
 
 class Call(_Read):
+    role: str
+    mode: str
+    provider: str
+    model: str
     cost_usd: Usd
 
 
@@ -505,8 +509,7 @@ def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Jso
             f"{starts.STARTS}: a record of {', '.join(strangers)}, and no report was "
             "given"
         )
-    for each in given:
-        _adds_up(each)
+    _agree(root, given)
     repeated = _flake_runs(root, given, flakes)
     document = _document(runs, missing, records)
     if repeated:
@@ -518,6 +521,16 @@ def gathered(root: Path, folders: Sequence[Path], flakes: Sequence[Path]) -> Jso
             for each in repeated
         }
     return document
+
+
+def _agree(root: Path, given: Iterable[Given[Report]]) -> None:
+    """Refuse a report whose own account can't be true, once every one adds up."""
+    for each in given:
+        _adds_up(each)
+    for each in given:
+        path, report = each.path, each.report
+        _refuse_calls(path, report.runs, report.models, "heal")
+        _refuse_overlay(root, path, report.commit, report.overlay)
 
 
 def _adds_up(given: Given[Report]) -> None:
@@ -560,6 +573,43 @@ def _laid(report: Report, overlay: Overlay) -> bool:
     """Whether `report` ran with each value of `overlay`."""
     models = {role: each.model for role, each in report.models.items()}
     return overlay.values.items() <= overlays.held(report.perception, models).items()
+
+
+def _refuse_calls(
+    path: Path, runs: Iterable[Receipt], models: Mapping[str, Model], mode: str
+) -> None:
+    """Refuse a call in `runs` that a run in `mode` with `models` doesn't make. The
+    digests cover the calls, so a report whose `models` were edited is refused, unless
+    none of its runs called one of them (#486)."""
+    for place, receipt in enumerate(runs):
+        for call in receipt.calls:
+            of = models.get(call.role)
+            if (
+                of is None
+                or (call.mode, call.provider) != (mode, of.provider)
+                or call.model not in (of.model, of.fallback)
+            ):
+                raise ValueError(
+                    f"{path}: runs.{place}: calls, models: they don't agree"
+                )
+
+
+def _refuse_overlay(
+    root: Path, path: Path, commit: str, overlay: Overlay | None
+) -> None:
+    """Refuse an overlay that isn't its own file, as Git has it at `commit`: one whose
+    name was typed over another's values, or whose file had changes that Git was told
+    not to show (#486). Its name is judged before it becomes part of a path."""
+    if overlay is None:
+        return
+    if overlay.name not in overlays.NAMES:
+        raise ValueError(f"{path}: overlay: not one of {', '.join(overlays.NAMES)}")
+    place = overlays.place(overlay.name)
+    held = overlays.parsed(overlay.name, starts.file_at(root, commit, place))
+    if held._asdict() != overlay.model_dump():
+        raise ValueError(
+            f"{path}: overlay: not {place} as Git has it at the report's commit"
+        )
 
 
 def _document(
