@@ -1,8 +1,9 @@
-"""Screenshots of the run viewer for its pull requests (#249, #313; UX_SPEC §9):
-the `drift_consistent` report of a fixture run on #240's moved page, and the
-Screenshot tab of a run there whose heal gave up, at 390 and 1440 px wide, in the
-dark and the light theme. Never a real app's record: run records hold page text
-(TESTING §5). From the repository root:
+"""Screenshots of the run viewer for its pull requests (#249, #313, #395; UX_SPEC
+§9): the `drift_consistent` report of a fixture run on #240's moved page, the
+Screenshot tab of a run there whose heal gave up, and the report of a verified replay
+on #256's red badge page, whole and on the check that failed, at 390 and 1440 px
+wide, in the dark and the light theme. Never a real app's record: run records hold
+page text (TESTING §5). From the repository root:
 
     uv run python -m packages.cli.tests.report_screenshots docs/media/report
 """
@@ -12,6 +13,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
@@ -20,17 +22,26 @@ from aqa_cli.main import app as aqa
 from aqa_runner.sandbox import launch
 from playwright.async_api import async_playwright
 
-from packages.cli.tests.report_fixtures import Ran, healed, unhealed
+from packages.cli.tests.report_fixtures import Ran, healed, looked_at, unhealed
 
 # Each width and the height of its viewport, as the browser tests size them.
 SIZES: Final = {390: 844, 1440: 900}
 SCHEMES: Final[tuple[Literal["dark", "light"], ...]] = ("dark", "light")
 
 
-async def shoot(report: Path, out: Path, name: str, tab: str | None) -> list[Path]:
-    """Full-page screenshots of the report at `report`, one per size and
-    scheme, in `out` as `<name>-<width>-<scheme>.png`, with the tab `tab` open
-    when it names one, in a Chromium launched as every run's is."""
+@dataclass(frozen=True)
+class Shot:
+    """What a screenshot shows of a report: its name, what is clicked first, if
+    anything, and whether it holds the whole page or the one screen that shows."""
+
+    name: str
+    click: str | None = None
+    full_page: bool = True
+
+
+async def shoot(report: Path, out: Path, shot: Shot) -> list[Path]:
+    """`shot` of the report at `report`, one per size and scheme, in `out` as
+    `<name>-<width>-<scheme>.png`, in a Chromium launched as every run's is."""
     shots = []
     async with async_playwright() as playwright:
         browser = await launch(playwright.chromium)
@@ -43,22 +54,29 @@ async def shoot(report: Path, out: Path, name: str, tab: str | None) -> list[Pat
                     )
                     page = await context.new_page()
                     await page.goto(report.as_uri())
-                    if tab is not None:
-                        await page.click(f"#tab-{tab}")
-                    shot = out / f"{name}-{width}-{scheme}.png"
-                    await page.screenshot(path=shot, full_page=True)
+                    if shot.click is not None:
+                        await page.click(shot.click)
+                    path = out / f"{shot.name}-{width}-{scheme}.png"
+                    await page.screenshot(path=path, full_page=shot.full_page)
                     await context.close()
-                    shots.append(shot)
+                    shots.append(path)
         finally:
             await browser.close()
     return shots
 
 
-# Each shot's name, the fixture run it shows, and the tab it opens, if any: the
-# Screenshot tab opens on the drifted step, the first that didn't pass.
-SHOTS: Final[tuple[tuple[str, Callable[[Path], Ran], str | None], ...]] = (
-    ("drift-consistent", healed, None),
-    ("screenshot-tab", unhealed, "screenshot"),
+# Each fixture run and its shots: the Screenshot tab opens on the drifted step, the
+# first that didn't pass, and the failed check's row links to its card.
+SHOTS: Final[tuple[tuple[Callable[[Path], Ran], tuple[Shot, ...]], ...]] = (
+    (healed, (Shot("drift-consistent"),)),
+    (unhealed, (Shot("screenshot-tab", click="#tab-screenshot"),)),
+    (
+        looked_at,
+        (
+            Shot("verified"),
+            Shot("verified-check", click='a[href="#check-1"]', full_page=False),
+        ),
+    ),
 )
 
 
@@ -69,8 +87,8 @@ def main(out: Path) -> list[Path]:
     started = Path.cwd()
     shots = []
     with tempfile.TemporaryDirectory() as scratch:
-        for name, run, tab in SHOTS:
-            ran = run(Path(scratch) / name / "qa")
+        for run, wanted in SHOTS:
+            ran = run(Path(scratch) / run.__name__ / "qa")
             os.chdir(ran.root)
             try:
                 result = typer.testing.CliRunner().invoke(
@@ -81,7 +99,8 @@ def main(out: Path) -> list[Path]:
             if result.exit_code != 0:
                 raise SystemExit(result.output)
             report = ran.record / "report.html"
-            shots.extend(asyncio.run(shoot(report, out, name, tab)))
+            for shot in wanted:
+                shots.extend(asyncio.run(shoot(report, out, shot)))
     return shots
 
 
