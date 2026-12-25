@@ -90,6 +90,7 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 - **The header's panel** was open over the cart's page in all six walks, once the cart had been opened by the header's link: 420×275 px at (836, 64) with one kind of item in the cart, and 403 px high with two. Changing the quantity doesn't move the pointer, so the panel then covered the control that opens the promotion code's field, until a click on the page's own "Cart" heading. It covered none of the list, the total and the Go to checkout button.
 - **The amounts** (`update-cart`): three sweatshirts at €10.00 show a subtotal of €30.00, a discount of "- €6.00" and a total of €24.00. The sweatshirt's own line shows €24.00 too.
 - **The Go to checkout button** (`update-cart` 3) is 360×40 px at (896, 612), wholly inside the 1280×800 viewport with no scrolling.
+
 ## The checkout
 
 - **All four steps are on one page, and each heading shows whichever step is open:** Shipping Address, Delivery, Payment and Review. The open step is in the address, `?step=`.
@@ -177,3 +178,38 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 - **The order's status** (`order-history` 2): the line measures 7.73:1, with the pointer where the last click left it and with the pointer in the page's corner. The order's status measured alone gives the same ratio.
 - **Accessible names:** no field of the Add address dialog has one. In the sign-in form only the email has one, from its title: "Enter a valid email address."
 - **What outlives a reset:** a browser that is still signed in shows the address book from before the reset, also when the page is loaded again. A new sign-in shows the seeded one.
+
+## Countries, search and categories
+
+- **The header and the footer are inside the page's main part.** The footer lists every category by name on each page, so a claim about a category's name says which element holds it.
+- **The search drawer is outside that part,** in an element that HeadlessUI adds to the page. When it finds nothing, it repeats what was typed, as in `No products found for "Medusa Sweatshirt"`. So the name in the drawer is no result: the name in its list is.
+- **The menu's countries are in the page only while the pointer is on their row.** A click on "Shipping to:" leaves it there. A choice closes the menu and opens the same page under the new country's code.
+- **All seven countries are in one region,** with the same prices in euros. So once the menu is closed, only the address tells one country's page from another's.
+
+### `switch-region`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The sweatshirt's page in Germany's store is shown, at the address /de/products/sweatshirt | `url_matches` `/de/products/sweatshirt(\?\|$)` (path) | Expectation 1 again: the heading is the same in every country. The menu's "Shipping to: Germany": the flow doesn't open the menu again |
+| 1 | The page's heading reads "Medusa Sweatshirt" | `text_in_target` "Medusa Sweatshirt" on the product's heading, `div#product-info h1` | Expectation 0 again: a page can fail at the right address |
+
+### `search-products`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The search drawer's list of results shows "Medusa Sweatshirt" | `text_in_target` "Medusa Sweatshirt" on the drawer's list of results, `ul.py-2`. That is the list whatever was searched for, so the text is what names the product | `text_visible` of the name, or the name anywhere in the drawer: when it finds nothing, the drawer repeats what was typed. The search page's own list: the flow doesn't open that page |
+| 1 | *(visual: deterministic)* The sweatshirt's result shows its photo beside its name, and nothing covers the name | `pixel_diff` on the sweatshirt's result, `ul.py-2 > li`. That is its result only while the search finds one product, as this one does: the element says nothing of which product it shows | `visible_unoccluded` on the name: it tests one point, its center. The invariant for broken images: the photo loads either way |
+
+### `browse-category`
+| # | Expectation | Establishing check(s) | Not acceptable |
+|---|---|---|---|
+| 0 | The page's heading reads "Sweatshirts" | `text_in_target` "Sweatshirts" on the page's main heading, `h1`. Every page has one there, so the text is what names the category | `text_visible` "Sweatshirts": the footer says it on every page |
+| 1 | The category's list of products shows "Medusa Sweatshirt" | `text_in_target` "Medusa Sweatshirt" on the category's list of products | The address: it names the category, not what is in it |
+| 2 | The sweatshirt's price is €10.00 | `text_visible` "€10.00": the page shows one price | Expectation 1 again: a card shows its name whatever it costs |
+| 3 | *(visual: deterministic)* The category's heading is drawn in full, with no letter cut off | `pixel_diff` on the block that holds the heading, `div.flex-row.mb-8.text-2xl-semi`. That is the block on any category's page, and not the heading itself: its size doesn't depend on the heading's | Expectation 0 again: text that is cut off is still in the page. `visible_unoccluded`: the center of a cut heading is in view |
+
+### Evidence for countries, search and categories
+On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this section.
+
+- **The country list** (`switch-region`): no country was in the page before the click on "Shipping to: Denmark", and seven were after it, each named by the country alone. Right after the choice the address is still the old one. Once the page has settled it is /de/products/sweatshirt, with the size that the page's own script adds, the menu is closed, and the heading is the same.
+- **The drawer** (`search-products`) sends its search 250 ms after the last input and says "Searching…" until the answer is there, about 0.3 s after the typing. So the page has to be given a second before it is read. "Medusa Sweatshirt" finds one product. "sweat" finds two, and "medusa" all four.
+- **What repeats** on the category's page (`browse-category`): "Sweatshirts" shows twice, in the heading and in the footer. "€10.00" and "Medusa Sweatshirt" show once.
+- **Each of the four rows in `config.yaml` finds one visible element.** The two looks lie wholly inside the 1280×800 viewport with no scrolling: the result is 447×89 px at (833, 112), and the heading's block 956×48 px at (300, 88). Their pixels were the same in both walks, and the pointer was on neither. Those two checks have no baseline image yet.

@@ -3,6 +3,7 @@
 import Image from "next/image"
 import type { Hit as HitType } from "instantsearch.js"
 
+import { benchFlag } from "@lib/bench-flags"
 import LocalizedClientLink from "@modules/common/components/localized-client-link"
 import PlaceholderImage from "@modules/common/icons/placeholder-image"
 import { Text } from "@modules/common/components/ui"
@@ -23,6 +24,10 @@ const SearchHit = ({ hit, onNavigate }: SearchHitProps) => {
     return null
   }
 
+  // medusa-bug-033 (ADR-0022 flag): the photo is twice as wide in a row that kept its width, so it
+  // lies over the start of the name.
+  const photoWidth = benchFlag("n5wo") ? "w-28 -mr-14" : "w-14"
+
   return (
     <li>
       <LocalizedClientLink
@@ -31,7 +36,9 @@ const SearchHit = ({ hit, onNavigate }: SearchHitProps) => {
         className="flex items-center gap-x-4 px-4 py-3 hover:bg-ui-bg-base-hover"
         data-testid="search-hit-link"
       >
-        <div className="relative h-16 w-14 shrink-0 overflow-hidden rounded-rounded bg-ui-bg-subtle">
+        <div
+          className={`relative h-16 ${photoWidth} shrink-0 overflow-hidden rounded-rounded bg-ui-bg-subtle`}
+        >
           {hit.thumbnail ? (
             <Image
               src={hit.thumbnail}
