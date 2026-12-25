@@ -5,6 +5,7 @@ import pytest
 from aqa_core.schema import Contract
 from aqa_runner import binding
 from aqa_runner.binding import (
+    SCRIPT,
     Bind,
     HeldRegion,
     Refused,
@@ -295,6 +296,17 @@ def test_copy_and_child_bounds_refuse_rather_than_pick(
     in_session(scenario)
 
 
+def test_a_custom_element_beside_one_of_another_class_is_a_copy_itself() -> None:
+    async def scenario(session: BrowserSession) -> None:
+        await put(
+            session,
+            '<main><x-item class="a"></x-item><x-item class="b"></x-item></main>',
+        )
+        assert await verdict(session, "x-item", None) == Refused("unlisted_copies")
+
+    in_session(scenario)
+
+
 def test_a_listed_subject_does_not_consult_the_copy_detector() -> None:
     async def scenario(session: BrowserSession) -> None:
         html = (
@@ -448,17 +460,22 @@ def test_capture_copy_census_is_exactly_the_article_meta_pairs(page: str) -> Non
     in_session(scenario)
 
 
-def test_detector_ancestor_limit_is_a_refusal() -> None:
+def test_detector_read_limit_is_a_refusal() -> None:
+    # Sixteen levels of 64 like sections, whose class lists of 1,000 characters
+    # come to more than the check reads. No level is past the limit alone.
+    section = f'<section class="{"a" * 1000}">'
+    like = f"{section}</section>" * 63
+
     async def scenario(session: BrowserSession) -> None:
         await put(
             session,
             "<main>"
-            + "<section>" * 16
+            + section * 16
             + "<x-item><span>1</span></x-item>"
-            + "</section>" * 16
+            + f"</section>{like}" * 16
             + "</main>",
         )
-        assert await verdict(session, "span", None) == Refused("too_many")
+        assert await verdict(session, "span", None) == Refused("too_much_to_check")
 
     in_session(scenario)
 
@@ -690,6 +707,244 @@ def test_sixteen_ancestors_without_copies_still_bind_as_offered() -> None:
         assert await verdict(session, "span", None) == Bind()
 
     in_session(scenario)
+
+
+REGIONS = [f"region-{chr(65 + i)}" for i in range(9)]
+
+
+@pytest.mark.parametrize("above", [16, 17, 40, 400])
+@pytest.mark.parametrize(
+    ("classes", "expected"),
+    [
+        pytest.param(REGIONS[:2], Refused("unlisted_copies"), id="two-copies"),
+        pytest.param(REGIONS[:8], Refused("unlisted_copies"), id="eight-copies"),
+        pytest.param(REGIONS, Refused("too_many"), id="nine-copies"),
+        pytest.param(["row"] * 64, Bind(), id="64-like-siblings"),
+        pytest.param(["row"] * 65, Refused("too_many"), id="65-like-siblings"),
+    ],
+)
+def test_copies_and_children_have_the_same_limits_at_every_depth(
+    above: int, classes: list[str], expected: Bind | Refused
+) -> None:
+    # `main` and a branch's top, then plain wraps and the custom element: the
+    # branches differ only at the far end of the walk up.
+    wraps = above - 3
+    branches = "".join(
+        f'<div class="{name}">{"<div>" * wraps}<x-item><span>{i}</span></x-item>'
+        f"{'</div>' * wraps}</div>"
+        for i, name in enumerate(classes)
+    )
+
+    async def scenario(session: BrowserSession) -> tuple[int, Bind | Refused]:
+        await put(session, f"<main>{branches}</main>")
+        deep = await session.page.evaluate("""() => {
+            let above = 0, e = document.querySelector("span");
+            while ((e = e.parentElement) !== document.body) above++;
+            return above;
+        }""")
+        return deep, await verdict(session, "main > div:first-child span", None)
+
+    assert in_session(scenario) == (above, expected)
+
+
+# What the check may read, written here too, so that a changed limit fails.
+READS = 1_000_000
+
+
+def a_pair(first: str, after: str = "") -> str:
+    """Two copies of a span, in branches whose classes are `first` and
+    `second`, with `after` behind the second one. Without `after`, telling that
+    they are copies takes eight reads and the two class lists: the span's three
+    ancestors, their children (one, then two) and the second branch's two."""
+    return (
+        f'<main><div class="{first}"><x-item><span>1</span></x-item></div>'
+        f'<div class="second"><x-item><span>2</span>{after}</x-item></div></main>'
+    )
+
+
+# With this for `first`, `a_pair` takes every read there is.
+EXACTLY = "a" * (READS - 8 - len("second"))
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(a_pair(EXACTLY), Refused("unlisted_copies"), id="at-the-limit"),
+        pytest.param(
+            a_pair(EXACTLY + "a"), Refused("too_much_to_check"), id="one-past-it"
+        ),
+        pytest.param(
+            a_pair(EXACTLY, after="<b></b>"),
+            Refused("unlisted_copies"),
+            id="a-copy-found-first-in-the-same-list",
+        ),
+        pytest.param(
+            f'<main><div class="{"a" * READS}">{a_pair("first")}</div>'
+            '<div class="other"></div></main>',
+            Refused("unlisted_copies"),
+            id="a-copy-found-first-on-a-nearer-level",
+        ),
+    ],
+)
+def test_past_a_million_reads_the_check_says_so_unless_it_found_a_copy(
+    html: str, expected: Refused
+) -> None:
+    async def scenario(session: BrowserSession) -> Bind | Refused:
+        await put(session, html)
+        return await verdict(session, "span", None)
+
+    assert in_session(scenario) == expected
+
+
+# Asks the engine for `window.offered`'s copies in the page's own world, whose
+# natives count what they hand out: one for each ancestor and each child, one for
+# each hundred characters of a tag, and a class list's characters when it is asked
+# for, since a page with no doctype can have it split into names then. The engine
+# looks its natives up on first use, so it gets these.
+COUNTED = """(source) => {
+    let read = 0;
+    const natively = (type, name, seen) => {
+        const own = Object.getOwnPropertyDescriptor(type.prototype, name);
+        Object.defineProperty(type.prototype, name, {
+            ...own, get() { return seen(own.get.call(this)); },
+        });
+    };
+    natively(Node, "parentElement", (above) => { read += 1; return above; });
+    natively(Element, "children", (all) => new Proxy(all, { get: (target, key) => {
+        if (/^[0-9]+$/.test(String(key))) read += 1;
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" && key !== Symbol.iterator
+            ? value.bind(target) : value;
+    } }));
+    natively(Element, "classList", (names) => { read += names.value.length; return names; });
+    natively(Element, "localName", (tag) => {
+        read += Math.floor(tag.length / 100); return tag;
+    });
+    (0, eval)(source).queryAll(window.offered, "copies");
+    return read;
+}"""
+
+
+async def counted(
+    session: BrowserSession, build: str, doctype: str = "<!doctype html>"
+) -> int:
+    """What the check reads on the page `build` makes, whose `offered` is the
+    element asked about. The page isn't drawn, which the check never asks."""
+    await put(session, f"{doctype}<body hidden></body>")
+    await session.page.evaluate(build)
+    read: int = await session.page.evaluate(COUNTED, SCRIPT)
+    return read
+
+
+def test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list() -> None:
+    build = """() => {
+        document.body.innerHTML = "<main>" + ["first", "second", "third"].map((name) =>
+            `<div class="${name}"><x-item><span></span></x-item></div>`).join("") + "</main>";
+        window.offered = document.querySelector("span");
+    }"""
+    # The span's three ancestors and body, where the walk ends; the first
+    # branch's child, the three branches, and two in each of the others; and
+    # each class list once, the first branch's too.
+    by_hand = 4 + (1 + 3 + 2 * 2) + len("first" + "second" + "third")
+
+    assert in_session(lambda session: counted(session, build)) == by_hand
+
+
+def test_with_no_doctype_a_class_list_past_the_limit_is_never_asked_for() -> None:
+    # Chromium splits the attribute again there, when the list is asked for.
+    build = """() => {
+        document.body.innerHTML = '<main><div><x-item><span></span></x-item></div>' +
+            '<div class="second"><x-item><span></span></x-item></div></main>';
+        window.offered = document.querySelector("span");
+        document.querySelector("div").className = "Aa ".repeat(400000);
+    }"""
+
+    async def scenario(session: BrowserSession) -> tuple[str, int]:
+        read = await counted(session, build, doctype="")
+        return await session.page.evaluate("document.compatMode"), read
+
+    # The span's three ancestors, the first branch's child and the two branches.
+    assert in_session(scenario) == ("BackCompat", 3 + 1 + 2)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(
+            """() => {
+                document.body.innerHTML = '<main><div class="first"><x-item><span></span>' +
+                    '</x-item></div><div class="second"><x-item></x-item></div></main>';
+                window.offered = document.querySelector("span");
+                const other = document.querySelector(".second x-item");
+                for (let i = 0; i < 1500000; i++) other.append(document.createElement("b"));
+            }""",
+            id="a-branch-of-1500000-elements",
+        ),
+        pytest.param(
+            """() => {
+                const names = "u-v ".repeat(25000);
+                let at = document.body;
+                for (let level = 0; level < 15; level++) {
+                    const tag = level === 14 ? "x-item" : "div";
+                    const like = Array.from({ length: 64 }, () => {
+                        const e = document.createElement(tag); e.className = names; return e;
+                    });
+                    at.append(...like);
+                    at = like[0];
+                }
+                window.offered = at.appendChild(document.createElement("span"));
+            }""",
+            id="class-lists-of-100000-characters",
+        ),
+        pytest.param(
+            """() => {
+                const names = "u-v ".repeat(25000);
+                let at = document.body;
+                for (let level = 0; level < 15; level++) {
+                    const tag = level === 14 ? "x-item" : "div";
+                    const like = Array.from({ length: 64 }, () => {
+                        const e = document.createElement(tag);
+                        e.setAttributeNS("urn:decoy", "class", "");
+                        e.className = names;
+                        return e;
+                    });
+                    at.append(...like);
+                    at = like[0];
+                }
+                if (at.getAttribute("class") !== "" || at.classList.length !== 1) throw at;
+                window.offered = at.appendChild(document.createElement("span"));
+            }""",
+            id="the-same-behind-an-empty-class-in-another-namespace",
+        ),
+        pytest.param(
+            """() => {
+                const long = "b".repeat(799), tag = (end) => document.createElement(long + end);
+                document.body.innerHTML = '<main><div class="first"><x-item></x-item></div>' +
+                    '<div class="second"><x-item></x-item></div></main>';
+                const [own, other] = document.querySelectorAll("x-item");
+                window.offered = own.appendChild(tag("a"));
+                const unlike = [tag("b"), tag("c")];
+                for (let i = 0; i < 200000; i++) other.append(unlike[i % 2].cloneNode());
+            }""",
+            id="200000-tags-of-800-characters",
+        ),
+        pytest.param(
+            """() => {
+                document.body.innerHTML = "<main><div><x-item><span></span></x-item></div></main>";
+                window.offered = document.querySelector("span");
+                const main = document.querySelector("main");
+                for (let i = 0; i < 1500000; i++) main.append(document.createElement("div"));
+            }""",
+            id="1500000-siblings",
+        ),
+    ],
+)
+def test_the_costliest_pages_make_the_check_read_no_more_than_its_limit(
+    build: str,
+) -> None:
+    # Past the limit by at most the read that finds it spent and the nine
+    # elements of an answer.
+    assert in_session(lambda session: counted(session, build)) <= READS + 10
 
 
 def test_reset_rearms_a_completed_slow_write_cycle() -> None:

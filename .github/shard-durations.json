@@ -95,6 +95,7 @@
   "packages/runner/tests/test_coverage_plan.py": 1.3,
   "packages/runner/tests/test_covered_field_runs.py": 55.3,
   "packages/runner/tests/test_covered_fields.py": 46.4,
+  "packages/runner/tests/test_deep_targets.py": 62.7,
   "packages/runner/tests/test_describe_parts.py": 18.5,
   "packages/runner/tests/test_document_actions.py": 49.7,
   "packages/runner/tests/test_document_origins.py": 26.1,
