@@ -17,13 +17,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
-from contextlib import (
-    AbstractContextManager,
-    chdir,
-    contextmanager,
-    redirect_stderr,
-    redirect_stdout,
-)
+from contextlib import chdir, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
@@ -350,7 +344,7 @@ class RefusalTests(GuardTestCase):
             Path("bench/harness") / each for each in ("metrics.py", "run.py")
         )
         elsewhere = Path("/nowhere")
-        faults: dict[Path, AbstractContextManager[object]] = {
+        faults: dict[Path, Any] = {
             package: patch.dict(self.code, {package: elsewhere / package}),
             module: patch.dict(self.modules, {module: elsewhere / module}),
             script: patch("sys.argv", ["bench/run.py"]),
