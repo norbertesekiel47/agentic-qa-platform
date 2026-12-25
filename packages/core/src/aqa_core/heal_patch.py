@@ -27,6 +27,7 @@ from aqa_core.compiled import (
     TargetCheck,
     TextInTarget,
     allowed_for_assertion,
+    by_row_text,
     css_strings,
     css_tokens,
 )
@@ -75,7 +76,8 @@ def _strings(level: Locator) -> Iterator[tuple[str, list[str]]]:
     """Each field of `level` that finds its element by text a claim could
     spell, with that text: a testid, a css value's strings and names, and a
     held value. A role's name, a label and a placeholder are refused on an
-    assertion's target as they are (`allowed_for_assertion`)."""
+    assertion's target as they are (`allowed_for_assertion`), and its row's
+    text on any target (`_written`)."""
     if isinstance(level, ByTestId):
         yield "testid", [level.testid]
     if isinstance(level, ByCss):
@@ -122,12 +124,16 @@ def _written(
 ) -> Iterator[str]:
     """Problems with a locator the heal wrote at `path`, at each of its
     levels, since a scope finds the element as much as its locator does: a
-    css value that finds its element by position, and, for a target an
-    assertion reads, a kind the generator never gives one (ADR-0025) or a
-    string that spells a text check's claim on its meaning."""
+    css value that finds its element by position, its row's text, which
+    picks one of several look-alikes and which only explore writes (#434),
+    and, for a target an assertion reads, a kind the generator never gives
+    one (ADR-0025) or a string that spells a text check's claim on its
+    meaning."""
     for where, level in locator_levels(path, locator, scope_key="/scope"):
         if isinstance(level, ByCss) and _positional(level.css):
             yield f"{where}/css: a heal finds no element by its position among its siblings"
+        if isinstance(level, ByCss) and level.holds_text is not None:
+            yield f"{where}/holds_text: a heal finds no element by its row's text"
         if not asserted:
             continue
         if not allowed_for_assertion(level, checks_text=bool(claims)):
@@ -186,8 +192,10 @@ def _added_problems(
 def _target_problems(script: CompiledScript, healed: CompiledScript) -> Iterator[str]:
     """Targets match by name: each committed one keeps its meaning and
     contract, and one the heal adds is for a click it inserts
-    (`_added_problems`). Only a locator the heal wrote, one its target didn't
-    have, is held to the grammar here, so a person's reviewed edit stands."""
+    (`_added_problems`). One found by its row's text keeps its locators too:
+    any other could find another row's element (#434). Only a locator the heal
+    wrote, one its target didn't have, is held to the grammar here, so a
+    person's reviewed edit stands."""
     asserted = {
         check.target for check in script.assertions if isinstance(check, TargetCheck)
     }
@@ -207,6 +215,13 @@ def _target_problems(script: CompiledScript, healed: CompiledScript) -> Iterator
             yield (
                 f"{path}/contract: a heal never changes a subject contract, which "
                 "only the reviewed config gives"
+            )
+        if rebound.locators != target.locators and any(
+            by_row_text(locator) for locator in target.locators
+        ):
+            yield (
+                f"{path}/locators: a heal never changes the locators of a target "
+                "found by its row's text"
             )
         for index, locator in enumerate(rebound.locators):
             if locator not in target.locators:

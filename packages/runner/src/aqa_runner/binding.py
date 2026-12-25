@@ -83,8 +83,25 @@ _PRESSED_BY_PARTS = (
 # `_r_1_`, or `_R_1lcqH1_` where the server rendered. A hyphen may come first,
 # since an `identifierPrefix` such as `my-app-` goes inside the underscores. The
 # colons and guillemets of earlier releases are in no plain identifier (ADR-0025's
-# #456 amendment). The generator and `SCRIPT`'s `stable` both read this pattern.
+# #456 amendment). The generator and `STABLE` both read this pattern.
 USE_ID = "[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_"
+
+# `locator_generation.stable` in JavaScript: whether a css locator may use the
+# class `s`. This engine tells copies apart by it, and the generator tells a
+# list's names from its rows.
+STABLE = """((s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
+        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
+        !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
+          "hover", "open", "selected", "show"].includes(s) &&
+        !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p)))
+""".strip().replace("$USE_ID", USE_ID)
+
+# How much of the page one check for copies reads (`SCRIPT`'s `copies`), since the
+# page chooses how much there is. One read is an ancestor the walk steps to, a
+# child in a list it goes through, a character of a class attribute it compares,
+# or a hundred characters of a tag, which no ordinary tag has (ADR-0025's #464
+# amendment).
+COPY_READS = 1_000_000
 
 ENGINE = "aqa-binding"
 SCRIPT = (
@@ -124,6 +141,8 @@ SCRIPT = (
     const getRootNode = native("Node", "getRootNode"), parentNode = native("Node", "parentNode");
     const assignedSlot = native("Element", "assignedSlot"), host = native("ShadowRoot", "host");
     const fits = native("Element", "matches"), getAttribute = native("Element", "getAttribute");
+    const closest = native("Element", "closest");
+    const getAttributeNS = native("Element", "getAttributeNS");
     const inputLabels = native("HTMLInputElement", "labels");
     const buttonLabels = native("HTMLButtonElement", "labels");
     const labelled = native("HTMLLabelElement", "control");
@@ -149,31 +168,70 @@ SCRIPT = (
         if (!checkVisibility(e) || style.visibility !== "visible") return false;
         const box = getBoundingClientRect(e); return box.width > 0 && box.height > 0;
     };
-    const stable = (s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
-        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
-        !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
-          "hover", "open", "selected", "show"].includes(s) &&
-        !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p));
+    const stable = $STABLE;
     const classes = (e) => [...classList(e)].filter(stable).sort().join(" ");
+    // What `walk` throws when its reads run out.
+    const SPENT = Symbol();
+    // `e` and its copies, up to nine of them, which is too many; nine children
+    // of one parent when there are too many of those; `e` alone when the reads
+    // ran out before a copy was found; or none.
     const copies = (e) => {
-        const found = new Set([e]); const path = [localName(e)];
-        let child = e;
-        for (let n = 0, a = parentElement(e); a && localName(a) !== "body" &&
-             localName(a) !== "html"; n++, child = a, a = parentElement(a)) {
-            if (n === 16) return [e];
-            if (path.some((tag) => tag.includes("-"))) {
-                if (children(a).length > 64) return [e];
-                for (const other of children(a)) {
-                    if (other === child || localName(other) !== localName(child) ||
-                        classes(other) === classes(child)) continue;
-                    let matches = [other];
-                    for (const tag of path.slice(1)) matches = matches.flatMap(
-                        (node) => [...children(node)].filter((c) => localName(c) === tag));
-                    for (const match of matches) found.add(match);
-                    if (found.size > 8) return [e];
+        const found = new Set([e]);
+        let left = $COPY_READS;
+        // Counts what is read next, before it is.
+        const read = (count) => { left -= count; if (left < 0) throw SPENT; };
+        try {
+            return walk(e, found, read);
+        } catch (why) {
+            if (why !== SPENT) throw why;
+            return [...found];
+        }
+    };
+    const walk = (e, found, read) => {
+        // The tags from `e` up to `child`, and whether one is a custom element's.
+        const path = []; let custom = false;
+        // The tag of the node the walk goes to. Its characters count too, since
+        // comparing or searching a long one costs more than its node does.
+        const step = (node) => {
+            const tag = localName(node);
+            read(1 + Math.floor(tag.length / 100));
+            return tag;
+        };
+        // Its stable classes. The attribute is counted before `classList` is asked
+        // for, which can split it into names, and is the one `classList` reads: a
+        // `class` in another namespace can answer `getAttribute`.
+        const styles = (node) => {
+            read((getAttributeNS(node, null, "class") ?? "").length);
+            return classes(node);
+        };
+        // Adds to `found` what the path reaches down from `other`, a sibling of
+        // its last step, until that is too many.
+        const follow = (other) => {
+            let nodes = [other];
+            for (let at = path.length - 2; at >= 0 && nodes.length > 0; at--) {
+                const below = [];
+                for (const node of nodes) for (const c of children(node)) {
+                    if (step(c) !== path[at]) continue;
+                    below.push(c);
+                    if (at === 0 && found.add(c).size > 8) return;
                 }
+                nodes = below;
             }
-            path.unshift(localName(a));
+        };
+        for (let child = e, a = parentElement(e); a && localName(a) !== "body" &&
+             localName(a) !== "html"; child = a, a = parentElement(a)) {
+            const tag = step(child);
+            path.push(tag); custom ||= tag.includes("-");
+            if (!custom) continue;
+            if (children(a).length > 64) return [].slice.call(children(a), 0, 9);
+            let own;
+            for (const other of children(a)) {
+                if (step(other) !== tag || other === child) continue;
+                own ??= styles(child);
+                if (styles(other) === own) continue;
+                if (child === e) found.add(other); else follow(other);
+                if (found.size > 8) return [...found];
+            }
         }
         return found.size > 1 ? [...found] : [];
     };
@@ -265,6 +323,10 @@ SCRIPT = (
         if (body === "copies") return copies(root);
         const colon = body.indexOf(":");
         const verb = body.slice(0, colon);
+        if (verb === "nearest") {
+            const up = parentElement(root), a = up && closest(up, body.slice(colon + 1));
+            return a ? [a] : [];
+        }
         const [token, region, part, leaf] = body.slice(colon + 1).split("|");
         if (verb === "hold") { held.set(token, root); return []; }
         if (verb === "drop") { held.delete(token); return []; }
@@ -298,7 +360,8 @@ SCRIPT = (
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()""".replace("$USE_ID", USE_ID)
+})()""".replace("$STABLE", STABLE)
+    .replace("$COPY_READS", str(COPY_READS))
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
     .replace("$CLICKED_BY", json.dumps(_CLICKED_BY))
@@ -315,6 +378,12 @@ SHOWN = f"{ENGINE}=shown:"
 # included, as a query from the page does; one that doesn't starts from the
 # filtered element and sees only what is under it.
 DOCUMENT = f"{ENGINE}=document:"
+
+
+def nearest(css: str) -> str:
+    """A chain's first part, inside a filter: the nearest element around the
+    filtered one, in its own tree, that `css` matches, or nothing."""
+    return f"{ENGINE}=nearest:{css}"
 
 
 class UnregisteredEngineError(RuntimeError):
@@ -597,6 +666,7 @@ class Refused:
         "not_leaf",
         "unlisted_copies",
         "too_many",
+        "too_much_to_check",
     ]
 
 
@@ -607,11 +677,7 @@ async def binding_verdict(
     if contract is None:
         copies = await _query(element, "copies")
         try:
-            return (
-                Refused("too_many" if len(copies) == 1 else "unlisted_copies")
-                if copies
-                else Bind()
-            )
+            return _copies_verdict(len(copies))
         finally:
             for copy in copies:
                 await copy.dispose()
@@ -626,6 +692,16 @@ async def binding_verdict(
         if await held.bound(element):
             return Bind()
         return await _refusal(held, element)
+
+
+def _copies_verdict(answer: int) -> Bind | Refused:
+    """The verdict on an element with no contract, by how many elements the
+    engine's `copies` answered with."""
+    if answer == 0:
+        return Bind()
+    if answer == 1:
+        return Refused("too_much_to_check")
+    return Refused("unlisted_copies" if answer <= 8 else "too_many")
 
 
 async def _refusal(held: HeldRegion, element: ElementHandle) -> Refused:
