@@ -126,11 +126,11 @@ TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, an
 - **The limits**, from the job logs of 356 installs in 58 runs (2026-12-24 15:27 to 2026-12-25 06:25 UTC):
   - 10 seconds: that package took over 20 s in all nine installs of a minute or more, and at most 9.4 s in the other 347.
   - 3 minutes: an install that takes all of it, after a skipped mirror, still leaves about 91% of the 308 green shards time to pass. The slowest had 25 s to spare, so no useful limit fits them all.
-- **apt's package lists are read before the limit starts** (`apt-cache gencaches`). On a cold disk that alone can take the 10 seconds: a probe on an AWS runner spent all of them on it and dropped a mirror it had never tried (run 51746647517, at 52f99c8a). The install has to read them anyway, so most of that time moves from one step to the other.
+- **apt's package lists are read before the limit starts** (`apt-cache gencaches`). On a cold disk that alone can take the 10 seconds: a probe on an AWS runner spent all of them on it and dropped a mirror it had never tried (run 51746647517, at 52f99c8a). On AWS's runners the install wins most of that time back: `apt-get update` then needs 2 to 4 s after its last download, against a median of 8.3 s in the 65 older logs. On Azure's it wins back little, so the read adds 1 to 5 s to a normal run.
 - **Shown on GitHub's runners**, Azure's and AWS's, by the probes of pull request #502 (runs 51747608719 at 1ea4f88a and 51748205682 at 964c326f). None of them met a slow mirror, so apt's own rate limit, at 25 kB/s, stood in for one.
   - The nearest mirror slowed: the step ended after 10 to 12 s and left no apt process and no lock. The install then took every Ubuntu package from `https://archive.ubuntu.com`, in 16 to 28 s.
   - Every mirror slowed: the install step failed after 3 minutes with an error that names it, and the job was over in 3 min 34 s.
-  - Nothing slowed: the step took 2 to 5 s, and 9 s on one AWS runner, nearly all of it for reading the lists.
+  - Nothing slowed: the step took 2 to 5 s, and 9 s on one AWS runner, nearly all of it for reading the lists. In #504's own run (51748961718) it took 2 to 5 s in every shard, and 15 to 23 s together with the install. Before, the install alone took 14 s at the median on Azure's runners.
 - **Consequences:**
   - The step needs a runner with `/etc/apt/apt-mirrors.txt`. Without that file, as a `CI_RUNNER` switch may bring, a slow or failed fetch fails the step.
   - A renamed package would trip the step on every run. The warning shows it.
