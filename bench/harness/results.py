@@ -242,7 +242,8 @@ class FlakeReport(_Read):
 
 
 def intact(receipt: Json) -> bool:
-    """Whether `receipt` still has the digest it was written with."""
+    """Whether `receipt` has the digest that the rest of it gives. That covers this
+    one receipt, and neither the report around it nor the run that it came from."""
     rest = {name: value for name, value in receipt.items() if name != "digest"}
     try:
         return canonical_hash(rest) == receipt["digest"]
