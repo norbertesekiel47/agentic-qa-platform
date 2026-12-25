@@ -332,7 +332,9 @@ def admit(root: Path, script: str, typed: Mapping[str, Path | None]) -> None:
 
 def _merged(root: Path) -> None:
     """Refuse a start record that Git holds and this checkout doesn't: one of HEAD's
-    that is gone from the disk, or one that another branch or tag has.
+    that is gone from the disk, or one that another branch or tag has. Refuse also a
+    file in the place of a ref that Git doesn't list: it leaves a damaged one out,
+    with a warning at most, and a record there would go unseen.
 
     Other refs don't count. Some are a tool's snapshots of the working tree (Codex
     keeps such), which hold records that nobody has committed yet."""
@@ -342,12 +344,32 @@ def _merged(root: Path) -> None:
         if not (root / name).is_file():
             raise ValueError(f"HEAD: its start record {_printed(name)} isn't on disk")
     kinds = ("refs/heads", "refs/remotes", "refs/tags")
-    for ref in _lines(root, "for-each-ref", "--format=%(refname)", *kinds):
+    # The files first: a branch that is made in between is then no file too many.
+    files = {each for kind in kinds for each in _ref_files(root, kind)}
+    refs = _lines(root, "for-each-ref", "--format=%(refname)", *kinds)
+    if unread := files.difference(refs):
+        # Git leaves out the `origin/HEAD` that names a damaged branch too, so the
+        # branch comes first: putting it right does the same for the other.
+        ref = min(unread, key=lambda each: (each.endswith("/HEAD"), each))
+        raise ValueError(
+            f"{_printed(ref)}: this file isn't a ref that Git can read, so put it "
+            "right first (bench/README.md says how)"
+        )
+    for ref in refs:
         if not _held(root, ref) <= ours:
             raise ValueError(
                 f"{_printed(ref)}: it has a start record that HEAD doesn't, so merge "
                 "it first"
             )
+
+
+def _ref_files(root: Path, kind: str) -> list[str]:
+    """Each file below Git's folder `kind`, by the name of the ref it would be. Links
+    are followed, as Git does. Refs in the reftable format have no such folder."""
+    top = _git_path(root, kind)
+    found = top.rglob("*", recurse_symlinks=True)
+    files = [each.relative_to(top).as_posix() for each in found if not each.is_dir()]
+    return [f"{kind}/{name}" for name in files]
 
 
 def _held(root: Path, ref: str) -> set[str]:
@@ -394,7 +416,7 @@ def _stashes(root: Path) -> list[list[str]]:
 
 
 def _git_path(root: Path, name: str) -> Path:
-    """Where Git keeps its file `name`, which all worktrees share for a stash."""
+    """Where Git keeps `name`, which all worktrees share for a stash or a branch."""
     path = _git(root, "rev-parse", "--git-path", name)
     return root / os.fsdecode(path).removesuffix("\n")
 
