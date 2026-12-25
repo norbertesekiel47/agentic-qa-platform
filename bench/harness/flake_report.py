@@ -107,7 +107,8 @@ def receipt(
 ) -> Json:
     """One ended replay. `wall_seconds` is its time with its driver's start and stop,
     and `clients_built` the model clients that it asked for. `digest` is the hash of
-    all the rest, so a changed receipt can be told."""
+    all the rest. It covers this one receipt, and neither the report around it nor the
+    run that it came from."""
     document: Json = {
         "schema_version": SCHEMA_VERSION,
         **start._asdict(),
@@ -240,7 +241,7 @@ class Progress:
 
     - `unfinished`: the replay under way, None between two.
     - `clients_built`: how many model clients anything asked for, over the whole run.
-    - `completed`: every planned replay ended, and none asked for a client.
+    - `completed`: every planned replay ended, and nothing asked for a client.
     - `commands`: the command line, quoted for a shell.
     - `ended_at`: when the run ended (`run_report.stamp`), None until it does.
     """

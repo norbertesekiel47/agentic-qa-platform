@@ -1100,19 +1100,20 @@ class FlakeRefusalTests(ResultsTestCase):
         self.assertEqual(self.edit(other_script, "hashes"), theirs)
 
     def test_a_script_changed_where_git_does_not_look(self) -> None:
-        """flake.py takes it, and its report has the split run's commit and tree."""
+        """`run.py --split dev` takes it, and its report has the flake run's commit and
+        tree. flake.py refuses it (#470)."""
         script = self.bench.qa() / ".compiled" / "beta.json"
         self.repo.git("update-index", "--skip-worktree", str(script))
         steps = [SEND, SEND | {"seq": 2}]
         script.write_text(json.dumps(json.loads(script.read_text()) | {"steps": steps}))
-        folder = self.flaked()
+        self.split = self.finish()
         ours, theirs = (
             json.loads((each / "report.json").read_text())
-            for each in (self.split, folder)
+            for each in (self.split, self.good)
         )
         for name in ("commit", "tree", "source_unchanged"):
             self.assertEqual(ours[name], theirs[name])
-        self.refuses(folder, "hashes")
+        self.refuses(self.good, "hashes")
 
     def test_none_or_exactly_one_report_for_each_app(self) -> None:
         copy = self.edited(self.good, lambda report: report["commands"].reverse())
