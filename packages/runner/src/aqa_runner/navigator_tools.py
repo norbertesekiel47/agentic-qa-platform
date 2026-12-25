@@ -65,6 +65,7 @@ from aqa_runner.locator_generation import (
     Seen,
     TargetUses,
     label_meant,
+    name_in_pieces,
     name_under,
     seen_element,
     snapshot_elements,
@@ -603,7 +604,10 @@ class Attempt:
         return self.observation
 
     def _spelled(self, locator: Locator) -> bool:
-        return self.session.redactor.spells(locator.model_dump(mode="json"))
+        redactor = self.session.redactor
+        return redactor.spells(locator.model_dump(mode="json")) or name_in_pieces(
+            redactor, locator
+        )
 
     def _said(self, text: str) -> Redacted:
         return self.session.redactor.redact(text)

@@ -4,13 +4,12 @@ already show its words, as in a store's payment choice. The runner reads it from
 the lines under the control's ref, and uses it only when the page's role locator
 finds the control by it."""
 
-import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final, NamedTuple
 
 import pytest
-from aqa_core.compiled import ByCss, ByRole, Locator, Target
+from aqa_core.compiled import ByCss, ByRole, Locator
 from aqa_runner import locator_generation
 from aqa_runner.binding import ENGINE, is_among
 from aqa_runner.browser_session import BrowserSession
@@ -32,26 +31,33 @@ from playwright.async_api import ElementHandle, Error
 from playwright.async_api import Locator as PlaywrightLocator
 
 from packages.runner.tests import executor_fixtures as fx
-from packages.runner.tests.explore_graph_fixtures import tool
+from packages.runner.tests.explore_graph_fixtures import Move, tool
 from packages.runner.tests.heal_fixtures import (
+    MOVED,
     NO_POINT,
     NO_TOOL,
     Healed,
     basis,
     healed,
     outcomes,
+    rebinding,
 )
 from packages.runner.tests.navigator_fixtures import bound, on_app
 from packages.runner.tests.pilot_pages import in_session, put
-from packages.runner.tests.secret_fixtures import FAKE_VALUE
+from packages.runner.tests.secret_fixtures import (
+    BOUND_AT_START,
+    FAKE_VALUE,
+    OTHER_FAKE_VALUE,
+)
 from packages.runner.tests.test_every_locator_replay import replayed
-from packages.runner.tests.test_heal_bind import GOES_BUSY
+from packages.runner.tests.test_heal_bind import GOES_BUSY, SECRET_CONFIG, locators_of
 from packages.runner.tests.test_held_values import checking
 from packages.runner.tests.test_label_click_runs import options_spec_at, picks
 from packages.runner.tests.test_label_for import Choice, chooses, chosen_once
 from packages.runner.tests.test_locator_generation import ref_of
 from packages.runner.tests.test_navigator_checks import BY, COMPILED, refs
 from packages.runner.tests.test_navigator_refusals import NAMES_LABEL
+from packages.runner.tests.test_replay_repairs import secret_spec_at
 
 
 def under(*lines: str, control: str = "- radio [ref=e21] [cursor=pointer]:") -> str:
@@ -438,48 +444,115 @@ def test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text
     }
 
 
+# Two bound values cut in two, so that the scan finds neither in what a page says:
+# at the first's own space, inside a word of it, and in the second, which has none.
+AT_ITS_SPACE: Final = tuple(FAKE_VALUE.split(" ", 1))
+IN_A_WORD: Final = (FAKE_VALUE[:2], FAKE_VALUE[2:])
+WITH_NO_SPACE: Final = (OTHER_FAKE_VALUE[:11], OTHER_FAKE_VALUE[11:])
+TOKEN_AT_START: Final = BOUND_AT_START.replace("TEST_PASSWORD", "API_TOKEN")
+
+
+def on_lines(parts: tuple[str, ...]) -> str:
+    html = "".join(f"<p>{part}</p>" for part in parts)
+    # As references, which read the same whatever charset a page has.
+    return html.encode("ascii", "xmlcharrefreplace").decode()
+
+
 def test_a_name_that_spells_a_bound_value_is_never_asked_about(
     app: fx.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handed: list[str]
 ) -> None:
-    # A line for each half of the value, so that no line spells it.
-    halves = "".join(f"<p>{half}</p>" for half in FAKE_VALUE.split(" ", 1))
-    page = f'<button class="pay">{halves}</button><button class="other">x</button>'
-    monkeypatch.setitem(fx.PAGES, "halves", f'<meta charset="utf-8">{page}')
+    # What each button holds, by its class. Only the last has its name on its line.
+    inside = {
+        "spaced": on_lines(AT_ITS_SPACE),
+        "word": on_lines(IN_A_WORD),
+        "whole": on_lines(WITH_NO_SPACE),
+        "printed": "fake-api-token- for-49",
+    }
+    buttons = [f'<button class="{key}">{held}</button>' for key, held in inside.items()]
+    monkeypatch.setitem(fx.PAGES, "pieces", "".join(buttons))
 
-    async def pressing(attempt: Attempt) -> tuple[str | None, tuple[Target, ...]]:
-        observation = attempt.observation or ""
-        button = ref_of(observation, "button")
+    async def pressing(attempt: Attempt) -> dict[str, object]:
         handed.clear()
-        await attempt.act(Click(ref=button, meaning=MEANING))
-        return name_under(observation, button), attempt.uses(MEANING).targets
+        got: dict[str, object] = {}
+        for nth, key in enumerate(inside):
+            observation = await attempt.observe()
+            button = ref_of(observation, "button", nth=nth)
+            _, name = snapshot_elements(observation)[button]
+            meaning = f"the button to press at turn {nth}"
+            await attempt.act(Click(ref=button, meaning=meaning))
+            [target] = attempt.uses(meaning).targets
+            got[key] = (name or name_under(observation, button), target.locators)
+        return got
 
-    spelled, targets = on_app(
+    got = on_app(
         app,
         tmp_path,
         pressing,
-        page="/page/halves",
-        secrets=[bound(app.origin, FAKE_VALUE)],
+        page="/page/pieces",
+        secrets=[
+            bound(app.origin, FAKE_VALUE),
+            bound(app.origin, OTHER_FAKE_VALUE, "API_TOKEN"),
+        ],
     )
 
-    assert spelled == FAKE_VALUE
-    assert targets == (Target(semantic=MEANING, locators=(ByCss(css="button.pay"),)),)
+    assert got == {
+        "spaced": (FAKE_VALUE, (ByCss(css="button.spaced"),)),
+        "word": (" ".join(IN_A_WORD), (ByCss(css="button.word"),)),
+        "whole": (" ".join(WITH_NO_SPACE), (ByCss(css="button.whole"),)),
+        "printed": (inside["printed"], (ByCss(css="button.printed"),)),
+    }
     assert handed
-    assert [name for name in names(handed) if re.search(name, FAKE_VALUE)] == []
+    assert names(handed) == set()
 
 
-def heal_of_the_choice(tmp_path: Path) -> Healed:
-    """A click by the name the choice had, healed by a model that picks it."""
-    picking = tool(
+def picking(role: str, nth: int = 0) -> Move:
+    """A model's `rebind` to the `nth` element that the snapshot gives `role`."""
+    return tool(
         "rebind",
         lambda messages: {
-            "ref": ref_of(messages[-1].text, "radio"),
+            "ref": ref_of(messages[-1].text, role, nth=nth),
             "confidence": 0.9,
             "rationale": "it fits",
         },
     )
+
+
+def two_secrets_at(root: Path) -> Path:
+    """The order spec, whose account's email is a test secret too, API_TOKEN."""
+    path = secret_spec_at(root)
+    email = ("email: reader@example.test", "email: { secret: API_TOKEN }")
+    path.write_text(path.read_text().replace(*email))
+    return path
+
+
+def test_a_heal_never_writes_a_name_that_spells_a_bound_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AQA_SECRET_API_TOKEN", OTHER_FAKE_VALUE)
+    monkeypatch.setenv("AQA_SECRET_TEST_PASSWORD", FAKE_VALUE)
+    # Two buttons that only their names tell apart, each a bound value in pieces.
+    pieces = f"{on_lines(WITH_NO_SPACE)}</button><button>{on_lines(IN_A_WORD)}"
+
+    run = healed(
+        tmp_path,
+        picking("button"),
+        picking("button", nth=1),
+        rebinding("button", "Contact us"),
+        spec_at=two_secrets_at,
+        html=MOVED.replace("Show details", pieces),
+        config=SECRET_CONFIG.replace("secrets: {", f"secrets: {{ {TOKEN_AT_START},"),
+    )
+
+    refused = "rebind did not run: no locator could be generated for this element"
+    assert [refused in request for request in run.requests()] == [False, True, True]
+    assert locators_of(run, "toggle") == [{"role": "button", "name": "Contact us"}]
+
+
+def heal_of_the_choice(tmp_path: Path) -> Healed:
+    """A click by the name the choice had, healed by a model that picks it."""
     return healed(
         tmp_path,
-        picking,
+        picking("radio"),
         NO_TOOL,
         NO_POINT,
         script=chooses(ByRole(role="radio", name="Card")),

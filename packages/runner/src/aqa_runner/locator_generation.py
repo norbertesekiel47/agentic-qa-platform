@@ -73,6 +73,7 @@ from aqa_runner.locators import (
     resolve,
     role_query,
 )
+from aqa_runner.redaction import Redactor
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE, key_parts
 
 # The key of an element's line in a snapshot, up to its ref: its role, its
@@ -516,6 +517,14 @@ def name_under(snapshot: str, ref: str) -> str | None:
     if name is None or not 0 < len(name) <= _NAME_UNDER_LENGTH:
         return None
     return _writable(name)
+
+
+def name_in_pieces(redactor: Redactor, locator: Locator) -> bool:
+    """Whether `locator` is a role locator whose name holds a bound value in pieces
+    (`Redactor.finds_in_pieces`), as one does when the page shows the value in
+    groups or cut over the lines under a control, which `name_under` joins with
+    spaces. Explore and a heal never try one (ADR-0025's #532 amendment)."""
+    return isinstance(locator, ByRole) and redactor.finds_in_pieces(locator.name or "")
 
 
 async def seen_element(session: BrowserSession, snapshot: str, ref: str) -> Seen:
