@@ -168,7 +168,13 @@ def _series(record: StartRecord) -> tuple[str, str]:
 def record_of(plan: dict[str, Any], among: Iterable[StartRecord]) -> StartRecord | None:
     """The record of the run that `plan` describes, None when there is none. A larger
     `--max-usd` is still the same run (`plan_hash`), so a stopped run that resumes
-    finds its own record (#430)."""
+    finds its own record (#430). A plan with an overlay is refused: a record is of a
+    run on the committed config, and the hash alone would match one made for it."""
+    if plan.get("overlay") is not None:
+        raise ValueError(
+            "overlay: a run of the test split has none, so no start record is this "
+            "plan's"
+        )
     wanted = plan_hash(plan)
     return next((each for each in among if each.plan == wanted), None)
 

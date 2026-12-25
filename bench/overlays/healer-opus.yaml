@@ -1,0 +1,2 @@
+# The healer, which works from the page's text, calls Opus 5.5. bench/README.md, *Overlays*.
+roles: { healer: { model: claude-opus-5-5 } }

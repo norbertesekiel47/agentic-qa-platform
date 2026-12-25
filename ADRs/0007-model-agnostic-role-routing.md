@@ -170,3 +170,36 @@ E-001, the mypy override for vcrpy's missing types, now expires on 2027-03-24. T
 
 - **Why it is still needed.** Checked on 2026-12-24: the wheel of vcrpy 10.0.0 (released on 2026-12-20) holds no `py.typed` and no `.pyi` file, and neither `types-vcrpy` nor `vcrpy-stubs` is on PyPI. The cassette tests still import vcrpy, pinned at 8.3.0.
 - **Approval.** The maintainer chose "Approve the renewal (Recommended)" on 2026-12-24. ADR-0028's 2026-12-24 amendment has the row's old and new wording.
+
+## Amendment (2026-12-24): an ablation is one of six committed overlays, laid over the config in memory (#393)
+
+D4, in the 2026-12-10 amendment above, says which ablations M3 runs. This says how one is chosen, recorded and kept off the test split. bench/README.md's *Overlays* has the files, the command and every refusal.
+
+**Who chose:** the factory, on 2026-12-24. Its spec writer proposed the choices below and its orchestrator accepted them. The maintainer hasn't reviewed them.
+
+**The choice: a closed set of committed files.** `run.py --overlay NAME` takes one of six names, and each is a file in `bench/overlays/`, a piece of `qa/config.yaml` that may set `heal.perception` and the model of `roles.healer` and `roles.vision_fallback`, and nothing else.
+- Turned down:
+  - *`--overlay FILE`, any path.* A file outside the repository, or one that Git doesn't show, could then name what a run was made with, and the commit in the report wouldn't have it. A path that somebody types is also one more thing to check. With a constant list of names, no typed text ever becomes a path.
+  - *One option for each key,* such as `--perception` and `--healer-model`. Any two could be combined and any model named, so the set of configurations would be whatever was typed. The names that the comparison groups by would have to be put together from values.
+  - *Editing `qa/config.yaml` on a branch.* Each configuration would be another commit, and `results.py` refuses reports that differ in one. An edited config could also be merged by mistake, and then the test split could run on it.
+
+**Six overlays, one change each.** Two for perception (`tree-only`, `vision-only`) and four for a role's model (Haiku 4.5 and Opus 5.5, for the healer and for the vision fallback), against the committed config. D4 names the values and the two roles, and doesn't say whether they are crossed.
+- Turned down: crossing them. Two changes at once don't show which of them moved a figure, and each configuration more costs another paid run of the dev split.
+- Every value of a file has to count. One that the config has already, or a model for a role that the run's perception never calls, is refused. Otherwise a results file could name a model that no run could have called.
+
+**One read of the config.** The harness read `qa/config.yaml` twice, once for the plan and once for the runs. An overlay laid on one of the two would have given a plan that names one model and runs that pay for another. Now the runs are made from the project that the plan was made from.
+
+**The test split refuses an overlay in four places,** each with words of its own and a test that fails without that one alone: the guard of `run.py`, for a new command and for `--resume`; the function that lays an overlay, which takes the split and refuses any but dev; `starts.record_of`, so a plan with an overlay neither gets a start record nor finds one; and `results.py write`.
+- The third isn't a matter of the plan's hash. A run that was started with an overlay would have got a record with the hash of its own plan, and each later look would have found it.
+
+**The records and the file name.** This adds to ADR-0015's #374 amendment and leaves its text as it is.
+- `plan.json` and `report.json` have `overlay` (its name, its values by dotted key and its file's hash, or null) and `perception`. The results file has `overlay` once and `perception` for each app. A baseline says null and `hybrid`, so nobody has to infer either.
+- An ablation's two files have the overlay's name after the split. Without it, a baseline and an ablation of one commit that end on one day would have one name, and the second `write` would be refused.
+- `write` also refuses reports that differ in overlay, and one whose `perception` and `models` aren't what its overlay says.
+
+**#393 became three tickets.** This one has the overlays of a heal. #485 has the verified run of the twins, its table with its own cost, and the comparison of the verifier's model. #486 has the table that compares the configurations. So where the 2026-12-10 amendment above and ADR-0015's #374 amendment give #393 the verified table, read #485.
+
+**Consequences.**
+- A third role takes one more key in the closed list and no other shape: `values` is keyed by the config's own dotted keys, and `models` by role.
+- Every configuration keeps the committed `heal_model_usd` and needs `--max-usd`. An overlay can't set a budget or a price.
+- *Cost impact:* none for this change, whose tests call no provider. When somebody runs an overlay, each response costs its own model's rates in the pinned price map: per million tokens in and out, 4 and 20 USD for Opus 5.5 and 1 and 5 USD for Haiku 4.5, where Sonnet 5.5 costs 2 and 10. #394 runs the configurations.
