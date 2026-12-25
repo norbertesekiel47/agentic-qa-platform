@@ -28,6 +28,7 @@ from aqa_core.compiled import CompiledScript
 
 from aqa_cli.common import _visible
 from aqa_cli.report_record import (
+    Check,
     Cited,
     ConsoleEntry,
     Gap,
@@ -746,6 +747,17 @@ def _evidence_links(verdict: Verdict) -> str:
     return f'<span class="links">Evidence: {shown}</span>' if shown else ""
 
 
+def _to_its_card(verdict: Verdict) -> str:
+    """The link from the panel's row of a check for the verifier to the card that
+    shows how it was decided, by the verdict's place, since an id may repeat."""
+    if verdict.check is None:
+        return ""
+    return (
+        f'<p class="links"><a href="#check-{verdict.check.number}">'
+        f"{_e(f'See how check {verdict.name} was decided')}</a></p>"
+    )
+
+
 def _unpassed(verdict: Verdict) -> str:
     finding = ""
     if verdict.finding is not None:
@@ -757,7 +769,7 @@ def _unpassed(verdict: Verdict) -> str:
         f"<li><p><strong>{_e(_subject(verdict))}</strong> "
         f"{_chip(_verdict_look(verdict))}</p>"
         f"{f'<p>{why}</p>' if why else ''}{finding}"
-        f"<p>{_evidence_links(verdict)}</p></li>"
+        f"<p>{_evidence_links(verdict)}</p>{_to_its_card(verdict)}</li>"
     )
 
 
@@ -774,7 +786,7 @@ def _passing(record: Record, kinds: Collection[str | None]) -> str:
     rows = [
         f"<li><code>{_e(v.name or '')}</code>: "
         + (_expectation(record, v.name or "") if v.kind == "assertion" else "held")
-        + "</li>"
+        + f"{_to_its_card(v)}</li>"
         for v in record.verdicts
         if v.kind in kinds and v.verdict in ("pass", "drift_consistent")
     ]
@@ -878,6 +890,49 @@ def _panel(record: Record) -> str:
         '<section aria-labelledby="verdict-title">'
         '<h2 id="verdict-title">Why aqa decided this</h2>'
         f"{_classification(record)}{listed}{healed}{passed}</section>"
+    )
+
+
+# What the section of a verified replay's checks for the verifier says first, and
+# what it says when the run has none (#395).
+_FOR_THE_VERIFIER: Final = (
+    "These checks need a look at the page, so they go to a model, the verifier, "
+    "unless something stops them first. aqa gives each verdict: an answer counts "
+    "only when it cites exactly the screenshot and the element aqa gave the "
+    "verifier. What the verifier said is in a dashed box."
+)
+_NO_CHECK: Final = "This run recorded no verdict on a check for the verifier."
+
+
+def _card(record: Record, verdict: Verdict, check: Check) -> str:
+    """One check for the verifier: aqa's verdict and reason first."""
+    title = f"check-{check.number}-title"
+    why = "" if verdict.reason is None else f"<p>Why: {_e(verdict.reason)}</p>"
+    return (
+        f'<div class="check" id="check-{check.number}" tabindex="-1" role="group" '
+        f'aria-labelledby="{title}">'
+        f'<h3 id="{title}"><code>{_e(verdict.name or "")}</code> '
+        f"{_expectation(record, verdict.name or '')}</h3>"
+        f"<p>aqa decided: {_chip(_verdict_look(verdict))}</p>{why}</div>"
+    )
+
+
+def _verifier(record: Record) -> str:
+    """A verified replay's checks for the verifier, a card for each verdict on
+    one, in the record's order; nothing for any other run."""
+    if record.mode != "verified":
+        return ""
+    cards = "".join(
+        _card(record, v, v.check) for v in record.verdicts if v.check is not None
+    )
+    said = (
+        f'<p class="muted">{_e(_FOR_THE_VERIFIER)}</p>{cards}'
+        if cards
+        else f"<p>{_gap(_NO_CHECK)}</p>"
+    )
+    return (
+        '<section id="verifier" tabindex="-1" aria-labelledby="verifier-title">'
+        f'<h2 id="verifier-title">Checks for the verifier, a model</h2>{said}</section>'
     )
 
 
@@ -989,5 +1044,6 @@ def page(record: Record) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{title}</title><style>{STYLE}</style></head><body>"
         f"{_header(record)}<main>{_timeline(steps, chosen)}{_tabs(record, steps, chosen)}"
-        f"{_panel(record)}</main><script>{SCRIPT}</script></body></html>\n"
+        f"{_panel(record)}{_verifier(record)}</main>"
+        f"<script>{SCRIPT}</script></body></html>\n"
     )

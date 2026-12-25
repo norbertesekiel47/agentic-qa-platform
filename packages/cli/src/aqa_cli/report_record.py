@@ -15,10 +15,11 @@ import math
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum
+from itertools import count
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -52,6 +53,8 @@ _GAPS: Final = {Unread.ABSENT: Gap.ABSENT, Unread.BROKEN: Gap.BROKEN}
 # The paths `replay.json` may cite (DATA_MODEL §7), and the files a link names in
 # each: an evidence folder's three, and a heal's turns and first look.
 _EVIDENCE: Final = re.compile(r"evidence/[0-9]+")
+# The folder of a look at the page for the verifier, in a verified replay (#256).
+_LOOK: Final = re.compile(r"verified/assertion-[0-9]+")
 _REPAIR: Final = re.compile(r"repairs/(?:assertion-)?[0-9]+\.json")
 _HEAL: Final = re.compile(r"heals/(?:assertion-)?[0-9]+")
 _EVIDENCE_FILES: Final = ("a11y_snapshot.yaml", "console_log.json", "network_log.json")
@@ -247,12 +250,21 @@ class Heal:
 
 
 @dataclass(frozen=True)
+class Check:
+    """What a verified replay records of a check for the verifier beside aqa's
+    verdict on it (#395): its place among the run's, from 1."""
+
+    number: int
+
+
+@dataclass(frozen=True)
 class Verdict:
     """One verdict of `replay.json`: what it is on, `kind` None for an entry that
     isn't one; the verdict, None when it isn't one of `VERDICTS`; why; each
     locator's miss; the locator that found its target; the evidence folder it
     cites, if it is one of the record's, and the files a link may name in it; the
-    screenshot of the page as the step left it; its finding; and its heal."""
+    screenshot of the page as the step left it; its finding; its heal; and, in a
+    verified replay, what is recorded of a check for the verifier."""
 
     kind: str | None
     name: str | None
@@ -266,6 +278,7 @@ class Verdict:
     screenshot_ref: Screenshot
     finding: Finding | None
     heal: Heal | None
+    check: Check | None = None
 
 
 _UNREADABLE: Final = Verdict(
@@ -314,7 +327,7 @@ def _verdict(run: Path, entry: object) -> Verdict:
     kind, name, seq = subject
     given = entry.get("verdict")
     evidence = entry.get("evidence")
-    path = evidence.get("path") if isinstance(evidence, dict) else evidence
+    path = _cited(entry)
     shot = evidence.get("screenshot") if isinstance(evidence, dict) else None
     cited = _evidence(run, path)
     return Verdict(
@@ -331,6 +344,36 @@ def _verdict(run: Path, entry: object) -> Verdict:
         _finding(entry.get("finding")),
         _heal(run, entry.get("heal")),
     )
+
+
+def _cited(entry: object) -> object:
+    """The path of the folder the verdict `entry` cites."""
+    evidence = entry.get("evidence") if isinstance(entry, dict) else None
+    return evidence.get("path") if isinstance(evidence, dict) else evidence
+
+
+def _verified(
+    run: Path, entries: Iterable[object], asked: Collection[str]
+) -> Iterator[Verdict]:
+    """The verdict each of a verified replay's `entries` gives. An assertion's is
+    on a check for the verifier when `run.json`'s script says so, its id in
+    `asked`, when it holds what a verifier said, or when it cites the folder of a
+    look at the page: no verdict names its kind of check, and a record may hold no
+    script (ADR-0024's #395 amendment)."""
+    numbers = count(1)
+    for entry in entries:
+        verdict = _verdict(run, entry)
+        if (
+            isinstance(entry, dict)
+            and verdict.kind == "assertion"
+            and (
+                verdict.name in asked
+                or entry.get("verifier") is not None
+                or _LOOK.fullmatch(str(_cited(entry)))
+            )
+        ):
+            verdict = replace(verdict, check=Check(next(numbers)))
+        yield verdict
 
 
 class _Model(StrictModel):
@@ -472,7 +515,9 @@ def read_record(run: Path, document: Mapping[str, object]) -> Record:
     spec_id = _text(document.get("spec_id"))
     verified = document["mode"] == "verified"
     reasons = document.get("reasons")
-    verdicts = document["verdicts"]
+    entries = _items(document["verdicts"])
+    kept = _kept(run, spec_id, verified=verified)
+    asked = set() if isinstance(kept, Gap) else _model_verified(kept.script)
     return Record(
         run,
         str(document["run_id"]),
@@ -481,12 +526,21 @@ def read_record(run: Path, document: Mapping[str, object]) -> Record:
         str(document["outcome"]),
         document.get("withheld") is True,
         tuple(map(_text, reasons)) if isinstance(reasons, list) else (),
-        tuple(_verdict(run, each) for each in _items(verdicts)),
+        tuple(
+            _verified(run, entries, asked)
+            if verified
+            else (_verdict(run, each) for each in entries)
+        ),
         document.get("heal_proposal"),
-        _kept(run, spec_id, verified=verified),
+        kept,
         _verified_cost(document.get("verified_cost_usd")) if verified else _cost(run),
         _intents(run),
     )
+
+
+def _model_verified(script: CompiledScript) -> set[str]:
+    """The ids of `script`'s checks for the verifier."""
+    return {each.id for each in script.assertions if each.check == "model_verify"}
 
 
 def _items(value: object) -> list[object]:
