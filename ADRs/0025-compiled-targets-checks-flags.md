@@ -1652,3 +1652,60 @@ Two changes. A `<label>` whose `for` is one stable identifier gets the locator `
   | What was said of the box's region is kept | `test_a_box_outside_the_region_says_nothing_of_the_label_inside_it` |
   | The read of the box has no bound | `test_a_box_the_page_never_answers_for_is_refused_as_a_box` |
 - **Consequences.** No change to the compiled format, the loader, the validator, admission, how a locator is resolved, `BrowserSession.click`, a prompt, a tool, an error's words or a cassette, and none to a committed script. What the generator writes changes for a label with a stable `for`; no committed script, recording or test expected another locator on a label. A click that was refused costs one more read of the page. No dependency, model call, paid resource or tenant surface. Labels are committed targets more often now, and #475 stays open on what a click that a heal inserts may press. Tests: `packages/runner/tests/test_label_for.py`, on `tests/fixtures/pages/labels/sorting.html` and pages of its own. Nobody has run it on Medusa's own page.
+
+## Amendment (2026-12-25): a select moves the pointer onto its list first (#448)
+
+A `select` step now moves the pointer onto its list before it chooses, as a person's pointer would be there. So a panel that an earlier click opened under the pointer closes, and the next control is free. This changes one sentence of the #458 amendment, which stays as written there: "`BrowserSession.fill` sets the value in one script, and `select` uses Playwright's `select_option`, neither with the pointer." That is still true of `fill`, and no longer of `select`. DATA_MODEL §7, *Resolution per use*, holds the rule.
+
+**Who chose.** The factory: its intake, its spec writer and its orchestrator, on 2026-12-25. Its intake had `fill` and `fill_secret` move the pointer too. The spec writer narrowed that to `select`, and the orchestrator accepted it. **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** A click on a header's link leaves the pointer there, and a panel that shows while the link or the panel is hovered stays open. A person's pointer then goes to the next control, and the panel closes. A `select` moved nothing, so the panel stayed open over what lay under it. Explore refused the next click there ("click did not run: … no locator of the grammar finds the button element alone for an action"), and a strict replay drifted with `not actionable`, though the app works for a person. On 2026-12-25, at `76dc92ec`, every step of all 33 committed specs was walked with the runner's own session. One step was stopped by this, the one after the `select` in Medusa's `update-cart`.
+- **Choices.**
+  1. *Which steps move the pointer.* (1) `select` alone. (2) `fill` too. (3) `fill_secret` as well. **Chosen: 1.**
+
+     | | `select` | `fill` too | `fill_secret` too |
+     |---|---|---|---|
+     | A walked step needed it | yes, one | no: every step after a typed field worked | no |
+     | Steps of committed scripts that would send the page something new | 0 | 10 | 4 more |
+     | What it can break | a tip that opens on the list covers the next control | the same after every field, and forms are filled field by field | the same, and the move runs the page's handlers next to the binding checks |
+
+     For `fill_secret` the whole binding check would have to run twice: before the move, so that a refused step moves nothing, and after it, since the move runs the page's handlers. #533 holds the `fill` and `fill_secret` half.
+  2. *How it moves.* (1) `page.mouse.move` onto a point that the hit test finds free. (2) Playwright's `hover()`. (3) Off the page, or to a corner. **Chosen: 1.** `hover()` waits for the list's center to be free and for the list to hold still. So it waits out the action's limit and moves nothing under a floating label, which #458 lets a `select` act through, or on a list that keeps moving. Off the page closes the panel too, but also one that holds the list itself, and then the choice can't be made. The table below has the times.
+  3. *Which point.* The list's center, or else the first free one of the #458 amendment's eight. A point is free when the hit test finds the list there, through the list's own root. Nothing is scrolled.
+  4. *Where a point's coordinates come from.* (1) The page's script that tests the points. (2) DevTools' box of the list, with the script saying only which of the nine points are free, in text with one character a point. **Chosen: 2.** The script runs in the page's world, so its numbers are the page's to forge, and `Infinity` or `NaN` given to the mouse kills Playwright's driver (LAB_NOTES, 2026-12-25). Whatever the page answers, the pointer goes to one of nine points of the list's own box, or nowhere. A style sheet can still put that box far away. With nine such styles, up to `scale(1e30)` and `matrix(1e308, …)`, the box's numbers stayed under 1e33, and the mouse took the center of each.
+  5. *When.* (1) After today's checks and once the settle window is open, just before the choice. (2) Before the checks. (3) After the choice. **Chosen: 1.** A refused `select` moves nothing. What the hover sends belongs to the step: explore's `side_effect` inference reads it, and the write hold covers it for an inserted step. A choice can redraw the page or leave it, and then there is no list to move to. Whether the pointer is on the list already isn't asked: that is one more read, to skip a move that changes nothing.
+  6. *When the pointer can't move.* (1) The choice is made without it, as before. (2) The step fails. **Chosen: 1**, since 2 would break choices that work today. That covers a list with no free point or no box, an `Error` of Playwright's from the reading or the move, and a list in a frame: no compiled target is in one, and the frame's own hit test can't see what the page draws over it. The step doesn't wait or try again for the move, and the record says nothing about it.
+- **What was measured.** The whole `select` on the fixture page, with the panel open and an action limit of 2 s, at `f13e7873` on macOS (Playwright 1.63.0): the median of five, and one run for `hover()`. *Closed* is the panel, after the choice.
+
+  | List | Before | The move | `hover()` first |
+  |---|---|---|---|
+  | The page as it is | 6 ms, open | 17 ms, closed | 46 ms, closed |
+  | A label over its center | 8 ms, open | 21 ms, closed | 2,013 ms, open |
+  | One that never stops moving | 9 ms, open | 23 ms, closed | 2,009 ms, open |
+  | Covered at all nine points | 5 ms, open | 11 ms, open | 2,007 ms, open |
+
+  A strict replay of a click on the link, a `select` and a click on the button under the panel passes with the move. Without it, the third step is `drifted`, `not actionable`.
+- **What a check reads afterwards.** The page with the pointer on the list, as a click leaves it on what it clicked. So `visible_unoccluded` on a control that the old panel covered now passes, and `contrast_min` or `pixel_diff` on something that changes while the list is hovered reads it in that state. Explore, its confirmation and replay all read the same state.
+- **What an older script does.** A compiled script with a `select` moves the pointer from now on. None is committed. Conduit's five hold 10 `fill` and 4 `fill_secret` steps, which act as before, so the five weren't replayed for this.
+- **Residuals.**
+  - A `fill` or a `fill_secret` still leaves an old panel open (#533). The way round is a click on the field first, which is an ordinary step.
+  - A tip or a panel that opens on the list itself can cover the next control. A step on that control is then refused, where before this it wasn't.
+  - A page whose hover handler hides, disables or replaces the list makes the choice fail, as it does for a click.
+  - The hit test is the page's word. A page that forges it can have the pointer rest over something it drew on the list, a frame from another origin included. That gets a move of the pointer, never a click, a key or text.
+- **Red.** The tests with the source of `76dc92ec`, at `7fb8f19c`, on macOS: `.venv/bin/pytest packages/runner/tests/test_hover_panels.py` failed 3 of 5. The list was hovered on none of the five pages, explore's last click "did not run" in the words above, and the field under the list's own tip still resolved. The other two pin what must not change.
+- **Green.** With the change, at `f13e7873`, the same command passes: 5 of 5.
+- **Planted faults.** Each was planted alone in the source of `f13e7873` and put back, and the named test was run by itself: `.venv/bin/pytest packages/runner/tests/test_hover_panels.py::<test>`. *Onto* is `test_a_select_moves_the_pointer_onto_its_list`, and *all the same* is `test_a_select_the_pointer_cant_reach_is_made_all_the_same`.
+
+  | Fault | What turned red |
+  |---|---|
+  | The move is left out | *onto*, on all five pages; `test_a_click_under_the_old_panel_is_explored_then_replays`, on explore's last click |
+  | The center only, not the other eight points | *onto*, on the label over the center alone |
+  | `hover()` in place of the move | *onto*: the label and the moving list aren't hovered, and no page has the one move |
+  | The pointer goes off the page | *onto*: the choice in the list inside the panel times out |
+  | The coordinates come from the page's script | *onto*, on the page that answers `Infinity`: `Mouse.move: Connection closed while reading from the driver` |
+  | The settle window opens after the move | *onto*, by the count of windows at the move. The hover's request alone doesn't show it: the spec writer planted this fault and the request still came in the right window |
+  | The move comes before the checks | *all the same*, on the page off the allowed origins |
+  | No hit test: always the center | *all the same*, on the covered list |
+  | A list in a frame is moved to | *all the same*, on the frame |
+  | `fill` moves the pointer too | `test_a_fill_leaves_the_pointer_where_it_was` |
+- **Consequences.** No change to how a target is found, to `click`, `fill`, `fill_secret` or `press`, the compiled format, the record, the heal-patch validator, a prompt, a tool or a cassette. No dependency, model call, paid resource or tenant surface. A `select` costs one script, one read of a box and one move more. Tests: `packages/runner/tests/test_hover_panels.py`, on `tests/fixtures/pages/hover/cart.html`.
