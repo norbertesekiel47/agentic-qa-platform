@@ -69,6 +69,11 @@ class NetworkTest(unittest.TestCase):
         default = self.compose["networks"]["default"]
         self.assertEqual(default.get("driver_opts"), option)
 
+    def test_the_internal_network_has_no_ipv6_whatever_dockers_default_is(self) -> None:
+        # `isolated` is for IPv4 only. Without this line, Docker's own default decides.
+        default = self.compose["networks"]["default"]
+        self.assertIs(default.get("enable_ipv6"), False)
+
     def test_the_gateway_passes_no_packets_on(self) -> None:
         sysctls = self.services["gateway"].get("sysctls")
         self.assertEqual(sysctls, {"net.ipv4.ip_forward": 0})
