@@ -1,9 +1,10 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
 installs no Enterprise Edition package, nothing but the gateway is reachable
-from the host or can reach out of the Compose network, the storefront runs
-with no privilege and no volume, its server alone loads the script that steadies
-its clock, and BENCH_FLAGS and the stack's two variables reach the places they
-must (ADR-0022). The running stack is checked by
+from the host or can reach out of the Compose network, the gateway passes no
+packets on, Docker's own machine has no address on that network, all four
+containers run with no privilege and the storefront with no volume, its server
+alone loads the script that steadies its clock, and BENCH_FLAGS and the stack's
+two variables reach the places they must (ADR-0022). The running stack is checked by
 bench/apps/medusa/verify.py, verify_browser.py and verify_flags.py, whose
 output is the evidence in the pull requests that added them.
 
@@ -63,6 +64,15 @@ class NetworkTest(unittest.TestCase):
             if name != "gateway":
                 self.assertEqual(service.get("networks", ["default"]), ["default"])
 
+    def test_dockers_own_machine_has_no_address_on_the_internal_network(self) -> None:
+        option = {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
+        default = self.compose["networks"]["default"]
+        self.assertEqual(default.get("driver_opts"), option)
+
+    def test_the_gateway_passes_no_packets_on(self) -> None:
+        sysctls = self.services["gateway"].get("sysctls")
+        self.assertEqual(sysctls, {"net.ipv4.ip_forward": 0})
+
 
 class LeastPrivilegeTest(unittest.TestCase):
     def test_the_storefront_runs_unprivileged_and_keeps_nothing(self) -> None:
@@ -75,6 +85,20 @@ class LeastPrivilegeTest(unittest.TestCase):
         self.assertNotIn("privileged", storefront)
         # A volume would carry Next.js's caches past a recreate, which is the full reset.
         self.assertNotIn("volumes", storefront)
+
+    def test_the_other_three_run_unprivileged_too(self) -> None:
+        compose = strict_yaml.parse((APP / "compose.yaml").read_text())
+        services = cast("dict[str, Any]", compose)["services"]
+        users = {"postgres": "postgres", "backend": "node", "gateway": "nginx"}
+        for name, user in users.items():
+            with self.subTest(service=name):
+                service = services[name]
+                self.assertEqual(service.get("user"), user)
+                self.assertEqual(service.get("cap_drop"), ["ALL"])
+                self.assertNotIn("cap_add", service)
+                options = service.get("security_opt")
+                self.assertEqual(options, ["no-new-privileges:true"])
+                self.assertNotIn("privileged", service)
 
 
 class VariablesTest(unittest.TestCase):
