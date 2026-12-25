@@ -338,6 +338,36 @@ class RefusalTests(GuardTestCase):
             self.assertNotIn(str(self.root), said)
         self.ran()
 
+    def test_the_exact_words_of_each_admission_refusal(self) -> None:
+        package = Path("packages/runner/src/aqa_runner")
+        module, script = (
+            Path("bench/harness") / each for each in ("metrics.py", "run.py")
+        )
+        elsewhere = Path("/nowhere")
+        for place, fault in {
+            package: patch.dict(self.code, {package: elsewhere / package}),
+            module: patch.dict(self.modules, {module: elsewhere / module}),
+            script: patch("sys.argv", ["bench/run.py"]),
+        }.items():
+            with self.subTest(place), fault:
+                self.assertEqual(
+                    self.refused(),
+                    f"--split test: {place}: the code that runs isn't that of --root, "
+                    "so the commit in the report wouldn't be the one that made the "
+                    "numbers",
+                )
+        for option, argv, extra in (
+            ("run.py", str(self.root / script), ()),
+            ("--root", str(script), ("--root", str(self.root))),
+            ("--out", str(script), ("--out", str(self.root / "out"))),
+        ):
+            with self.subTest(option), patch("sys.argv", [argv]):
+                self.assertEqual(
+                    self.refused(*extra),
+                    f"--split test: {option}: must be a relative path, since the "
+                    "command is published as typed",
+                )
+
     def test_a_narrowed_run(self) -> None:
         for option in (("--case", "conduit-bug-003"), ("--spec", "alpha")):
             with self.subTest(option):

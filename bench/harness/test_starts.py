@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import IO, Any, Final, Literal, NamedTuple, cast
 from unittest.mock import patch
 
+import freeze
 import manifest
 import run_report
 import starts
@@ -446,6 +447,40 @@ class ElsewhereTests(ElsewhereTestCase):
                 counts.append(asked.call_count)
             self.repo.git("stash", "clear")
         self.assertEqual(counts[:2], counts[2:])
+
+
+class HiddenTests(ElsewhereTestCase):
+    def test_what_a_clean_status_hides_is_refused_in_its_order(self) -> None:
+        """A marked file, a hash file that isn't committed, the split's before the
+        content's, and an `--out` in place of a tracked path."""
+        out = self.root / "docs"
+        out.mkdir()
+        (out / "page.txt").write_text("fake-page")
+        self.repo.commit()
+        shutil.rmtree(out)
+
+        def said() -> str:
+            with self.assertRaises(ValueError) as raised:
+                starts.guard(self.root, out, "conduit", None)
+            return str(raised.exception)
+
+        for told in ("skip-worktree", "assume-unchanged"):
+            self.repo.git("update-index", f"--{told}", "--", ".gitignore")
+            self.assertEqual(
+                said(),
+                ".gitignore: Git was told not to show its changes (skip-worktree or "
+                "assume-unchanged)",
+            )
+            self.repo.git("update-index", f"--no-{told}", "--", ".gitignore")
+        for path in (manifest.SPLIT_HASH, freeze.CONTENT_HASH):
+            self.assertEqual(said(), f"{path}: not committed")
+            (self.root / path).parent.mkdir(exist_ok=True)
+            (self.root / path).write_text("fake-hash\n")
+            self.repo.git("add", "--", str(path))
+            self.repo.git("commit", "-q", "-m", "x")
+        self.assertEqual(
+            said(), "--out: a path that Git tracks, or a folder with such a file"
+        )
 
 
 class DamagedStashTests(ElsewhereTestCase):
