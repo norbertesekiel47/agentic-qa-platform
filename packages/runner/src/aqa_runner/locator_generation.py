@@ -25,7 +25,8 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import takewhile
 from typing import Annotated, Literal, TypedDict
 
@@ -56,6 +57,7 @@ from aqa_runner.binding import (
     Refused,
     UnregisteredEngineError,
     binding_verdict,
+    is_among,
     only_label,
     register_binding_engine,
 )
@@ -69,6 +71,7 @@ from aqa_runner.locators import (
     css_query,
     in_its_row,
     resolve,
+    role_query,
 )
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE, key_parts
 
@@ -149,6 +152,9 @@ type GeneratedUse = StepUse | Literal["assertion"]
 
 # For each of the grammar's kinds, in its order, locators of that kind.
 type _ByKind = list[list[Locator]]
+
+# Those kinds' candidates for the element used, given its facts.
+type _KindsOf = Callable[[Seen, _Element], _ByKind]
 
 # The meaning of the one-locator targets each candidate is resolved as.
 _CANDIDATE_MEANING = "the element a use put a target to"
@@ -359,11 +365,13 @@ class Seen:
     """The element a use put a target to, and the role and accessible name
     that its ref's line in the session's snapshot gives it. An element the
     snapshot gives no ref of its own, such as text inside a button, has
-    neither."""
+    neither. `name_under` is the name that the lines under a control's own spell
+    when that has none (`name_under`), which the page hasn't confirmed."""
 
     element: ElementHandle
     role: str | None = None
     name: str | None = None
+    name_under: str | None = None
 
 
 class LocatorError(LookupError):
@@ -510,10 +518,14 @@ def name_under(snapshot: str, ref: str) -> str | None:
 
 async def seen_element(session: BrowserSession, snapshot: str, ref: str) -> Seen:
     """The element `ref` names in the session's current snapshot, whose text
-    is `snapshot`, with the role and name the snapshot gives it."""
+    is `snapshot`, with the role and name the snapshot gives it, or the name that
+    the lines under its own spell. The page isn't asked about that name here: the
+    healer awaits this through `evaluation.bounded`, which waits for a look it
+    cancels to end, and the question lets go of the element with a read that a
+    busy page never answers."""
     element = await session.locate(ref)
     role, name = snapshot_elements(snapshot).get(ref, (None, None))
-    return Seen(element, role, name)
+    return Seen(element, role, name, name_under(snapshot, ref))
 
 
 def _text_read(snapshot: str, ref: str) -> str | None:
@@ -926,11 +938,30 @@ def _assertion_kinds(used: Seen, element: _Element, *, checks_text: bool) -> _By
     ]
 
 
+async def _with_name_under(
+    page: Page, used: Seen, drop: Callable[[Locator], bool]
+) -> Seen:
+    """`used`, with the name that the lines under its own spell as its name, if the
+    page gives the element that name now: it is among what the role locator by it
+    finds. Else `used`, unnamed, as when the page breaks the question. The locator
+    is one that resolution would ask for, so one that `drop` names is never asked
+    (ADR-0025's #532 amendment)."""
+    if used.name_under is None:
+        return used
+    by_name = ByRole.model_validate({"role": used.role, "name": used.name_under})
+    if drop(by_name):
+        return used
+    asked = is_among(role_query(page, by_name), used.element)
+    if not await _unless_the_page_breaks(page, asked, False):
+        return used
+    return replace(used, name=used.name_under)
+
+
 async def _placed(
     page: Page,
     used: Seen,
     use: Use,
-    kinds_of: Callable[[_Element], _ByKind],
+    kinds_of: _KindsOf,
     contract: Contract | None,
     *,
     tried: _Tried = _EVERY,
@@ -942,10 +973,14 @@ async def _placed(
     that holds the spec's own words (`_first_in_row`); for a negative
     check, every one under every scope (`_every_scoped`). A candidate or a
     scope `tried` drops is never tried: the next of its kind, or the next
-    scope, is. Raises `LocatorError` when none does."""
+    scope, is. A control's name may be the one its lines spell
+    (`_with_name_under`). Raises `LocatorError` when none does."""
     element = await _facts(page, used.element)
     drop = tried.drop
-    kinds = [[each for each in kind if not drop(each)] for kind in kinds_of(element)]
+    named = await _with_name_under(page, used, drop)
+    kinds = [
+        [each for each in kind if not drop(each)] for kind in kinds_of(named, element)
+    ]
     found = [ByCss(css=scope) for scope in _scopes(element)]
     scopes = [scope for scope in found if not drop(scope)]
     held = [
@@ -1180,7 +1215,7 @@ async def _generate(
     page: Page,
     used: Seen,
     use: GeneratedUse,
-    kinds_of: Callable[[_Element], _ByKind],
+    kinds_of: _KindsOf,
     contract: Contract | None,
     *,
     tried: _Tried = _EVERY,
@@ -1200,9 +1235,7 @@ async def generate_for_action(
     `used`, in the grammar's order, each resolved alone, as an action, to
     that element on the page as it is now, inside `contract`'s region when
     there is one. Raises `LocatorError` when no locator does."""
-    return await _generate(
-        page, used, "action", lambda element: _action_kinds(used, element), contract
-    )
+    return await _generate(page, used, "action", _action_kinds, contract)
 
 
 async def generate_for_assertion(
@@ -1220,7 +1253,7 @@ async def generate_for_assertion(
         page,
         used,
         "assertion",
-        lambda element: _assertion_kinds(used, element, checks_text=checks_text),
+        partial(_assertion_kinds, checks_text=checks_text),
         contract,
     )
 
@@ -1281,7 +1314,7 @@ class TargetUses:
                     trial = _Trial(page, use, token, self.contract)
                     joins = await self._holds(use, trial.finds)
             if not joins:
-                kinds_of = self._kinds_of(used, use)
+                kinds_of = self._kinds_of(use)
                 by_row = acts(use) and not self.checks_text
                 words = self.words if by_row else ()
                 self._start(
@@ -1307,7 +1340,7 @@ class TargetUses:
                 page,
                 seen,
                 "negative_check",
-                self._kinds_of(seen, "negative_check"),
+                self._kinds_of("negative_check"),
                 self.contract,
                 tried=_Tried(self.drop),
             )
@@ -1338,14 +1371,12 @@ class TargetUses:
                 self._start(kept)
         return len(self._targets) - 1
 
-    def _kinds_of(self, used: Seen, use: Use) -> Callable[[_Element], _ByKind]:
-        """The grammar's kinds for `use` of the element `used`: a negative
-        check's are an assertion's, each scoped later."""
+    def _kinds_of(self, use: Use) -> _KindsOf:
+        """The grammar's kinds for `use`: a negative check's are an
+        assertion's, each scoped later."""
         if acts(use):
-            return lambda element: _action_kinds(used, element)
-        return lambda element: _assertion_kinds(
-            used, element, checks_text=self.checks_text
-        )
+            return _action_kinds
+        return partial(_assertion_kinds, checks_text=self.checks_text)
 
     def _start(self, locators: tuple[Locator, ...]) -> None:
         self._targets.append(
