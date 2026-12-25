@@ -22,8 +22,8 @@ import shlex
 import shutil
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -58,7 +58,7 @@ from pilot import FAILURES, ReadSource, Source, git_source
 from pilot_inputs import UnusableSecretError
 from pilot_report import write_once
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Playwright, async_playwright
 from run_inputs import Selection
 from run_report import Json, Money, Progress, Record, Setting, Start, Why, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
@@ -73,16 +73,23 @@ type HealFactory = Callable[[Spending], Healing]
 type Single = Callable[[StrictRun, Redactor, HealFactory], Awaitable[Replayed]]
 
 
-async def aqa_run(run: StrictRun, scan: Redactor, heal: HealFactory) -> Replayed:
-    """One `aqa run` of one spec, on a Playwright driver of its own: a driver that
-    dies can't spoil the next run, and failing to stop it changes nothing."""
+@asynccontextmanager
+async def own_driver() -> AsyncIterator[Playwright]:
+    """A Playwright driver for one run alone, with our selector engines: one that dies
+    can't spoil the next run, and failing to stop it changes nothing."""
     playwright = await async_playwright().start()
     try:
         await register_identity_engine(playwright)
-        return await strict_replay(run, playwright, scan, heal=heal)
+        yield playwright
     finally:
         with suppress(OSError, PlaywrightError):
             await playwright.stop()
+
+
+async def aqa_run(run: StrictRun, scan: Redactor, heal: HealFactory) -> Replayed:
+    """One `aqa run` of one spec, on a Playwright driver of its own."""
+    async with own_driver() as playwright:
+        return await strict_replay(run, playwright, scan, heal=heal)
 
 
 def healer(config: ProjectConfig, client: ClientFactory, spending: Spending) -> Healing:

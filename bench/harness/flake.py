@@ -37,7 +37,6 @@ import starts
 from anthropic._base_client import AsyncAPIClient, SyncAPIClient
 from aqa_core.project import SpecError
 from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
-from aqa_runner.locator_generation import register_identity_engine
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.redaction import Redactor
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
@@ -47,10 +46,8 @@ from machine import ReadMachine, read_machine
 from pilot import FAILURES, ReadSource, Source
 from pilot_inputs import UnusableSecretError
 from pilot_report import write_once
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
 from roster import Roster
-from run import StoppedError, _interrupted, _kept, _stopping, _typed
+from run import StoppedError, _interrupted, _kept, _stopping, _typed, own_driver
 from run_inputs import Selection
 from run_report import Json, stamp
 
@@ -102,14 +99,9 @@ def no_client() -> Iterator[Watch]:
 
 async def replay_once(run: StrictRun, scan: Redactor) -> Replayed:
     """One strict replay of one spec, with no healer and no verifier, on a Playwright
-    driver of its own: failing to stop it changes nothing."""
-    playwright = await async_playwright().start()
-    try:
-        await register_identity_engine(playwright)
+    driver of its own."""
+    async with own_driver() as playwright:
         return await strict_replay(run, playwright, scan)
-    finally:
-        with suppress(OSError, PlaywrightError):
-            await playwright.stop()
 
 
 class Tools(NamedTuple):

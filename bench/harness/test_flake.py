@@ -1197,8 +1197,8 @@ class DriverTests(FlakeTestCase):
                 registered, replayed = AsyncMock(), AsyncMock(return_value="ended")
                 strict = MagicMock()
                 with (
-                    patch("flake.async_playwright", lambda started=started: started),
-                    patch("flake.register_identity_engine", registered),
+                    patch("run.async_playwright", lambda started=started: started),
+                    patch("run.register_identity_engine", registered),
                     patch("flake.strict_replay", replayed),
                 ):
                     ended = asyncio.run(flake.replay_once(strict, NO_SECRETS))
@@ -1214,8 +1214,8 @@ class DriverTests(FlakeTestCase):
 
         replayed = AsyncMock(return_value=Replayed("passed", {}, None, 0.01))
         with (
-            patch("flake.async_playwright", lambda: MagicMock(start=slowly)),
-            patch("flake.register_identity_engine", AsyncMock()),
+            patch("run.async_playwright", lambda: MagicMock(start=slowly)),
+            patch("run.register_identity_engine", AsyncMock()),
             patch("flake.strict_replay", replayed),
             patch.object(self, "replays", flake.replay_once),
         ):
