@@ -1,8 +1,10 @@
+import { ArrowRightMini } from "@medusajs/icons"
 import { Button } from "@modules/common/components/ui"
 import { useMemo } from "react"
 
 import Thumbnail from "@modules/products/components/thumbnail"
 import LocalizedClientLink from "@modules/common/components/localized-client-link"
+import { benchFlag } from "@lib/bench-flags"
 import { convertToLocale } from "@lib/util/money"
 import { HttpTypes } from "@medusajs/types"
 
@@ -75,9 +77,20 @@ const OrderCard = ({ order }: OrderCardProps) => {
       </div>
       <div className="flex justify-end">
         <LocalizedClientLink href={`/account/orders/details/${order.id}`}>
-          <Button data-testid="order-details-link" variant="secondary">
-            See details
-          </Button>
+          {/* medusa-benign-010 (ADR-0022 flag): the button is an arrow with a name. */}
+          {benchFlag("y2sn") ? (
+            <Button
+              data-testid="order-details-link"
+              variant="secondary"
+              aria-label="View order"
+            >
+              <ArrowRightMini />
+            </Button>
+          ) : (
+            <Button data-testid="order-details-link" variant="secondary">
+              See details
+            </Button>
+          )}
         </LocalizedClientLink>
       </div>
     </div>

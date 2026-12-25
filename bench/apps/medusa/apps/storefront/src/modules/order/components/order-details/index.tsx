@@ -1,3 +1,4 @@
+import { benchFlag } from "@lib/bench-flags"
 import { HttpTypes } from "@medusajs/types"
 import { Text } from "@modules/common/components/ui"
 
@@ -12,6 +13,11 @@ const OrderDetails = ({ order, showStatus }: OrderDetailsProps) => {
 
     return formatted.slice(0, 1).toUpperCase() + formatted.slice(1)
   }
+
+  // medusa-bug-027 (ADR-0022 flag): the status is in the preset's color for disabled text.
+  const statusColor = benchFlag("ww4d")
+    ? "text-ui-fg-disabled "
+    : "text-ui-fg-subtle "
 
   return (
     <div>
@@ -40,7 +46,7 @@ const OrderDetails = ({ order, showStatus }: OrderDetailsProps) => {
           <>
             <Text>
               Order status:{" "}
-              <span className="text-ui-fg-subtle " data-testid="order-status">
+              <span className={statusColor} data-testid="order-status">
                 {formatStatus(order.fulfillment_status)}
               </span>
             </Text>
