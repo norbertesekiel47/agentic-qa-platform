@@ -276,9 +276,17 @@ RESTORE = """({plan, scroll}) => {
     // fast-forwards finite animations and transitions to their end and cancels
     // endless ones:
     // https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
-    for (const animation of roots.flatMap((root) => own(root, "getAnimations").call(root))) {
-        if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
-        else animation.cancel();
+    // Until none is new: one can start because another was settled, and the
+    // picture would settle that one too. CAPTURE_SECONDS bounds it.
+    const settled = new Set();
+    const started = () => roots.flatMap((root) => own(root, "getAnimations").call(root))
+        .filter((animation) => !settled.has(animation));
+    for (let going = started(); going.length > 0; going = started()) {
+        for (const animation of going) {
+            settled.add(animation);
+            if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
+            else animation.cancel();
+        }
     }
     const shown = (nodes) => nodes.filter((node) => node.isConnected);
     // For DROP: nothing but our own scripts runs in a render.
