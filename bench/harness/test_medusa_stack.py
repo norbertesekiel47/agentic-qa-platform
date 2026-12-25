@@ -1,12 +1,12 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
 installs no Enterprise Edition package, nothing but the gateway is reachable
 from the host or can reach out of the Compose network, the gateway passes no
-packets on, Docker's own machine has no address on that network, all four
-containers run with no privilege and the storefront with no volume, its server
-alone loads the script that steadies its clock, and BENCH_FLAGS and the stack's
-two variables reach the places they must (ADR-0022). The running stack is checked by
-bench/apps/medusa/verify.py, verify_browser.py and verify_flags.py, whose
-output is the evidence in the pull requests that added them.
+packets on, Docker's own machine has no IPv4 address on that network, which has
+no IPv6, all four containers run with no privilege and the storefront with no
+volume, its server alone loads the script that steadies its clock, and BENCH_FLAGS
+and the stack's two variables reach the places they must (ADR-0022). The running
+stack is checked by bench/apps/medusa/verify.py, verify_browser.py and
+verify_flags.py, whose output is the evidence in the pull requests that added them.
 
 Run: uv run pytest bench/harness/test_medusa_stack.py
 """
