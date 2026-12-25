@@ -46,7 +46,15 @@ from aqa_runner.contrast import ContrastRefusedError
 from aqa_runner.document_origins import DocumentChangedError, PolicyEventError
 from aqa_runner.egress import EgressGate, EgressRefusedError, EgressUpstreamError
 from aqa_runner.evidence import Shot, held_screenshot, text_checked_screenshot
-from aqa_runner.locators import Absent, Miss, Resolved, Shown, Unresolved, Use
+from aqa_runner.locators import (
+    Absent,
+    Miss,
+    Resolved,
+    Shown,
+    StepUse,
+    Unresolved,
+    Use,
+)
 from aqa_runner.pixel_diff import (
     PixelDiffRefusedError,
     Rectangle,
@@ -631,7 +639,7 @@ async def look_for(
     session: BrowserSession,
     evaluation: Evaluation,
     name: str,
-    use: Literal["click", "action", "assertion"],
+    use: StepUse | Literal["assertion"],
 ) -> Resolved | Unresolved: ...
 
 

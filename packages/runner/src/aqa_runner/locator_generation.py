@@ -47,7 +47,15 @@ from aqa_runner.binding import (
     register_binding_engine,
 )
 from aqa_runner.browser_session import BrowserSession
-from aqa_runner.locators import Absent, Resolved, Use, acts, css_query, resolve
+from aqa_runner.locators import (
+    Absent,
+    Resolved,
+    StepUse,
+    Use,
+    acts,
+    css_query,
+    resolve,
+)
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE
 
 # The key of an element's line in a snapshot, up to its ref: its role, its
@@ -118,7 +126,7 @@ _IDENTITY_ENGINE = """(() => {
 })()"""
 
 # What a use puts a target to (aqa_runner.locators.Use).
-type GeneratedUse = Literal["click", "action", "assertion"]
+type GeneratedUse = StepUse | Literal["assertion"]
 
 # For each of the grammar's kinds, in its order, locators of that kind.
 type _ByKind = list[list[Locator]]

@@ -1,7 +1,8 @@
 """Scripts the browser session runs inside a page's documents: whether a
 frame's element is inside what a click lands in, or is transformed; a fill
-that never goes through the page's keyboard; whether a control received a
-click; and the refusal of service workers that every document runs first."""
+that never goes through the page's keyboard, and the kinds of element it
+fills; whether a control received a click; and the refusal of service workers
+that every document runs first."""
 
 # Whether `owner`, a frame's element, is inside what a click on `element`
 # lands in, run in the element's own frame, where both are. That is the
@@ -40,6 +41,24 @@ TRANSFORMED = """(owner) => {
     return false;
 }"""
 
+# How `FILL` fills an element, by its kind: its value is "set", text is "typed"
+# over what it holds, or its content is "edited". Null for any other kind.
+_FILLED_BY = """
+    const set = ["color", "date", "time", "datetime-local", "month", "range", "week"];
+    const typed = ["", "email", "number", "password", "search", "tel", "text", "url"];
+    const filledBy = (element) => {
+        const type = element instanceof HTMLInputElement ? element.type : null;
+        if (set.includes(type)) return "set";
+        if (typed.includes(type) || element instanceof HTMLTextAreaElement) {
+            return "typed";
+        }
+        return element.isContentEditable ? "edited" : null;
+    };
+"""
+
+# Whether `FILL` fills an element of this kind.
+FILLABLE = "(element) => {" + _FILLED_BY + "    return filledBy(element) !== null;\n}"
+
 # Fills a field with a value inside its own document, never through the
 # page's keyboard, and says whether it then holds the value. Like
 # Playwright's fill (1.63's injected script): text goes into the text kinds
@@ -48,35 +67,32 @@ TRANSFORMED = """(owner) => {
 # `beforeinput` or key events); the date-like kinds of <input> take the
 # value as set. A field whose page changes the value as it goes in (a mask)
 # reads back otherwise, and counts as not filled.
-FILL = """(element, value) => {
-    const set = ["color", "date", "time", "datetime-local", "month", "range", "week"];
-    const typed = ["", "email", "number", "password", "search", "tel", "text", "url"];
-    if (element instanceof HTMLInputElement && set.includes(element.type)) {
-        element.focus();
+FILL = (
+    "(element, value) => {"
+    + _FILLED_BY
+    + """
+    const kind = filledBy(element);
+    if (kind === null) return false;
+    element.focus();
+    if (kind === "set") {
         element.value = value;
         element.dispatchEvent(new Event("input", {bubbles: true, composed: true}));
         element.dispatchEvent(new Event("change", {bubbles: true}));
         return element.value === value;
     }
-    if (element instanceof HTMLInputElement && typed.includes(element.type)) {
-        element.focus();
+    if (kind === "typed") {
         element.select();
-    } else if (element instanceof HTMLTextAreaElement) {
-        element.focus();
-        element.select();
-    } else if (element.isContentEditable) {
-        element.focus();
+    } else {
         const all = document.createRange();
         all.selectNodeContents(element);
         getSelection().removeAllRanges();
         getSelection().addRange(all);
-    } else {
-        return false;
     }
     if (value === "") document.execCommand("delete");
     else document.execCommand("insertText", false, value);
     return (element.isContentEditable ? element.textContent : element.value) === value;
 }"""
+)
 
 # Listens for a click event sent to `control`, from the first place one passes,
 # so nothing the page does later keeps it from being heard, but for a listener
