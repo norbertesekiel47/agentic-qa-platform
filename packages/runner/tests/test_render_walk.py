@@ -191,14 +191,39 @@ BESIDE = (
     f"<div id=box><object data=/held/plain type=text/html {SIZE}></object>"
     "</div></div>"
 )
-# A picture shows a finite animation at its end, in a frame too.
-SETTLED = framed(
-    f"<style>@keyframes start {{ to {{ content: '{START}' }} }}"
-    f" @keyframes end {{ to {{ content: '{END}' }} }}"
+# A picture shows a finite animation at its end.
+LATE = (
     " #late::before { content: ''; animation: start 0s 1000s forwards }"
-    " #late::after { content: ''; animation: end 0s 1000s forwards }</style>"
-    f'<p id=late style="{LOOK}"></p>'
+    " #late::after { content: ''; animation: end 0s 1000s forwards }"
 )
+# Too narrow for those, while an endless animation runs.
+NARROW = (
+    " @keyframes shrink { from, to { width: 100px } }"
+    " #box { container-type: inline-size; animation: shrink 1s infinite }"
+    f" @container (min-width: 300px) {{{LATE} }}"
+)
+TEXT_SPELLED = "the page's text spells a bound value"
+
+
+def ending(rules: str) -> str:
+    """Text whose two animations, set by `rules`, end on the value's halves."""
+    return (
+        f"<style>@keyframes start {{ to {{ content: '{START}' }} }}"
+        f" @keyframes end {{ to {{ content: '{END}' }} }}{rules}</style>"
+        f'<div id=box><p id=late style="{LOOK}"></p></div>'
+    )
+
+
+SETTLED = {
+    "an object beside an endless animation": (BESIDE, UNSCRUBBED),
+    # What one animation held back starts once that one is settled.
+    "an object that then takes time to show": (
+        BESIDE.replace("<object", '<object style="transition: visibility 0s 1000s"'),
+        UNSCRUBBED,
+    ),
+    "a value at an animation's end, in a frame": (framed(ending(LATE)), TEXT_SPELLED),
+    "a value at the end of one that another held back": (ending(NARROW), TEXT_SPELLED),
+}
 
 # What the walk reads of an element, each the name of a control in two forms:
 # an editable one, and one that holds an editable element and a square. Put in
@@ -255,12 +280,9 @@ async def captured(sites: Sites) -> dict[str, Outcome]:
             await filled(session, sites, markup)
             found[name] = await outcome(session, scratch)
         await session.page.context.route("**/growing.css", growing)
-        await filled(session, sites, BESIDE)
-        found["an object beside an endless animation"] = await outcome(session, scratch)
-        await filled(session, sites, SETTLED)
-        found["a value at an animation's end, in a frame"] = await outcome(
-            session, scratch, check_text=True
-        )
+        for name, (markup, _) in SETTLED.items():
+            await filled(session, sites, markup)
+            found[name] = await outcome(session, scratch, check_text=True)
         await filled(session, sites, "")
         await session.page.evaluate(APPEND, FORMS)
         found["forms with controls"] = await outcome(session, scratch)
@@ -301,19 +323,11 @@ def test_a_forms_control_stands_in_for_nothing_that_the_walk_reads(
 
 
 # The rule and the text check both have to see what the picture will.
-@pytest.mark.parametrize(
-    ("name", "reason"),
-    [
-        ("an object beside an endless animation", UNSCRUBBED),
-        (
-            "a value at an animation's end, in a frame",
-            "the page's text spells a bound value",
-        ),
-    ],
-)
+@pytest.mark.parametrize("name", SETTLED)
 def test_every_animation_is_settled_before_the_checks_look(
-    outcomes: dict[str, Outcome], name: str, reason: str
+    outcomes: dict[str, Outcome], name: str
 ) -> None:
+    _, reason = SETTLED[name]
     assert outcomes[name] == (reason, 0, 0)
 
 
