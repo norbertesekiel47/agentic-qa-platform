@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from typing import Annotated, Literal, TypedDict
 
 from aqa_core.compiled import (
+    ROW_TEXT_LENGTH,
+    ROW_TEXTS,
     ByCss,
     ByLabel,
     ByPlaceholder,
@@ -31,6 +33,7 @@ from aqa_core.compiled import (
     Locator,
     Target,
     allowed_for_assertion,
+    by_row_text,
 )
 from aqa_core.schema import AriaRole, Contract
 from aqa_core.text import normalize
@@ -40,6 +43,7 @@ from pydantic import Field, StringConstraints, TypeAdapter, ValidationError
 
 from aqa_runner.binding import (
     NAMED_ROLES,
+    STABLE,
     USE_ID,
     Refused,
     UnregisteredEngineError,
@@ -54,6 +58,7 @@ from aqa_runner.locators import (
     Use,
     acts,
     css_query,
+    in_its_row,
     resolve,
 )
 from aqa_runner.snapshot_refs import ELEMENT_REF, LINE
@@ -137,26 +142,31 @@ _CANDIDATE_MEANING = "the element a use put a target to"
 # The facts' text bound: a longer string is no element's.
 _TEXT_LENGTH = 1024
 
-# The element's facts and its nearest ancestors', up to but not including
-# <body>. Read in the page's own world, so they are the page's word: every
-# candidate built from them is resolved before it is kept. A link's href is
-# kept only while it can be a stable path (`_stable_path`), never cut to the
-# bound, so a long one, such as a tracking URL, costs no other fact. Whether
-# the element holds an image says whether `:not(:has(img))` can tell it apart.
-_FACTS = f"""(element) => {{
-    const path = (node) => {{
+# One element's facts, as a function of it. A link's href is kept only while it
+# can be a stable path (`_stable_path`), never cut to the bound, so a long one,
+# such as a tracking URL, costs no other fact.
+_NODE_FACTS = f"""(node) => {{
+    const path = () => {{
         const href = node.localName === "a" ? node.getAttribute("href") : null;
         return href !== null && href.length <= {_TEXT_LENGTH} && /^\\/(?!\\/)[^?#]*$/.test(href)
             ? href : null;
     }};
-    const facts = (node) => ({{
+    return {{
         tag: node.localName,
         id: node.getAttribute("id"),
         classes: [...node.classList],
         name: node.getAttribute("name"),
         type: node.getAttribute("type"),
-        href: path(node),
-    }});
+        href: path(),
+    }};
+}}"""
+
+# The element's facts and its nearest ancestors', up to but not including
+# <body>. Read in the page's own world, so they are the page's word: every
+# candidate built from them is resolved before it is kept. Whether the element
+# holds an image says whether `:not(:has(img))` can tell it apart.
+_FACTS = f"""(element) => {{
+    const facts = {_NODE_FACTS};
     const ancestors = [];
     for (let node = element.parentElement; node; node = node.parentElement) {{
         if (node === document.body || node === document.documentElement) break;
@@ -197,6 +207,130 @@ class _Element(_Node):
 
 
 _ELEMENT = TypeAdapter(_Element)
+
+# How much is read of the texts around the element, all together, for the spec's
+# words they hold (ADR-0025's #434 amendment); how many scopes, one in another,
+# may say which row is its; and how long a word that picks a row is.
+_ROWS_LENGTH = 1_048_576
+_ROW_SCOPES = 16
+_LONG_WORD = 4
+_WORDS = re.compile(r"\w+")
+
+# Each of the element's ancestors, nearest first, out to <body>, as its facts
+# and two texts, each a list of texts ended by a character no word holds:
+# - `text`, what it holds that no nearer one does, as Playwright's text
+#   selectors read it for a scope: its own, unless a nearer one's is the same,
+#   and that of each element inside it but not in the nearer one;
+# - `beside`, what those of its children hold that may be a list's names, set
+#   beside its rows and not in them, so that nothing says which name is whose.
+#   A row is a child that holds a look-alike of the element, one of its tag and
+#   of the classes a css locator would use. The names are:
+#   - two or more children that aren't rows, alike in the same way or of bare
+#     text, that take turns with the rows: a name and a row, then a name and a
+#     row, or the other way round. A note before a list and one after it don't;
+#   - two or more headings of one level, terms, or table heads and rows with
+#     one, with anything between two of them, whatever their classes: one can
+#     be there for a group that has no rows. A table's plain rows are names
+#     along with its heads, since one of them may say whose the group is. It is
+#     asked of those that aren't rows, and again of every heading, as a group's
+#     may hold a button like its things' own. The element's own row is never a
+#     name;
+#   - in the nearest list, the first ancestor with two rows or more, each row
+#     of another tag or class than the element's own, such as the row that a
+#     row of details is under.
+# There are none when a shadow root is in the way, or when it all passes the
+# bound: nothing is told in part. Read in the page's own world, so it only says
+# which of the spec's words are worth trying, and none of it is kept.
+_AROUND = f"""(element) => {{
+    const facts = {_NODE_FACTS};
+    let left = {_ROWS_LENGTH}, parts = [], last = null;
+    const read = (node) => {{
+        if (node === last?.node) return last.text;
+        if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+        if (left < 0 || node.nodeType !== Node.ELEMENT_NODE) return "";
+        if (/^(script|noscript|style)$/.test(node.localName)) return "";
+        let text = "";
+        if (node.localName === "input") {{
+            if (/^(submit|button|reset)$/.test(node.type)) text = node.value;
+        }} else {{
+            const inside = node.shadowRoot ? [...node.shadowRoot.childNodes] : [];
+            for (const child of [...node.childNodes, ...inside]) text += read(child);
+        }}
+        if (text !== "" && !(text === last?.text && node.contains(last.node))) {{
+            left -= text.length + 1;
+            parts.push(text + "\\0");
+        }}
+        return text;
+    }};
+    const whole = (nodes) => {{
+        parts = [];
+        const texts = nodes.map((node) => read(node) + "\\0");
+        return [...parts, ...texts].join("").toWellFormed();
+    }};
+    const stable = {STABLE};
+    const kind = (node) => JSON.stringify([node.localName,
+        ...[...node.classList].filter(stable).slice(0, {_CLASSES_TRIED}).sort()]);
+    const holders = new Set();
+    for (const each of document.getElementsByTagName(element.localName)) {{
+        if (kind(each) !== kind(element)) continue;
+        for (let node = each; node && !holders.has(node); node = node.parentElement) holders.add(node);
+    }}
+    const head = ":is(h1, h2, h3, h4, h5, h6, dt, th)";
+    const heads = (node) => node.matches?.(`${{head}}, tr:has(${{head}})`) ?? false;
+    const alike = (node) => node.nodeType === Node.TEXT_NODE ? ""
+        : node.matches(`${{head}}, tr`) ? node.localName : kind(node);
+    let listed = false;
+    const beside = (node) => {{
+        const rows = [], items = [];
+        for (const child of node.childNodes) {{
+            const text = child.nodeType === Node.TEXT_NODE && child.nodeValue.trim() !== "";
+            if (!text && child.nodeType !== Node.ELEMENT_NODE) continue;
+            const row = holders.has(child);
+            items.push({{ child, row, place: items.length, after: rows.length }});
+            if (row) rows.push(child);
+        }}
+        const others = items.filter((each) => !each.row);
+        const titled = (some) => some.filter((each) => heads(each.child));
+        const turns = (same) => same.some((each) => each.after !== same[0].after) &&
+            same.some((each) => each.after > 0 && each.after < rows.length);
+        const apart = (same) => same.length > 1 &&
+            same.at(-1).place - same[0].place >= same.length;
+        const those = (some, are) => [...Map.groupBy(some, (each) => alike(each.child)).values()]
+            .filter(are).flat().map((each) => each.child);
+        const names = new Set([
+            ...those(others, (same) => turns(same) || apart(titled(same))),
+            ...those(titled(items), apart)]);
+        if (!listed && rows.length > 1) {{
+            listed = true;
+            const own = kind(rows.find((row) => row.contains(element)));
+            for (const row of rows) if (kind(row) !== own) names.add(row);
+        }}
+        return [...names].filter((name) => !name.contains(element));
+    }};
+    const around = [];
+    for (let node = element.parentElement; node; node = node.parentElement) {{
+        const names = whole(beside(node));
+        parts = [];
+        const text = read(node);
+        const own = facts(node);
+        left -= JSON.stringify(own).length;
+        if (left < 0) return [];
+        around.push({{ ...own, text: parts.join("").toWellFormed(), beside: names }});
+        if (node === document.body) return around;
+        last = {{ node, text }};
+    }}
+    return [];
+}}"""
+
+_RowText = Annotated[str, StringConstraints(strict=True, max_length=2 * _ROWS_LENGTH)]
+
+
+class _Holder(_Node):
+    text: _RowText
+    beside: _RowText
+
+
+_HOLDERS: TypeAdapter[list[_Holder]] = TypeAdapter(list[_Holder])
 
 
 @dataclass(frozen=True)
@@ -359,20 +493,22 @@ def _structures(node: _Node) -> list[str]:
     return list(dict.fromkeys(parts))
 
 
+def _scopes_of(node: _Node) -> list[str]:
+    """CSS for the ancestor `node` that could pick out one place on the page:
+    its stable id, its custom-element tag, or its tag with a stable attribute
+    or one stable class."""
+    ids = [f"#{node['id']}"] if stable(node["id"]) else []
+    # A bare tag names every element of its kind, unless it is a custom
+    # element's.
+    return ids + [
+        each for each in _structures(node) if each != node["tag"] or "-" in each
+    ]
+
+
 def _scopes(element: _Element) -> list[str]:
-    """CSS for each ancestor that could pick out one place on the page,
-    nearest first: its stable id, its custom-element tag, or its tag with a
-    stable attribute or one stable class. Never <html> or <body>, which every
-    page has."""
-    scopes: list[str] = []
-    for node in element["ancestors"]:
-        ids = [f"#{node['id']}"] if stable(node["id"]) else []
-        # A bare tag names every element of its kind, unless it is a custom
-        # element's.
-        structures = [
-            each for each in _structures(node) if each != node["tag"] or "-" in each
-        ]
-        scopes.extend(ids + structures)
+    """Each ancestor's css (`_scopes_of`), nearest first. Never <html>'s or
+    <body>'s, which every page has."""
+    scopes = [css for node in element["ancestors"] for css in _scopes_of(node)]
     return list(dict.fromkeys(scopes))
 
 
@@ -421,14 +557,16 @@ class _Tried:
     """What a use's generating may try past the grammar's candidates and
     scopes: never a candidate or a scope `drop` names, and, when nothing
     else finds the element, each scope again holding each value the run
-    `typed` earlier, nearest first (ADR-0025's #58 amendment)."""
+    `typed` earlier, nearest first (ADR-0025's #58 amendment), then the
+    element's row by the spec's own `words` (ADR-0025's #434 amendment)."""
 
     drop: Callable[[Locator], bool] = _keep
     typed: Sequence[HeldValue] = ()
+    words: Sequence[str] = ()
 
 
 # What a use tries when it says nothing more: every candidate and scope,
-# and no value typed earlier.
+# and no value typed earlier nor words of the spec's.
 _EVERY = _Tried()
 
 
@@ -436,6 +574,13 @@ def _alone(locator: Locator, contract: Contract | None) -> Target:
     """`locator` as a candidate's one-locator target, inside `contract`'s
     region when there is one."""
     return Target(semantic=_CANDIDATE_MEANING, locators=(locator,), contract=contract)
+
+
+def _inside(root: Page | PlaywrightLocator, scope: ByCss) -> PlaywrightLocator:
+    """The elements `scope` finds under `root`, inside the scopes around it."""
+    if isinstance(scope.scope, ByCss):
+        root = in_its_row(_inside(root, scope.scope), scope.scope)
+    return css_query(root, scope)
 
 
 class _OutOfTriesError(Exception):
@@ -462,7 +607,7 @@ class _Trial:
     use: Use
     token: str
     contract: Contract | None
-    tries: int = _TRIES
+    tries: int = field(default_factory=lambda: _TRIES)
     # Whether each scope finds one element on the page, counted once.
     counted: dict[ByCss, bool] = field(default_factory=dict)
 
@@ -490,17 +635,27 @@ class _Trial:
         root: Page | PlaywrightLocator = self.page
         if self.contract is not None:
             root = self.page.locator(f"css={self.contract.region}")
-        return await css_query(root, scope).count() == 1
+        return await _inside(root, scope).count() == 1
 
     async def unique(self, scope: ByCss) -> bool:
         """Whether `scope` finds one element on the page, or in the region,
-        counted once."""
+        inside the scopes around it; counted once."""
         if scope not in self.counted:
             self._spend()
             self.counted[scope] = await _unless_the_page_breaks(
                 self.page, self._count_is_one(scope), False
             )
         return self.counted[scope]
+
+    async def first_alone(
+        self, scopes: Sequence[ByCss], drop: Callable[[Locator], bool]
+    ) -> ByCss | None:
+        """The first of `scopes`, none that `drop` names, that finds one
+        element (`unique`), else None."""
+        for scope in scopes:
+            if not drop(scope) and await self.unique(scope):
+                return scope
+        return None
 
     async def under(self, locator: Locator, scope: ByCss) -> Locator | None:
         """`locator` scoped under `scope`, if the scope finds one element on
@@ -642,7 +797,8 @@ async def _placed(
     """For each of the grammar's kinds, in order, its candidates where they
     find the element `used` for `use`: for an action or an assertion, the
     first (`_first_of_each_kind`), and when no kind's does, the first under
-    a scope holding a value typed earlier (`_first_held`); for a negative
+    a scope holding a value typed earlier (`_first_held`), and then in the row
+    that holds the spec's own words (`_first_in_row`); for a negative
     check, every one under every scope (`_every_scoped`). A candidate or a
     scope `tried` drops is never tried: the next of its kind, or the next
     scope, is. Raises `LocatorError` when none does."""
@@ -665,6 +821,9 @@ async def _placed(
             await place(trial, kinds, scopes, placed)
             if use != "negative_check" and not any(placed):
                 await _first_held(trial, kinds, held, placed)
+            if tried.words and not any(placed):
+                row = await _by_row_text(trial, used.element, tried)
+                await _first_in_row(trial, kinds, row, placed)
         except _OutOfTriesError:
             # Out of tries, the kinds found so far stand; with none, the
             # budget is the reason.
@@ -700,10 +859,11 @@ async def _first_held(
     trial: _Trial, kinds: _ByKind, held: list[ByCss], placed: _ByKind
 ) -> None:
     """Append to each kind's list in `placed` the kind's first candidate that
-    finds the element under a scope holding a value typed earlier, the
-    nearest step's first, then the nearest scope (ADR-0025's #58
-    amendment): of two cards alike in all else, the one the run's own value
-    is in."""
+    finds the element under one of the `held` scopes, in their order: those
+    holding a value typed earlier, the nearest step's first, then the
+    nearest scope (ADR-0025's #58 amendment), or the one that holds the
+    spec's words (`_first_in_row`). Of two cards alike in all else, the one
+    the run's own value, or what the spec calls it, is in."""
     for kind, found in zip(kinds, placed, strict=True):
         for candidate in kind:
             for scope in held:
@@ -712,6 +872,154 @@ async def _first_held(
                     break
             if found:
                 break
+
+
+def _marked(text: str) -> str:
+    """`text` as `aqa_core.text.has_text` compares it, with a mark either side
+    of each word, so that whether one text holds another's words, whole, is
+    one look for a substring: a row is asked about many."""
+    return re.sub(r"\w+", "\0\\g<0>\0", normalize(text).casefold())
+
+
+def _runs_held(words: Sequence[str], row: str) -> tuple[str, ...]:
+    """Every run of neighbouring words of one of the spec's `words` that
+    `row`, `_marked`, holds, as the spec writes them, from its first word's
+    start to its last word's end, but none that a longer one holds. One past
+    the format's bound comes as runs that overlap, so no word is left out, and
+    a single word past it as it is, which the format refuses."""
+    runs: dict[str, str] = {}
+    for entry in map(normalize, words):
+        spans = [word.span() for word in re.finditer(r"\w+", entry)]
+        reached = 0
+        for first, (start, _) in enumerate(spans):
+            # What the run before this one reached, this one holds too.
+            reached = after = max(reached, first)
+            for _, end in spans[after:]:
+                past = after > first and end - start > ROW_TEXT_LENGTH
+                if past or _marked(entry[start:end]) not in row:
+                    break
+                after += 1
+            if after > reached:
+                run = entry[start : spans[after - 1][1]]
+                runs.setdefault(_marked(run), run)
+                reached = after
+    return tuple(
+        run
+        for marked, run in runs.items()
+        if not any(marked in other for other in runs if other != marked)
+    )
+
+
+def _picks(runs: Sequence[str]) -> bool:
+    """Whether a word of `runs` has `_LONG_WORD` characters or more. A row can
+    share an "a" or a "2" with any spec, so words shorter than that narrow
+    down what longer ones pick, and never pick a row themselves."""
+    return any(len(word) >= _LONG_WORD for run in runs for word in _WORDS.findall(run))
+
+
+def _more_runs(
+    words: Sequence[str], around: Sequence[_Holder]
+) -> list[tuple[int, tuple[str, ...]]] | None:
+    """The place of each of `around`, nearest first, that holds a run of the
+    spec's `words` no nearer one holds, with every run it holds (`_runs_held`),
+    or None when the element's name may be beside it: what may be a list's
+    names, set beside its rows (`_AROUND`), holds a run that the element's own
+    row in it doesn't, and nothing says that the name is this row's."""
+    more: list[tuple[int, tuple[str, ...]]] = []
+    nearer = ""
+
+    def holds_more(runs: Sequence[str]) -> bool:
+        return any(_marked(run) not in nearer for run in runs)
+
+    for place, holder in enumerate(around):
+        if holds_more(_runs_held(words, _marked(holder["beside"]))):
+            return None
+        if holder["text"]:
+            text = nearer + _marked(holder["text"])
+            if holds_more(runs := _runs_held(words, text)):
+                more.append((place, runs))
+            nearer = text
+    return more
+
+
+async def _around(trial: _Trial, used: ElementHandle) -> list[_Holder]:
+    """What `_AROUND` reads around `used`, or nothing when the page breaks the
+    reading or answers with what no element is, such as a date that Python has
+    no year for: it only says which scopes and which of the spec's words are
+    worth trying."""
+    try:
+        return _HOLDERS.validate_python(
+            await _unless_the_page_breaks(trial.page, used.evaluate(_AROUND), []),
+            strict=True,
+        )
+    except ValueError:
+        return []
+
+
+def _row_css(node: _Node, inside: Sequence[_Node]) -> list[str]:
+    """CSS for the ancestor `node` as a row, or as what holds one: what
+    `_scopes_of` gives, then its bare tag, but none that one of `inside`, the
+    elements between it and what it is the scope of, has too, since that one
+    would be the nearer (`locators.in_its_row`)."""
+    if node["tag"] == "body":
+        return ["body"]
+    shared = {css for each in inside for css in _structures(each) + _scopes_of(each)}
+    own = dict.fromkeys(_scopes_of(node) + _structures(node))
+    return [css for css in own if css not in shared]
+
+
+async def _by_row_text(
+    trial: _Trial, used: ElementHandle, tried: _Tried
+) -> tuple[ByCss, ByCss] | None:
+    """The scope that finds the element's row by the spec's own words
+    (ADR-0025's #434 amendment), and the part of it that picks the row
+    (`_picks`), or None.
+
+    Nothing on a page says which ancestor is the row: a word beside the
+    element can be another row's tomorrow, a heading is every row's, and a
+    class or an id can go from one row to the next. So none of the spec's words
+    that are there is left out. Each ancestor that holds a run no nearer one
+    holds is a scope, by every run it holds, inside the next such one out, as
+    far as <body>. One that no css finds alone by its words, that holds more
+    than the format or the bound on reading takes, or that a shadow root keeps
+    out of sight, leaves the element without a locator, and so do more scopes
+    than `_ROW_SCOPES`, and names that are beside the rows (`_more_runs`)."""
+    around = await _around(trial, used)
+    more = _more_runs(tried.words, around)
+    if more is None or len(more) > _ROW_SCOPES:
+        return None
+    whole: ByCss | None = None
+    picks: ByCss | None = None
+    for at in reversed(range(len(more))):
+        place, runs = more[at]
+        if len(runs) > ROW_TEXTS or len(max(runs, key=len)) > ROW_TEXT_LENGTH:
+            return None
+        nearer = more[at - 1][0] + 1 if at else 0
+        css = _row_css(around[place], around[nearer:place])
+        scopes = [ByCss(css=each, holds_text=runs, scope=whole) for each in css]
+        whole = await trial.first_alone(scopes, tried.drop)
+        picks = whole if _picks(runs) else picks
+        if whole is None or picks is None:
+            return None
+    return None if whole is None or picks is None else (picks, whole)
+
+
+async def _first_in_row(
+    trial: _Trial, kinds: _ByKind, row: tuple[ByCss, ByCss] | None, placed: _ByKind
+) -> None:
+    """Append to each kind's list in `placed` the kind's first candidate that
+    finds the element in the part of `row` that picks it (`_by_row_text`), if
+    it does in the whole of `row` too, scoped by that. One that was found in
+    the part alone never reaches `placed`, whatever ends the trial."""
+    if row is None:
+        return
+    picks, whole = row
+    picked: _ByKind = [[] for _ in kinds]
+    await _first_held(trial, kinds, [picks], picked)
+    for found, kept in zip(picked, placed, strict=True):
+        for each in found:
+            if (scoped := await trial.under(each, whole)) is not None:
+                kept.append(scoped)
 
 
 async def _every_scoped(
@@ -738,8 +1046,8 @@ async def _generate(
 ) -> tuple[Locator, ...]:
     """The first candidate of each kind that finds the element for `use`,
     in order, none that `tried` drops, under a scope holding a value typed
-    earlier only when no candidate finds it otherwise. Raises
-    `LocatorError` when none does."""
+    earlier, or then the spec's words, only when no candidate finds it
+    otherwise. Raises `LocatorError` when none does."""
     placed = await _placed(page, used, use, kinds_of, contract, tried=tried)
     return tuple(found[0] for found in placed if found)
 
@@ -791,7 +1099,9 @@ class TargetUses:
     spelling a bound value, is never tried at any use (ADR-0025's #53 P13
     amendment). When nothing else finds an action's or an assertion's
     element, a new target may be scoped by a value the run has `typed` by
-    then, nearest first (ADR-0025's #58 amendment)."""
+    then, nearest first (ADR-0025's #58 amendment), and then an action's, of
+    a meaning whose text nothing checks, by its row's text: the spec's own
+    `words` (ADR-0025's #434 amendment)."""
 
     def __init__(
         self,
@@ -801,12 +1111,14 @@ class TargetUses:
         contract: Contract | None = None,
         drop: Callable[[Locator], bool] = _keep,
         typed: Callable[[], Sequence[HeldValue]] = tuple,
+        words: Sequence[str] = (),
     ) -> None:
         self.meaning = meaning
         self.checks_text = checks_text
         self.contract = contract
         self.drop = drop
         self.typed = typed
+        self.words = words
         self._targets: list[Target] = []
         # Where a later negative check's element was seen: for each kind,
         # its candidates under every scope that found it there.
@@ -829,6 +1141,8 @@ class TargetUses:
                     joins = await self._holds(use, trial.finds)
             if not joins:
                 kinds_of = self._kinds_of(used, use)
+                by_row = acts(use) and not self.checks_text
+                words = self.words if by_row else ()
                 self._start(
                     await _generate(
                         page,
@@ -836,7 +1150,7 @@ class TargetUses:
                         use,
                         kinds_of,
                         self.contract,
-                        tried=_Tried(self.drop, self.typed()),
+                        tried=_Tried(self.drop, self.typed(), words),
                     )
                 )
         return len(self._targets) - 1
@@ -924,11 +1238,13 @@ class TargetUses:
 
     def _allows(self, locator: Locator, use: Use) -> bool:
         """Whether the grammar lets `locator` find the target for `use`: an
-        assertion's target has no label or placeholder, and no name when the
-        meaning's text is checked, and a negative check's is scoped
-        (ADR-0025)."""
+        assertion's target has no label or placeholder, no name when the
+        meaning's text is checked, and never its row's text, and a negative
+        check's is scoped (ADR-0025)."""
         if acts(use):
             return True
+        if by_row_text(locator):
+            return False
         if not allowed_for_assertion(locator, checks_text=self.checks_text):
             return False
         return use == "assertion" or locator.scope is not None

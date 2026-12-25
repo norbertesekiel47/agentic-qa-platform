@@ -395,9 +395,48 @@ class HeldValue(StrictModel):
     value: Annotated[StrictStr, AfterValidator(_has_words)]
 
 
+# A run of words of the spec's goal or steps that a row holds, written as
+# compared (ADR-0025's #434 amendment), its bound, and how many a row may hold.
+ROW_TEXT_LENGTH = 100
+ROW_TEXTS = 64
+_RowText = Annotated[
+    NonEmpty, Field(max_length=ROW_TEXT_LENGTH), AfterValidator(_normalized)
+]
+
+
+# Where a selector starts at an element it doesn't name: `:scope`, or at a
+# combinator with nothing before it. Right after `:has(` one is the row's own.
+_UNNAMED_START = re.compile(r":scope(?![\w-])|(?:^|,|:(?:is|not|where)\()\s*[>+~]")
+
+
 class ByCss(_Locator):
+    """A CSS selector, and what each element it finds must hold: the value an
+    earlier step typed, or `holds_text`, runs of the spec's own words, every
+    one of them, each in its own text or in that of an element inside it
+    (ADR-0025's #434 amendment, "a row by the spec's own words"). The loader
+    lets only a step's target hold them, and admission checks that the spec's
+    goal or steps say each."""
+
     css: _OneSelector
     holds_value: HeldValue | None = None
+    # Written only when given, a full dump included, so a script without it
+    # keeps the hash of its dump, which a benchmark's patch names it by.
+    holds_text: (
+        Annotated[ListOf[_RowText], Field(max_length=ROW_TEXTS), AtLeastOne] | None
+    ) = Field(default=None, exclude_if=lambda texts: texts is None)
+
+    @model_validator(mode="after")
+    def _a_rows_css_names_the_row(self) -> Self:
+        # A replay also looks for it outwards from what is in the row, with the
+        # DOM's `closest`, which reads no such start (locators.in_its_row).
+        read = "".join(css_tokens(self.css))
+        if self.holds_text is not None and _UNNAMED_START.search(read):
+            raise ValueError(
+                f"{self.css!r} starts at another element: a row's css names the "
+                "row itself, with no combinator first or after a comma, one in "
+                ":has() included, and no :scope"
+            )
+        return self
 
 
 _KINDS = ("role", "label", "placeholder", "testid", "css")
@@ -433,6 +472,18 @@ type Locator = Annotated[
         ),
     ),
 ]
+
+
+def by_row_text(locator: Locator) -> bool:
+    """Whether `locator`, or a scope under it, holds its row's text, by which
+    only a step's target is found and which no heal writes or changes
+    (ADR-0025's #434 amendment)."""
+    level: Locator | None = locator
+    while level is not None:
+        if isinstance(level, ByCss) and level.holds_text is not None:
+            return True
+        level = level.scope
+    return False
 
 
 def allowed_for_assertion(locator: Locator, *, checks_text: bool) -> bool:
