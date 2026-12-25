@@ -342,10 +342,12 @@ class _Model(StrictModel):
 
 class _Models(StrictModel):
     """The models a run that heals may call, by its `heal.perception`: either
-    role's, or both (ADR-0002's #315 amendment)."""
+    role's, or both (ADR-0002's #315 amendment); or the verifier's, in a verified
+    replay (#256)."""
 
     healer: _Model | None = None
     vision_fallback: _Model | None = None
+    verifier: _Model | None = None
 
 
 class Kept(StrictModel):
@@ -361,10 +363,11 @@ class Kept(StrictModel):
     script: CompiledScript
 
 
-def _kept(run: Path, spec_id: str | None) -> Kept | Gap:
-    """The run's `run.json`, only when it validates and is this run's and spec's.
-    Any other, like a record made before #249 wrote one, is `Gap.ABSENT`: what it
-    would give is not recorded."""
+def _kept(run: Path, spec_id: str | None, *, verified: bool) -> Kept | Gap:
+    """The run's `run.json`, only when it validates and is this run's and spec's,
+    and names a verifier only in a `verified` replay's record. Any other, like a
+    record made before #249 wrote one, is `Gap.ABSENT`: what it would give is not
+    recorded."""
     raw = read_below(run, "run.json")
     if isinstance(raw, Gap):
         return Gap.ABSENT
@@ -373,6 +376,8 @@ def _kept(run: Path, spec_id: str | None) -> Kept | Gap:
     except ValidationError:
         return Gap.ABSENT
     if (kept.schema_version, kept.run_id, kept.spec_id) != (1, run.name, spec_id):
+        return Gap.ABSENT
+    if kept.models.verifier is not None and not verified:
         return Gap.ABSENT
     return kept
 
@@ -392,6 +397,22 @@ def _cost(run: Path) -> Decimal | Gap:
         calls = [CostRecord.model_validate_json(line) for line in lines]
         return sum((call.cost_usd for call in calls), Decimal(0))
     except ValueError, ArithmeticError:
+        return Gap.BROKEN
+
+
+def _verified_cost(value: object) -> Decimal | Gap:
+    """What a verified replay's verifier calls cost: `value`, the figure
+    `replay.json` holds and the run's line gave, `Gap.ABSENT` for none, and
+    `Gap.BROKEN` when it isn't text holding a finite number of 0 or more, or is
+    past what a `Decimal` holds, as in `_cost`. Nothing is added up (#395)."""
+    if value is None:
+        return Gap.ABSENT
+    if not isinstance(value, str):
+        return Gap.BROKEN
+    try:
+        cost = Decimal(value)
+        return Decimal(0) + cost if cost.is_finite() and cost >= 0 else Gap.BROKEN
+    except ArithmeticError:
         return Gap.BROKEN
 
 
@@ -449,6 +470,7 @@ def read_record(run: Path, document: Mapping[str, object]) -> Record:
     `document`, already checked to be one aqa writes (`aqa_cli.report`): its
     `run_id`, `mode` and `outcome` are text, and its `verdicts` a list."""
     spec_id = _text(document.get("spec_id"))
+    verified = document["mode"] == "verified"
     reasons = document.get("reasons")
     verdicts = document["verdicts"]
     return Record(
@@ -461,8 +483,8 @@ def read_record(run: Path, document: Mapping[str, object]) -> Record:
         tuple(map(_text, reasons)) if isinstance(reasons, list) else (),
         tuple(_verdict(run, each) for each in _items(verdicts)),
         document.get("heal_proposal"),
-        _kept(run, spec_id),
-        _cost(run),
+        _kept(run, spec_id, verified=verified),
+        _verified_cost(document.get("verified_cost_usd")) if verified else _cost(run),
         _intents(run),
     )
 

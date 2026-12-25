@@ -22,7 +22,6 @@ import html
 import json
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Final
 
 from aqa_core.compiled import CompiledScript
@@ -287,7 +286,8 @@ _VERDICT_LOOKS: Final[dict[str, Look]] = {
 }
 _ERRORED: Final[Look] = ("errored", "⊘", "errored")
 _UNKNOWN_VERDICT: Final[Look] = ("errored", "⊘", "verdict couldn't be read")
-# What each mode does, in one line (UX_SPEC §3.5's mode badge).
+# What each mode does, in one line (UX_SPEC §3.5's mode badge); `_mode` gives a
+# verified replay's, which links to its section.
 _MODES: Final = {
     "strict": "replays the committed script with no model call and no heal",
     "run": (
@@ -881,17 +881,41 @@ def _panel(record: Record) -> str:
     )
 
 
-def _cost(cost: Decimal | Gap) -> str:
-    return _gap(cost) if isinstance(cost, Gap) else _e(f"${cost.normalize():f}")
+def _mode(record: Record) -> str:
+    """What the run's mode does, in one line, as element content."""
+    if record.mode == "verified":
+        return (
+            "replays as strict does, and asks a model, the verifier, about "
+            '<a href="#verifier">the checks that need a look at the page</a>'
+        )
+    return _e(_MODES.get(record.mode, ""))
+
+
+def _cost(record: Record) -> str:
+    """What the run's model calls cost, a verified replay's as its own line
+    labels it (#395)."""
+    if isinstance(record.cost, Gap):
+        return _gap(record.cost)
+    figure = _e(f"${record.cost.normalize():f}")
+    if record.mode != "verified":
+        return figure
+    return (
+        f'verified {figure} <span class="muted">for all the verifier\'s calls. The '
+        "replay itself calls no model, so it costs nothing.</span>"
+    )
 
 
 def _models(record: Record) -> str:
     if isinstance(record.kept, Gap):
         return _gap(record.kept)
     # Each model the run may call, by its `heal.perception` (ADR-0002's #315
-    # amendment).
+    # amendment), or a verified replay's verifier.
     models = record.kept.models
-    named = (("healer", models.healer), ("vision_fallback", models.vision_fallback))
+    named = (
+        ("healer", models.healer),
+        ("vision_fallback", models.vision_fallback),
+        ("verifier", models.verifier),
+    )
     shown = []
     for role, model in named:
         if model is not None:
@@ -928,10 +952,10 @@ def _header(record: Record) -> str:
         ("Verdict", chip),
         (
             "Mode",
-            f'<span class="badge">{_e(record.mode)}</span> {_e(_MODES.get(record.mode, ""))}',
+            f'<span class="badge">{_e(record.mode)}</span> {_mode(record)}',
         ),
         ("Duration", duration),
-        ("Cost", _cost(record.cost)),
+        ("Cost", _cost(record)),
         ("Model config", _models(record)),
     )
     listed = "".join(
