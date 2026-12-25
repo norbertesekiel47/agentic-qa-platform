@@ -1,10 +1,11 @@
 """A `select` moves the pointer onto its list first, as a person's would, so a
 panel that an earlier click opened under the pointer closes (#448; ADR-0025's #448
 amendment): in the session, in explore and in a strict replay, with the lists it
-never moves to, and the gaps that stay. The page is
+never moves to, the write that a hover sends, and the gaps that stay. The page is
 `tests/fixtures/pages/hover/cart.html`, in real Chromium, with scripted calls and no
 provider."""
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -14,15 +15,19 @@ from typing import Final, NamedTuple
 import pytest
 from aqa_core.compiled import Target
 from aqa_core.config import ProjectConfig
-from aqa_runner.browser_session import BrowserSession
+from aqa_runner.browser_session import BrowserSession, open_browser_session
 from aqa_runner.document_origins import PolicyEventError
+from aqa_runner.egress_proxy import EgressProxy
 from aqa_runner.executor import replay
 from aqa_runner.locators import Resolved, Unresolved
 from aqa_runner.navigator import AssertCheck, Click, Finish, Select
 from aqa_runner.navigator_tools import Attempt, Finished
-from playwright.async_api import ElementHandle, Mouse
+from aqa_runner.settling import Window
+from playwright.async_api import ElementHandle, Mouse, async_playwright
 
 from packages.runner.tests import executor_fixtures as fx
+from packages.runner.tests.document_fixtures import until
+from packages.runner.tests.egress_fixtures import gate
 from packages.runner.tests.navigator_fixtures import on_app, ref
 from packages.runner.tests.pilot_pages import in_session, put
 from packages.runner.tests.test_held_values import checking
@@ -74,6 +79,9 @@ NOWHERE: Final = {
         const real = Object.is;
         Object.is = (one, other) =>
             (other === undefined && /^[01]{9}$/.test(one)) || real(one, other);
+        </script>""",
+    "a page whose hit test throws": """<script>
+        Document.prototype.elementFromPoint = () => { throw new Error("no"); };
         </script>""",
 }
 FRAMED: Final = (
@@ -240,6 +248,43 @@ def test_a_select_the_pointer_cant_reach_is_made_all_the_same() -> None:
         assert moves == []
 
     in_session(scenario)
+
+
+def test_a_write_the_lists_hover_sends_is_held_for_an_inserted_select(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write = "fetch('/write/hover', {method: 'POST'})"
+    page = CART.replace("fetch('/did/hover')", write)
+    assert write in page
+    monkeypatch.setitem(fx.PAGES, "cart", page)
+    move = Mouse.move
+
+    async def scenario(app: fx.App) -> Window:
+        async with (
+            async_playwright() as playwright,
+            EgressProxy(gate(allowed=(app.origin,))) as proxy,
+            open_browser_session(playwright.chromium, egress=proxy) as session,
+        ):
+
+            async def until_read(mouse: Mouse, x: float, y: float) -> None:
+                """Move, then wait until the proxy has read the hover's write, so
+                that a hold which only starts after the move comes too late."""
+                await move(mouse, x, y)
+                await until(
+                    lambda: any(each.held or each.wrote for each in session.windows())
+                )
+
+            monkeypatch.setattr(Mouse, "move", until_read)
+            await session.navigate(f"{app.origin}/page/cart")
+            # As replay asks before a step that a repair inserted.
+            session.hold_writes(True)
+            return await session.select(await the(session, "quantity"), "3")
+
+    with fx.serving_app() as app:
+        window = asyncio.run(scenario(app))
+
+    assert (window.held, window.wrote) == (True, False)
+    assert app.bodies == []
 
 
 def test_a_tip_that_opens_on_the_list_covers_the_next_field() -> None:
