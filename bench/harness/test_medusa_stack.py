@@ -1,14 +1,14 @@
 """Static checks of the Medusa stack's committed files (ADR-0020): the lockfile
 installs no Enterprise Edition package, nothing from outside the registry and only
-the Medusa packages on a list, both images install from it alone and then check,
-nothing but the gateway is reachable from the host or can reach out of the Compose
-network, the gateway passes no packets on, Docker's own machine has no IPv4 address
-on that network, which has no IPv6, all four containers run with no privilege and
-the storefront with no volume, its server alone loads the script that steadies its
-clock, and BENCH_FLAGS and the stack's two variables reach the places they must
-(ADR-0022). The running stack is checked by bench/apps/medusa/verify.py,
-verify_browser.py and verify_flags.py, whose output is the evidence in the pull
-requests that added them.
+the Medusa packages on a list, the one line with `install` in each app's Dockerfile
+is the frozen one and the license check follows it, nothing but the gateway is
+reachable from the host or can reach out of the Compose network, the gateway passes
+no packets on, Docker's own machine has no IPv4 address on that network, which has
+no IPv6, all four containers run with no privilege and the storefront with no
+volume, its server alone loads the script that steadies its clock, and BENCH_FLAGS
+and the stack's two variables reach the places they must (ADR-0022). The running
+stack is checked by bench/apps/medusa/verify.py, verify_browser.py and
+verify_flags.py, whose output is the evidence in the pull requests that added them.
 
 Run: uv run pytest bench/harness/test_medusa_stack.py
 """
@@ -135,17 +135,33 @@ class LicenseGuardTest(unittest.TestCase):
     """What keeps a proprietary package out of both images (the README, "Provenance
     and licenses"): CI reads the lockfile, and the builds run a script on what they
     installed. Neither finds a copy that comes from outside `@medusajs/*` with the
-    license's name wrapped over two lines or missing."""
+    license's name wrapped over two lines or missing. In the Dockerfiles, CI looks for
+    the lines with `install` or the script's name. Another command that fetches a
+    package, such as `pnpm add`, isn't found, and review has to see it."""
 
     INTEGRITY = f"integrity: sha512-{'A' * 86}=="
+    # What pnpm 10.11.1 writes under `packages:` for a package from the registry: its
+    # name and version, its fields, and what a field holds.
+    LINE = r"  '?(@[\w.-]+/)?[\w.-]+@\d[\w.+-]*'?:|    \w+:.*|      .*"
+    LAYOUT = (
+        "pnpm doesn't lay out a package from the registry like this, so these tests "
+        "can't read the lockfile. They expect one document with one `packages:` block, "
+        "where each key is a name with a version."
+    )
 
     def setUp(self) -> None:
         self.lockfile = (APP / "pnpm-lock.yaml").read_text()
 
     def packages(self, lockfile: str) -> dict[str, str]:
         """Each entry under `packages:`, by its real name and version even for an
-        alias, with its first line, where pnpm writes the entry's source."""
+        alias, with its first line, where pnpm writes the entry's source. Any other
+        layout fails, so that a change in pnpm's can't hide an entry."""
+        starts = re.findall(r"^(?:packages:|---).*", lockfile, re.MULTILINE)
+        self.assertEqual(starts, ["packages:"], self.LAYOUT)
         block = lockfile.partition("\npackages:\n")[2].partition("\nsnapshots:\n")[0]
+        lines = filter(None, block.split("\n"))
+        other = [line for line in lines if not re.fullmatch(self.LINE, line)]
+        self.assertEqual(other, [], self.LAYOUT)
         entries = re.findall(r"^  (\S.*):\n(.*)", block, re.MULTILINE)
         return {name.strip("'"): first for name, first in entries}
 
@@ -155,7 +171,7 @@ class LicenseGuardTest(unittest.TestCase):
         registry = r"    resolution: \{integrity: sha512-[A-Za-z0-9+/]{86}==\}"
         entries = self.packages(lockfile).items()
         named = [name for name, first in entries if not re.fullmatch(registry, first)]
-        return named + re.findall(r"^ .*\blink:.*", lockfile, re.MULTILINE)
+        return named + re.findall(r"^ .*\blink:\S.*", lockfile, re.MULTILINE)
 
     def medusa(self, lockfile: str) -> set[str]:
         return {
@@ -169,21 +185,31 @@ class LicenseGuardTest(unittest.TestCase):
     def test_every_package_comes_from_the_registry(self) -> None:
         self.assertEqual(self.from_elsewhere(self.lockfile), [])
 
+    def test_a_layout_that_these_tests_cant_read_fails(self) -> None:
+        keys = (
+            '  "@medusajs/kit@1.0.0":',
+            "    '@medusajs/kit@1.0.0':",
+            "  kit@https://example.com/kit.tgz:",
+        )
+        end = "\nsnapshots:\n"
+        planted = {key: self.lockfile.replace(end, f"\n{key}\n{end}") for key in keys}
+        for start in ("---", "packages:"):
+            planted[start] = f"{self.lockfile}{start}\n"
+        for line, lockfile in planted.items():
+            with (
+                self.subTest(line=line),
+                self.assertRaisesRegex(AssertionError, "pnpm doesn't lay out"),
+            ):
+                self.packages(lockfile)
+
     def test_any_other_source_is_found(self) -> None:
-        url, commit = "https://example.com/kit", "a" * 40
-        sources = {
-            f"kit@{url}.tgz": f"tarball: {url}.tgz",
-            "kit@1.0.0": f"{self.INTEGRITY}, tarball: {url}.tgz",
-            f"kit@git+{url}.git#{commit}": f"commit: {commit}, repo: {url}.git, type: git",
-            "kit@file:vendor/kit": "directory: vendor/kit, type: directory",
-        }
-        for name, source in sources.items():
-            with self.subTest(name=name):
-                planted = self.with_entry(name, source)
-                self.assertEqual(self.from_elsewhere(planted), [name])
-        link = "        version: link:../../vendor/kit"
-        planted = self.lockfile.replace("\npackages:\n", f"{link}\n\npackages:\n")
-        self.assertEqual(self.from_elsewhere(planted), [link])
+        tarball = f"{self.INTEGRITY}, tarball: https://example.com/kit.tgz"
+        planted = self.with_entry("kit@1.0.0", tarball)
+        self.assertEqual(self.from_elsewhere(planted), ["kit@1.0.0"])
+        links = ["        version: link:../../vendor/kit", "        version: 'link:'"]
+        uses = "\n".join([*links, "      apollo-link: 1.2.14"])
+        planted = self.lockfile.replace("\npackages:\n", f"{uses}\n\npackages:\n")
+        self.assertEqual(self.from_elsewhere(planted), links)
 
     def test_medusas_packages_are_the_ones_whose_licenses_were_read(self) -> None:
         self.assertEqual(
@@ -201,7 +227,7 @@ class LicenseGuardTest(unittest.TestCase):
         both = {"@medusajs/cart@2.23.2", "@medusajs/cart@2.23.3"}
         self.assertEqual(self.medusa(moved) ^ read, both)
 
-    def test_both_images_install_from_the_lockfile_alone_and_then_check(self) -> None:
+    def test_each_dockerfiles_install_line_is_frozen_and_then_checked(self) -> None:
         script = "/usr/local/bin/no-enterprise-packages"
         for name in ("backend", "storefront"):
             with self.subTest(image=name):
