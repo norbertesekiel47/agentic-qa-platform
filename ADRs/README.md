@@ -25,7 +25,7 @@ Each ADR captures one decision between real alternatives: the context, the optio
 | [0017](0017-dashboard-hosting-static-export.md) | Dashboard hosting: Next.js static export on S3 + CloudFront | Accepted |
 | [0018](0018-fallow-agent-commit-gate.md) | fallow as the TypeScript codebase-intelligence gate, enforced at agent commit/push | Accepted (amended 2026-09-28) |
 | [0019](0019-ci-switchable-runner.md) | CI on GitHub Actions with a switchable runner (Blacksmith-ready) | Accepted (amended 2026-09-29, 2026-10-01) |
-| [0020](0020-benchmark-apps-conduit-medusa.md) | Benchmark apps: RealWorld Conduit first, Medusa second | Accepted (amended 2026-09-28, 2026-12-11, 2026-12-22, 2026-12-23, 2026-12-24) |
+| [0020](0020-benchmark-apps-conduit-medusa.md) | Benchmark apps: RealWorld Conduit first, Medusa second | Accepted (amended 2026-09-28, 2026-12-11, 2026-12-22, 2026-12-23, 2026-12-24, 2026-12-25) |
 | [0021](0021-bench-apps-gate-carve-out.md) | Vendored benchmark apps (`bench/apps/`): a narrow gate carve-out | Accepted (amended 2026-12-22, 2026-12-23) |
 | [0022](0022-bench-flags-test-api-manifest.md) | Benchmark feature flags, test-only endpoints and the ground-truth manifest | Accepted (amended 2026-09-28, 2026-09-29, 2026-10-01, 2026-12-10, 2026-12-11, 2026-12-23, 2026-12-24, 2026-12-25) |
 | [0023](0023-bench-pilot-toggle-checks-dry-review.md) | Benchmark pilot: browser toggle checks and a written dry compile review | Accepted (amended 2026-09-28 to 2026-12-23) |
@@ -39,7 +39,7 @@ Each ADR captures one decision between real alternatives: the context, the optio
 | [0031](0031-renovate-weekly-dependency-updates.md) | Renovate for weekly dependency updates, and how a bump keeps TECH_STACK.md true | Accepted |
 | [0032](0032-hosted-compute-lambda-microvms.md) | Hosted compute: one Lambda MicroVM per run | Accepted (amended 2026-10-04) |
 | [0033](0033-m1-saves-no-screenshots.md) | M1 saves no screenshots; bound-field masking moves to M2 | Accepted (amended 2026-10-27, 2026-10-28, 2026-11-14, 2026-11-16, 2026-12-11, 2026-12-23) |
-| [0034](0034-screenshots-by-snapshot-and-re-render.md) | Once a secret is filled, a screenshot is a render of a scrubbed snapshot | Accepted (amended 2026-10-28, 2026-11-14, 2026-11-20, 2026-12-24) |
+| [0034](0034-screenshots-by-snapshot-and-re-render.md) | Once a secret is filled, a screenshot is a render of a scrubbed snapshot | Accepted (amended 2026-10-28, 2026-11-14, 2026-11-20, 2026-12-24, 2026-12-25) |
 | [0035](0035-ocr-check-before-images.md) | An OCR check before any image is saved, sent to a model or leaves the machine | Accepted (amended 2026-11-14); the engine is open with the maintainer |
 | [0036](0036-pypi-distributions-and-benchmark-release.md) | PyPI distribution names, trusted publishing and the benchmark's `bench-v1` release | Accepted |
 
