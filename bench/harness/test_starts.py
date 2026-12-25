@@ -654,6 +654,45 @@ class BrokenRefTests(ElsewhereTestCase):
                     self.repo.git("update-ref", OTHER, last)
                     self.assertEqual(self.said(), UNMERGED)
 
+    def test_a_log_that_lost_its_last_line_too_hides_no_record(self) -> None:
+        """The same bullet's look, typed while the file is still damaged, finds the
+        commit: in HEAD's log, or by `git fsck` when that lost its lines as well."""
+        text = (manifest.REPO_ROOT / "bench/README.md").read_text()
+        step = text.partition("\n     1. **Look,")[2].partition("\n     2. ")[0]
+        (look,) = re.findall(r"```bash\n *(.*)\n *```", step)
+        for name, lost in (("HEAD's log is whole", 0), ("HEAD's log too", 2)):
+            with self.subTest(name):
+                file, commit = self.branch()
+                file.write_bytes(b"")
+                for ref, count in ((OTHER, 1), ("HEAD", lost)):
+                    path = self.root / ".git/logs" / ref
+                    lines = path.read_text().splitlines(keepends=True)
+                    path.write_text("".join(lines[: len(lines) - count]))
+                (found,) = self.repo.shell(look)
+                kept = "refs/heads/found"
+                self.repo.git("update-ref", kept, found.split()[0])
+                self.assertEqual(self.repo.git("rev-parse", kept).strip(), commit)
+                log = (self.root / ".git/logs" / OTHER).read_text()
+                older = log.splitlines()[-1].split()[1]
+                self.assertNotEqual(older, commit)
+                file.unlink()
+                self.repo.git("update-ref", OTHER, older)
+                self.assertEqual(self.said(), UNMERGED.replace(OTHER, kept))
+                # Without the look, the guard passes, as *What the guard can't see* says.
+                self.repo.git("update-ref", "-d", kept)
+                self.assertEqual(self.said(), NOTHING)
+
+    def test_a_damaged_branch_that_is_checked_out_ends_the_command(self) -> None:
+        """There is no HEAD then. The way out is the same."""
+        file, commit = self.branch()
+        self.repo.git("checkout", "-q", "other")
+        file.write_bytes(b"")
+        with self.assertRaises(subprocess.CalledProcessError):
+            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+        file.unlink()
+        self.repo.git("update-ref", OTHER, commit)
+        self.assertEqual(self.said(), NOTHING)
+
     def test_a_tag_and_a_remote_tracking_branch_are_put_right_by_a_fetch(self) -> None:
         """A tag has no log. The branch has an older line in `packed-refs`, and
         `origin/HEAD` names it, so Git leaves that out as well."""
@@ -694,6 +733,7 @@ class BrokenRefTests(ElsewhereTestCase):
             "heads/.DS_Store": ("fake", "refs/heads/.DS_Store"),
             "remotes/origin/HEAD": (gone, "refs/remotes/origin/HEAD"),
             "heads/two/deep": ("", "refs/heads/two/deep"),
+            "heads/whole 2": (f"{self.repo.head}\n", "'refs/heads/whole 2'"),
             "heads/x\u009b2J": ("", r"'refs/heads/x\x9b2J'"),
         }.items():
             with self.subTest(shown):
