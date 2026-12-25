@@ -461,7 +461,7 @@ def assert_links_stay_in(record: Path, page_tree: Element) -> None:
 
 
 @pytest.mark.parametrize(
-    "outcome", ["passed", "inconclusive", "violated", "drift", "gave_up"]
+    "outcome", ["passed", "inconclusive", "violated", "drift", "gave_up", "verified"]
 )
 def test_every_link_is_a_file_inside_the_record(
     outcome: str,
@@ -1625,3 +1625,255 @@ def test_only_an_assertions_verdict_is_a_check_for_the_verifier(
     assert len(others) == 6
     assert all(row.endswith("evidence not found") for row in others)
     assert block(shown, "screenshot", 0).text.endswith("not recorded")
+
+
+CAPTURED: Final = "The page as aqa captured it for this check"
+NO_LOOK: Final = "No look at the page is recorded for this check."
+
+
+def beside(card: Element) -> list[Element]:
+    """The parts `card` lays side by side: the picture, then the verifier's."""
+    return [
+        part
+        for both in card.all(having("class", "both"))
+        for part in both.children
+        if isinstance(part, Element)
+    ]
+
+
+def picture(card: Element) -> Element:
+    """What `card` shows of the picture; an empty element for nothing."""
+    return next(iter(beside(card)), Element("none", {}))
+
+
+def a_look(index: int) -> str:
+    return f"verified/assertion-{index}"
+
+
+def evidence_of(folder: str) -> str:
+    """The links a verdict that cites `folder` lists, as text."""
+    names = ("a11y_snapshot.yaml", "console_log.json", "network_log.json")
+    return f"Evidence: {' '.join(f'{folder}/{name}' for name in names)}"
+
+
+def test_a_checks_card_shows_the_picture_and_links_its_folders_files(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A fail, a pass and an inconclusive: the picture is there whatever aqa decided.
+    _, shown = report_of(verified, tmp_path, monkeypatch)
+
+    looked = cards(shown)[:3]
+    assert [picture(card).text for card in looked] == [
+        f"{CAPTURED} {a_look(index)}/screenshot.png" for index in range(3)
+    ]
+    assert [images(card) for card in looked] == [
+        [f"{a_look(index)}/screenshot.png"] for index in range(3)
+    ]
+    assert [links(card)[0] for card in looked] == [
+        f"{a_look(index)}/screenshot.png" for index in range(3)
+    ]
+    assert [card.text.partition(" Evidence: ")[2] for card in looked] == [
+        evidence_of(a_look(index)).removeprefix("Evidence: ") for index in range(3)
+    ]
+    for card in looked:
+        [image] = card.all(tagged("img"))
+        assert image.attrs["alt"] == CAPTURED
+        described = card.one(having("id", image.attrs["aria-describedby"]))
+        assert described.tag == "h3"
+
+
+def test_a_check_with_no_look_never_shows_a_steps_picture(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The budget stopped `a4` before its look, so it cites the last step's folder,
+    # which here holds that step's own picture.
+    step_shot = "evidence/1/screenshot.png"
+
+    def edited(ran: Ran) -> None:
+        shutil.copy(ran.record / a_look(0) / "screenshot.png", ran.record / step_shot)
+        cited_there = {"path": step_shot, "withheld": None}
+        checked("a4", evidence={"path": "evidence/1", "screenshot": cited_there})(ran)
+
+    _, shown = report_of(verified, tmp_path, monkeypatch, edited)
+
+    card = cards(shown)[3]
+    assert picture(card).text == NO_LOOK
+    assert images(card) == []
+    assert card.text.endswith(evidence_of("evidence/1"))
+    assert step_shot not in links(card)
+
+
+def test_a_withheld_picture_of_a_check_shows_its_reason(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reason = "a DevTools call or the render failed"
+    held = {"path": a_look(1), "screenshot": {"path": None, "withheld": reason}}
+
+    _, shown = report_of(
+        verified, tmp_path, monkeypatch, checked("a2", evidence=held, verifier=None)
+    )
+
+    card = cards(shown)[1]
+    assert picture(card).text == f"{CAPTURED} Withheld: {reason}."
+    assert images(card) == []
+    assert card.text.endswith(evidence_of(a_look(1)))
+
+
+def not_its_own(case: str) -> Callable[[Ran], None]:
+    """An edit that leaves `a2`'s picture one its own folder doesn't hold, in the
+    way `case` names."""
+    own, shot = a_look(1), f"{a_look(1)}/screenshot.png"
+    paths = {
+        "javascript": "javascript:alert(1)",
+        "absolute": "/etc/passwd",
+        "up": "../../x.png",
+        "up-through-its-folder": f"{own}/../assertion-0/screenshot.png",
+        "another-checks": f"{a_look(0)}/screenshot.png",
+        "a-steps": "evidence/1/screenshot.png",
+        "not-a-screenshot": f"{own}/a11y_snapshot.yaml",
+    }
+    values: dict[str, object] = {
+        "both-set": {"path": shot, "withheld": "a DevTools call or the render failed"},
+        "neither-set": {"path": None, "withheld": None},
+        "a-path-not-text": {"path": 7, "withheld": None},
+        "a-reason-not-text": {"path": None, "withheld": 7},
+        "not-an-object": shot,
+        "null": None,
+    }
+
+    def edit(ran: Ran) -> None:
+        # So each path it may cite in the record is a regular file.
+        shutil.copy(ran.record / shot, ran.record / "evidence/1/screenshot.png")
+        if case in paths:
+            cited_there: object = {"path": paths[case], "withheld": None}
+        else:
+            cited_there = values.get(case, {"path": shot, "withheld": None})
+        checked("a2", evidence={"path": own, "screenshot": cited_there})(ran)
+        if case in ("deleted", "a-folder", "linked"):
+            (ran.record / shot).unlink()
+        if case == "a-folder":
+            (ran.record / shot).mkdir()
+        elif case == "linked":
+            planted(ran, shot)
+        elif case == "in-a-linked-folder":
+            moved_out(ran, own)
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "javascript",
+        "absolute",
+        "up",
+        "up-through-its-folder",
+        "another-checks",
+        "a-steps",
+        "not-a-screenshot",
+        "both-set",
+        "neither-set",
+        "a-path-not-text",
+        "a-reason-not-text",
+        "not-an-object",
+        "null",
+        "deleted",
+        "a-folder",
+        "linked",
+        "in-a-linked-folder",
+    ],
+)
+def test_a_picture_a_checks_own_folder_doesnt_hold_is_not_recorded(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    html, shown = report_of(verified, tmp_path, monkeypatch, not_its_own(case))
+
+    card = cards(shown)[1]
+    assert picture(card).text == f"{CAPTURED} not recorded"
+    assert images(card) == []
+    assert not any((href or "").endswith(".png") for href in links(card))
+    # A linked folder holds no file of the record's.
+    if case == "in-a-linked-folder":
+        assert card.text.endswith("Evidence: evidence not found")
+    # The other checks' pictures stay.
+    assert images(shown) == [
+        f"{a_look(0)}/screenshot.png",
+        f"{a_look(2)}/screenshot.png",
+    ]
+    assert OUTSIDE not in html
+    assert_links_stay_in(
+        tmp_path / "qa" / ".aqa" / "runs" / verified.record.name, shown
+    )
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "javascript:alert(1)",
+        "/etc/passwd",
+        "../../x",
+        "verified/assertion-1/../../x",
+        "verified/assertion-1/",
+        "verified/assertion-",
+        "verified/a2-1",
+        "heals/1",
+        7,
+        None,
+    ],
+    ids=str,
+)
+def test_a_check_that_cites_another_folder_has_no_look_and_no_link(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: object
+) -> None:
+    # `verified/<check id>-<k>` is a look an explore run saves, which isn't this
+    # run's.
+    shot = {"path": f"{folder}/screenshot.png", "withheld": None}
+
+    _, shown = report_of(
+        verified,
+        tmp_path,
+        monkeypatch,
+        checked("a2", evidence={"path": folder, "screenshot": shot}),
+    )
+
+    card = cards(shown)[1]
+    assert picture(card).text == NO_LOOK
+    assert links(card) == []
+    assert card.text.endswith("Evidence: evidence not found") is (folder is not None)
+
+
+@pytest.mark.parametrize("mode", ["strict", "run"])
+def test_a_verifiers_folder_and_words_count_only_in_a_verified_record(
+    verified: Ran, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    _, shown = report_of(
+        verified,
+        tmp_path,
+        monkeypatch,
+        lambda ran: ran.edit_replay_json(lambda d: d.update(mode=mode)),
+    )
+
+    assert "Assertion a1 ✗ expectation violated Finding: visual" in panel(shown)
+    assert panel(shown).count("evidence not found") == 2
+    assert images(shown) == []
+    assert not any("verified/" in (href or "") for href in links(shown))
+    assert (section(shown), cards(shown)) == ("", [])
+
+
+@pytest.mark.parametrize(
+    "outcome", ["passed", "inconclusive", "violated", "drift", "withheld", "gave_up"]
+)
+def test_a_strict_or_run_report_holds_nothing_of_a_verified_ones(
+    outcome: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: Ran = request.getfixturevalue(outcome)
+
+    _, shown = report_of(ran, tmp_path, monkeypatch)
+
+    assert (section(shown), cards(shown)) == ("", [])
+    assert shown.all(having("class", "said")) == []
+    body = shown.one(tagged("body")).raw_text.lower()
+    assert [word for word in ("verifier", "verified", "dashed") if word in body] == []
