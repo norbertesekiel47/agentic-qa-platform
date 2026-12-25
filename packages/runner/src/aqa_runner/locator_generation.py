@@ -43,6 +43,7 @@ from pydantic import Field, StringConstraints, TypeAdapter, ValidationError
 
 from aqa_runner.binding import (
     NAMED_ROLES,
+    STABLE,
     USE_ID,
     Refused,
     UnregisteredEngineError,
@@ -221,10 +222,17 @@ _WORDS = re.compile(r"\w+")
 #   and that of each element inside it but not in the nearer one;
 # - `beside`, what those of its children hold that may be a list's names, set
 #   beside its rows and not in them, so that nothing says which name is whose.
-#   They hold no look-alike of the element, one of its tag and classes, and two
-#   or more of the same tag and classes, or of bare text, take turns with the
-#   children that do: a name and a row, then a name and a row, or the other way
-#   round. A heading, or text before a list and after it, doesn't.
+#   A row is a child that holds a look-alike of the element, one of its tag and
+#   of the classes a css locator would use. The names are:
+#   - two or more children that aren't rows, alike in the same way or of bare
+#     text, that take turns with the rows: a name and a row, then a name and a
+#     row, or the other way round. A note before a list and one after it don't;
+#   - two or more headings of one level, terms, or table heads and rows with
+#     one, with anything between two of them, whatever their classes: one can
+#     be there for a group that has no rows;
+#   - in the nearest list, the first ancestor with two rows or more, each row
+#     of another tag or class than the element's own, such as the row that a
+#     row of details is under.
 # There are none when a shadow root is in the way, or when it all passes the
 # bound: nothing is told in part. Read in the page's own world, so it only says
 # which of the spec's words are worth trying, and none of it is kept.
@@ -254,26 +262,40 @@ _AROUND = f"""(element) => {{
         const texts = nodes.map((node) => read(node) + "\\0");
         return [...parts, ...texts].join("").toWellFormed();
     }};
-    const states = {json.dumps(sorted(_STATE_CLASSES))};
-    const shape = (node) => node.nodeType === Node.TEXT_NODE ? "" : JSON.stringify(
-        [node.localName, ...[...node.classList].filter((name) => !states.includes(name)).sort()]);
+    const stable = {STABLE};
+    const kind = (node) => JSON.stringify([node.localName,
+        ...[...node.classList].filter(stable).slice(0, {_CLASSES_TRIED}).sort()]);
     const holders = new Set();
     for (const each of document.getElementsByTagName(element.localName)) {{
-        if (shape(each) !== shape(element)) continue;
+        if (kind(each) !== kind(element)) continue;
         for (let node = each; node && !holders.has(node); node = node.parentElement) holders.add(node);
     }}
+    const head = ":is(h1, h2, h3, h4, h5, h6, dt, th)";
+    const heads = (node) => node.matches?.(`${{head}}, tr:has(${{head}})`) ?? false;
+    const alike = (node) => node.nodeType === Node.TEXT_NODE ? ""
+        : node.matches(`${{head}}, tr`) ? node.localName : kind(node);
+    let listed = false;
     const beside = (node) => {{
-        const others = [];
-        let rows = 0;
+        const rows = [], others = [];
+        let place = 0;
         for (const child of node.childNodes) {{
             const text = child.nodeType === Node.TEXT_NODE && child.nodeValue.trim() !== "";
-            if (holders.has(child)) rows++;
-            else if (text || child.nodeType === Node.ELEMENT_NODE) others.push({{ child, rows }});
+            if (!text && child.nodeType !== Node.ELEMENT_NODE) continue;
+            if (holders.has(child)) rows.push(child);
+            else others.push({{ child, place, after: rows.length }});
+            place++;
         }}
-        return [...Map.groupBy(others, (each) => shape(each.child)).values()]
-            .filter((same) => same.some((each) => each.rows !== same[0].rows) &&
-                same.some((each) => each.rows > 0 && each.rows < rows))
+        const turns = (same) => same.some((each) => each.after !== same[0].after) &&
+            same.some((each) => each.after > 0 && each.after < rows.length);
+        const apart = (same) => same.length > 1 &&
+            same.at(-1).place - same[0].place >= same.length;
+        const names = [...Map.groupBy(others, (each) => alike(each.child)).values()]
+            .filter((same) => turns(same) || apart(same.filter((each) => heads(each.child))))
             .flat().map((each) => each.child);
+        if (listed || rows.length < 2) return names;
+        listed = true;
+        const own = kind(rows.find((row) => row.contains(element)));
+        return [...names, ...rows.filter((row) => kind(row) !== own)];
     }};
     const around = [];
     for (let node = element.parentElement; node; node = node.parentElement) {{
@@ -890,9 +912,9 @@ def _more_runs(
 ) -> list[tuple[int, tuple[str, ...]]] | None:
     """The place of each of `around`, nearest first, that holds a run of the
     spec's `words` no nearer one holds, with every run it holds (`_runs_held`),
-    or None when the element's name may be beside it: a list's names, set
-    beside its rows (`_AROUND`), hold a run that the element's own row in it
-    doesn't, and nothing says that the name is this row's."""
+    or None when the element's name may be beside it: what may be a list's
+    names, set beside its rows (`_AROUND`), holds a run that the element's own
+    row in it doesn't, and nothing says that the name is this row's."""
     more: list[tuple[int, tuple[str, ...]]] = []
     nearer = ""
 
@@ -912,14 +934,15 @@ def _more_runs(
 
 async def _around(trial: _Trial, used: ElementHandle) -> list[_Holder]:
     """What `_AROUND` reads around `used`, or nothing when the page breaks the
-    reading or answers with what no element is: it only says which scopes and
-    which of the spec's words are worth trying."""
+    reading or answers with what no element is, such as a date that Python has
+    no year for: it only says which scopes and which of the spec's words are
+    worth trying."""
     try:
         return _HOLDERS.validate_python(
             await _unless_the_page_breaks(trial.page, used.evaluate(_AROUND), []),
             strict=True,
         )
-    except ValidationError:
+    except ValueError:
         return []
 
 
@@ -957,11 +980,12 @@ async def _by_row_text(
         return None
     whole: ByCss | None = None
     picks: ByCss | None = None
-    inner = [-1, *(place for place, _ in more)]
-    for (place, runs), nearer in reversed(list(zip(more, inner, strict=False))):
+    for at in reversed(range(len(more))):
+        place, runs = more[at]
         if len(runs) > ROW_TEXTS or len(max(runs, key=len)) > ROW_TEXT_LENGTH:
             return None
-        css = _row_css(around[place], around[nearer + 1 : place])
+        nearer = more[at - 1][0] + 1 if at else 0
+        css = _row_css(around[place], around[nearer:place])
         scopes = [ByCss(css=each, holds_text=runs, scope=whole) for each in css]
         whole = await trial.first_alone(scopes, tried.drop)
         picks = whole if _picks(runs) else picks

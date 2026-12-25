@@ -267,7 +267,9 @@ FLAT: Final[dict[str, Later]] = {
         HEADING, "<p>THING BUTTON</p>", COMMENTS, "Alice", "Bob"
     ),
     "a-table-head-with-no-orders": owed(HEAD, LINE, TABLE, "Alice", "Bob"),
-    "two-table-heads-with-no-orders": owed(HEAD, LINE, TABLE, "Alice", "Bob", "Cid"),
+    "two-table-heads-with-no-orders": owed(
+        HEAD.replace("<tr>", '<tr class="of-NAME">'), LINE, TABLE, "Alice", "Bob", "Cid"
+    ),
     "a-first-table-head-with-no-orders": owed(HEAD, LINE, TABLE, "Bob", "Alice"),
     "a-list-with-one-control": orders(described),
     # A class tells one name, or one button, from the others.

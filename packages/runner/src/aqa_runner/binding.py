@@ -55,8 +55,18 @@ _CONTROLS = (
 # `_r_1_`, or `_R_1lcqH1_` where the server rendered. A hyphen may come first,
 # since an `identifierPrefix` such as `my-app-` goes inside the underscores. The
 # colons and guillemets of earlier releases are in no plain identifier (ADR-0025's
-# #456 amendment). The generator and `SCRIPT`'s `stable` both read this pattern.
+# #456 amendment). The generator and `STABLE` both read this pattern.
 USE_ID = "[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_"
+
+# `locator_generation.stable` in JavaScript: whether a css locator may use the
+# class `s`. This engine tells copies apart by it, and the generator tells a
+# list's names from its rows.
+STABLE = """((s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
+        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
+        !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
+          "hover", "open", "selected", "show"].includes(s) &&
+        !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p)))
+""".strip().replace("$USE_ID", USE_ID)
 
 ENGINE = "aqa-binding"
 SCRIPT = (
@@ -122,11 +132,7 @@ SCRIPT = (
         if (!checkVisibility(e) || style.visibility !== "visible") return false;
         const box = getBoundingClientRect(e); return box.width > 0 && box.height > 0;
     };
-    const stable = (s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
-        !/^(css|sc|jsx|emotion|svelte|ng)-/.test(s) && !/$USE_ID/.test(s) &&
-        !["active", "checked", "collapsed", "disabled", "expanded", "focus", "hidden",
-          "hover", "open", "selected", "show"].includes(s) &&
-        !s.split(/[-_]/).some((p) => p.length >= 5 && /[0-9]/.test(p) && /[A-Za-z]/.test(p));
+    const stable = $STABLE;
     const classes = (e) => [...classList(e)].filter(stable).sort().join(" ");
     const copies = (e) => {
         const found = new Set([e]); const path = [localName(e)];
@@ -258,7 +264,7 @@ SCRIPT = (
             (leaf !== "leaf" || childElementCount(root) === 0) ? [root] : [];
     };
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
-})()""".replace("$USE_ID", USE_ID)
+})()""".replace("$STABLE", STABLE)
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
 )
