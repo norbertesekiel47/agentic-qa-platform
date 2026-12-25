@@ -51,6 +51,7 @@ Run every command from the repository root. You need uv, which installs the Pyth
 
 ```bash
 uv sync --locked                     # install the workspace from uv.lock, as CI does
+sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }   # CI's Ubuntu runners only: drop a slow package mirror (ADR-0029)
 uv run playwright install --with-deps --only-shell chromium                     # the headless shell the browser tests launch
 # Chromium's sandbox can't start where AppArmor restricts unprivileged user namespaces
 # (Ubuntu 23.10 and later, CI's runners included), so the browser tests fail there. CI logs
