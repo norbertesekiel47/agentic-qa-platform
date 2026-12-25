@@ -619,7 +619,7 @@ Each entry in `stops` has `after_run`, the number of the last finished replay (0
 |---|---|
 | 0 | Every planned replay ended, the report is written and the source didn't change. A flaky or a broken spec is a result, so it doesn't change this |
 | 2 | Refused before any Docker call. stderr shows our own message, or only the type of an error that isn't ours (git may print its own message, naming paths, first) |
-| 3 | Stopped short, something asked for a model client, the source changed or couldn't be read at the end, or the report couldn't be written, which leaves no `report.json` |
+| 3 | Stopped short, something asked for a model client, the source changed or couldn't be read at the end, or the report couldn't be written, which leaves no `report.json`. When only the last line can't be printed, the command says and exits the same, but the whole `report.json` is there (#491) |
 | 12 | A test secret can't be used, and nothing in exit 2's list was wrong. Also found before any Docker call |
 | 130 | Interrupted, after the last replay included, up to the moment when the command has read the source for the last time and starts on its report. It wins over 3. A Ctrl-C after that moment is too late: the report keeps its figures and its `exit` |
 
