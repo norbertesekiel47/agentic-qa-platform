@@ -1,5 +1,6 @@
 """An overlay: one ablation configuration, laid over an app's project config in memory
 for one dev run (#393; ADR-0007's amendment on overlays, bench/README.md, *Overlays*).
+Six change a heal, for `run.py`, and two the verifier's model, for `verified.py` (#485).
 
 Each is a committed file, a piece of `qa/config.yaml` that sets nothing outside `KEYS`.
 Its name is judged before it becomes a path, so no path that was typed is ever read. A
@@ -17,11 +18,14 @@ from aqa_core.price_map import vendored
 from aqa_core.schema import AtLeastOne, NonEmpty
 from aqa_core.unlinked import Unread, read_below
 from pydantic import TypeAdapter
+from scoring import Mode
 
 NAMES: Final = (
     "healer-haiku",
     "healer-opus",
     "tree-only",
+    "verifier-haiku",
+    "verifier-opus",
     "vision-fallback-haiku",
     "vision-fallback-opus",
     "vision-only",
@@ -34,8 +38,9 @@ ROLES: Final[Mapping[Perception, tuple[ModelRoleName, ...]]] = {
 }
 
 # All that an overlay may set: the config's own dotted keys, and the config's own types.
-_Listed = TypedDict(
-    "_Listed",
+# `Values` is what one for a heal may, the only kind that a results file holds.
+_Heals = TypedDict(
+    "_Heals",
     {
         "heal.perception": Perception,
         "roles.healer.model": NonEmpty,
@@ -43,9 +48,17 @@ _Listed = TypedDict(
     },
     total=False,
 )
-type Values = Annotated[_Listed, AtLeastOne]
+_Verifies = TypedDict("_Verifies", {"roles.verifier.model": NonEmpty}, total=False)
+
+
+class _Listed(_Heals, _Verifies, total=False):
+    """Every key of the closed list."""
+
+
+type Values = Annotated[_Heals, AtLeastOne]
+type _Every = Annotated[_Listed, AtLeastOne]
 KEYS: Final = tuple(_Listed.__annotations__)
-_SHAPE: Final = TypeAdapter[Values](Values)
+_SHAPE: Final = TypeAdapter[_Every](_Every)
 _KEY_AT: Final = {tuple(key.split(".")): key for key in KEYS}
 
 
@@ -53,7 +66,7 @@ class Overlay(NamedTuple):
     """`hash` is of the file's bytes, the same ones that `values` was read from."""
 
     name: str
-    values: Values
+    values: _Every
     hash: str
 
 
@@ -96,9 +109,12 @@ def _leaves(found: object, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], 
     return leaves
 
 
-def laid(config: ProjectConfig, overlay: Overlay, split: str) -> ProjectConfig:
+def laid(
+    config: ProjectConfig, overlay: Overlay, split: str, mode: Mode = "run"
+) -> ProjectConfig:
     """`config` with the values of `overlay` in place of its own, and nothing else
-    changed. Only the dev split takes one, and each of its values has to count."""
+    changed. Only the dev split takes one, and each of its values has to count in a run
+    of `mode`."""
     at = place(overlay.name)
     if split != "dev":
         raise ValueError(f"{at}: only for the dev split")
@@ -113,17 +129,19 @@ def laid(config: ProjectConfig, overlay: Overlay, split: str) -> ProjectConfig:
     effective = config.model_copy(update={"roles": roles, "heal": heal})
     unusable = _unusable(effective)
     before = _set_by(config, get_args(ModelRoleName))
-    called = _set_by(effective, ROLES[effective.heal.perception])
+    if mode == "run":
+        called = set(_set_by(effective, ROLES[effective.heal.perception]))
+        uncalled = "no heal calls this role under the run's heal.perception"
+    else:
+        called = {_model_key("verifier")}
+        uncalled = "a verified replay calls the verifier alone, so this changes nothing"
     for wrong, what in (
         (unusable, "not a model that this role can use"),
         (
             {key for key, value in values.items() if value == before[key]},
             "the app's config has this already, so it changes nothing",
         ),
-        (
-            values.keys() - called.keys(),
-            "no heal calls this role under the run's heal.perception",
-        ),
+        (values.keys() - called, uncalled),
     ):
         for key in values:
             if key in wrong:

@@ -15,7 +15,7 @@ import overlays
 from aqa_core.heal_patch import blob_sha
 from aqa_core.project import Project, SpecError, load_project, read_compiled
 from aqa_core.spec import Spec, canonical_hash
-from aqa_runner.admission import admitted
+from aqa_runner.admission import Mode, admitted
 from aqa_runner.redaction import Redactor
 from aqa_runner.strict_replay import StrictRun
 from flags import Stack
@@ -165,10 +165,12 @@ def _pass(spec_id: str) -> FinishedRun:
     )
 
 
-def strict_runs(selection: Selection, stack: Stack) -> tuple[StrictRun, ...]:
+def strict_runs(
+    selection: Selection, stack: Stack, *, mode: Mode = "strict"
+) -> tuple[StrictRun, ...]:
     """The run of each selected spec, admitted as the pilot admits one, on
-    `stack`'s origin alone (`admit_pilots`). Its config is the selection's own, so
-    a plan and its runs can't differ in one (#393)."""
+    `stack`'s origin alone (`admit_pilots`) and under `mode`'s admission. Its config
+    is the selection's own, so a plan and its runs can't differ in one (#393)."""
     qa = selection.project.root
     compiled = qa / ".compiled"
     pilots = admit_pilots(
@@ -177,11 +179,12 @@ def strict_runs(selection: Selection, stack: Stack) -> tuple[StrictRun, ...]:
         selection.specs,
         origin=stack.host_origin,
         base_origin=stack.default_origin,
+        mode=mode,
     )
-    return tuple(_strict_run(qa, compiled, pilot) for pilot in pilots)
+    return tuple(_strict_run(qa, compiled, pilot, mode) for pilot in pilots)
 
 
-def _strict_run(qa: Path, compiled: Path, pilot: PilotInput) -> StrictRun:
+def _strict_run(qa: Path, compiled: Path, pilot: PilotInput, mode: Mode) -> StrictRun:
     """`pilot` with what `admit_pilots` leaves out, the test secrets it binds and
     the blob SHA of its script's bytes."""
     spec, config = pilot.spec, pilot.config
@@ -189,7 +192,7 @@ def _strict_run(qa: Path, compiled: Path, pilot: PilotInput) -> StrictRun:
     script, raw = read_compiled(source, config)
     if script != pilot.script:
         raise ValueError(f"{source}: changed while it was read")
-    _, _, bound, _ = admitted(script, spec, config, pilot.start)
+    _, _, bound, _ = admitted(script, spec, config, pilot.start, mode=mode)
     return StrictRun(qa, spec, config, pilot.start, script, bound, blob_sha(raw))
 
 
