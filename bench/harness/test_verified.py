@@ -147,7 +147,9 @@ class VerifiedDocumentTests(unittest.TestCase):
         made = document(mode="verified") | {"heal_proposal": None}
         with self.assertRaises(ValueError) as raised:
             finished_run(made, script(), journal())
-        self.assertEqual(str(raised.exception), "sign-in: the document's mode isn't run")
+        self.assertEqual(
+            str(raised.exception), "sign-in: the document's mode isn't run"
+        )
 
 
 if __name__ == "__main__":
