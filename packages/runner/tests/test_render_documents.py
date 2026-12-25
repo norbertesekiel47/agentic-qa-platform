@@ -6,13 +6,14 @@ OCR reads nothing here, so only the rule can withhold."""
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import pytest
 from aqa_runner import ocr, screenshots
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.redaction import Redactor
 from aqa_runner.screenshots import ScreenshotWithheldError, take_screenshot
-from playwright.async_api import Page, Route
+from playwright.async_api import Frame, Page, Route
 
 from packages.runner.tests.document_fixtures import Sites, browsing, serving_sites
 from packages.runner.tests.screenshot_pages import (
@@ -81,14 +82,28 @@ ECHOES = {
         f"<object data=/held/attribute type=text/html {SIZE}></object>"
     ),
     "an embed in a frame": f"<iframe src=/held/nested {SIZE}></iframe>",
-    # A picture shows an endless animation as if it weren't there.
-    "an object an animation hides": (
+    # A picture shows an endless animation as if it weren't there, and any
+    # other at its end, so it draws each of these.
+    "an object an endless animation hides": (
         "<style>@keyframes hide { from, to { visibility: hidden } }"
         " object { animation: hide 1s infinite }</style>"
         f"<object data=/held/groups type=text/html {SIZE}></object>"
     ),
+    "an object a delayed animation shows": (
+        "<style>@keyframes show { to { visibility: visible } }"
+        " object { visibility: hidden; animation: show 0s 1000s forwards }</style>"
+        f"<object data=/held/groups type=text/html {SIZE}></object>"
+    ),
 }
 SVG = "<object data=/held/square.svg type=image/svg+xml></object>"
+# An SVG's own animation, which nothing puts at its end for a picture.
+SET = (
+    '<svg width=600 height=120><g visibility="hidden">'
+    '<set attributeName="visibility" to="visible" begin="1000s"/>'
+    "<foreignObject width=600 height=120>"
+    f"<object data=/held/groups type=text/html {SIZE}></object>"
+    "</foreignObject></g></svg>"
+)
 
 # Pages whose every document was walked or isn't drawn, each with how much
 # green its picture shows. A frame that isn't drawn holds red text.
@@ -202,16 +217,30 @@ def loading_at_restore(patch: pytest.MonkeyPatch, place: int) -> None:
     patch.setattr(Page, "evaluate", evaluated)
 
 
+def set_before_the_picture(patch: pytest.MonkeyPatch) -> None:
+    """Has the render's SVG reach its `<set>` just before the picture."""
+    take_picture = Page.screenshot
+
+    async def after_the_set(page: Page, **options: Any) -> bytes:
+        await page.evaluate("document.querySelector('svg').setCurrentTime(2000)")
+        return await take_picture(page, **options)
+
+    patch.setattr(Page, "screenshot", after_the_set)
+
+
 async def captured(sites: Sites) -> dict[str, Outcome]:
     """What became of the picture of each page here."""
     found: dict[str, Outcome] = {}
     async with serving(sites) as (session, scratch):
-        for name, markup in ECHOES.items():
+        for name, markup in {**ECHOES, "a set": SET}.items():
             await filled(session, sites, markup)
             await session.page.frames[-1].wait_for_selector(
                 "[data-shown]", state="attached"
             )
-            found[name] = await outcome(session, scratch)
+            with pytest.MonkeyPatch.context() as patch:
+                if name == "a set":
+                    set_before_the_picture(patch)
+                found[name] = await outcome(session, scratch)
         for name, markup in {
             "an SVG in an object": SVG,
             **{name: markup for name, (markup, _) in KEPT.items()},
@@ -223,6 +252,17 @@ async def captured(sites: Sites) -> dict[str, Outcome]:
             with pytest.MonkeyPatch.context() as patch:
                 loading_at_restore(patch, place)
                 found[f"{name}, still loading"] = await outcome(session, scratch)
+        markup, _ = KEPT["a frame in a sandboxed frame"]
+        await filled(session, sites, markup)
+        with pytest.MonkeyPatch.context() as patch:
+            # Where no rule reads it, the page keeps its picture.
+            patch.setattr(
+                screenshots, "DRAWN", "() => { throw new Error() }", raising=False
+            )
+            found["a script that fails"] = await outcome(session, scratch)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Frame, "parent_frame", None)
+            found["a parent that isn't listed"] = await outcome(session, scratch)
     return found
 
 
@@ -254,6 +294,25 @@ def test_a_page_whose_every_drawn_document_was_walked_keeps_its_picture(
 ) -> None:
     _, green = KEPT[name]
     assert outcomes[name] == ("taken", 0, green)
+
+
+def test_a_document_that_isnt_drawn_isnt_drawn_later_either(
+    outcomes: dict[str, Outcome],
+) -> None:
+    assert outcomes["a set"] == ("taken", 0, MARKED)
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("a script that fails", "a DevTools call or the render failed"),
+        ("a parent that isn't listed", UNSCRUBBED),
+    ],
+)
+def test_a_rule_that_cant_be_asked_withholds_the_picture(
+    outcomes: dict[str, Outcome], name: str, reason: str
+) -> None:
+    assert outcomes[name] == (reason, 0, 0)
 
 
 @pytest.mark.parametrize("name", LOADING)
