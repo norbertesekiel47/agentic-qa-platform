@@ -1004,7 +1004,7 @@ It changes these sentences of the #409 amendment, which stay as written there:
   - *The wizard above, when both of its steps are side effects* (pinned).
   - *Two parts slotted into a button in a closed shadow root,* which the comparison can't see into.
   - *Two buttons side by side in one link, tree item or other control that takes both clicks itself* (#488). Choice 12 keeps two such buttons as two controls, so the request of the one around them goes out twice.
-  - *A step healed onto another form's field* (#488). It leaves the focus there, so the script's own Enter sends that form, and a later click on its button sends it again. A `fill` isn't asked the rule at all (choice 7), and a click on a field presses nothing that the rule counts.
+  - *A step healed onto another form's field* (#488). It leaves the focus there, so the script's own Enter sends that form, and a later click on its button sends it again. A `fill` isn't asked the rule at all (choice 7), and no key counts for a text field (choice 3).
   - *Rare ones:* two `select` steps on one `<select>` that saves on `change`, an `<option>` of a list box that another step's `select` sets, and a label whose control, a custom element, sits in a second label.
 
   The comparison is of elements, so two buttons with one effect, such as a form's two submit buttons, count as two controls. The `uncover` picks that the #409 amendment lists aren't covered here (#475).
