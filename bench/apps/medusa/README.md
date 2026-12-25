@@ -15,7 +15,7 @@ curl -X POST 'http://127.0.0.1:4200/test-api/reset?fixture=seed'   # the same re
 docker compose down
 ```
 
-**It needs Docker Engine 28.0 or later.** The default network is `isolated`, which that version added: Docker's own machine gets no address on it, so Postgres, the backend and the storefront can't reach that machine's services. The gateway still can, through `edge`. `isolated` is for IPv4 only, so `compose.yaml` also turns IPv6 off on that network, whatever Docker's own default is. Engine 27 refuses `isolated`.
+**It needs Docker Engine 28.0 or later.** The default network is `isolated`, which that version added: Docker's own machine gets no IPv4 address on it. `isolated` is for IPv4 only, so `compose.yaml` also turns IPv6 off on that network, whatever Docker's own default is. That machine keeps an IPv6 link-local address there (`fe80::…`), but Postgres, the backend and the storefront get no IPv6 to reach it with. So none of the three can reach that machine's services. The gateway still can, through `edge`. Engine 27 refuses `isolated`.
 
 **Take a stack from before #522 down once: `docker compose down`, then `docker compose up --build --wait`.** #522 changed the network's settings, and #424 before it the images too. With Compose 5.5.1, a plain `docker compose up -d --wait` over a running stack makes the network again, but a container whose own settings didn't change loses its service's name on it. The others then can't find it, and the stack doesn't come up (LAB_NOTES, 2026-12-25).
 
@@ -208,7 +208,7 @@ python3 verify.py medusa-bench       # the Compose project's name
 - **No way out:** the storefront, the backend and Postgres reach the gateway, and their HTTP requests to two outside hosts fail. The host itself must reach both, or the check fails as unproven. Two more checks use a helper container as root whose one capability is `NET_ADMIN`, every right over the network, which no container of the stack has:
   - **Through the gateway:** with the gateway as its router, the helper gets an answer from the gateway and none from an outside address, and the gateway's kernel sends no packet on. The same probe must reach that address from the `edge` network, or the check is unproven.
   - **Docker's own machine** answers the helper's ping on `edge`, or the check is unproven, and doesn't inside the network.
-  - **"No answer" is curl's exit code 7 or 28, or ping's 1.** After any other, such as 137 from a helper that was killed, the check fails as unproven and names the code.
+  - **Only the probe itself can say "no answer",** in all three checks. It ends in 120 when curl couldn't connect or ran out of time (7 or 28), or when ping, `wget` or `fetch` failed, whatever the reason. After any other code but 0, the check fails as unproven and names the code: 137 from a probe that was killed, or 1 when a service isn't running or Docker is out of reach.
 - **No IPv6:** Docker reports none on the running default network. The three checks above passed with IPv6 planted, so this one asks for it.
 
 `verify_browser.py` shops in the store with Playwright's Chromium, whose sandbox is on, so run it with the workspace's Python. It also places orders and recreates the containers. Name one or more checks to run only those:
@@ -310,7 +310,7 @@ The third row's 6 packets are from a run in which the test threw the answer away
 | Not there, as before #522 | On | Connected |
 | `false`, as committed | Off | `ENETUNREACH` |
 
-So the line in the file wins over the option. With the line set to `true`, `verify.py` fails on *No IPv6* and on nothing else.
+So the line in the file wins over the option. With the line set to `true`, `verify.py` fails on *No IPv6* and on nothing else (seen again at 5625e2a6).
 
 The running database's dump differs from `seed/fixture.sql` in two lines only: the customer's password hash, and how `pg_dump` prints one partial index's condition after a restore (`IDX_workflow_execution_updated_at_retention_time`). The index is the same.
 

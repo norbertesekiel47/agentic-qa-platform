@@ -287,7 +287,7 @@ An internal network still gives Docker's own machine an address on it, and that 
 
 | Option | For | Against |
 |---|---|---|
-| **(a) `com.docker.network.bridge.gateway_mode_ipv4: isolated` on the default network. Chosen** | The machine has no address there and no longer answers. The port on loopback, the harness and its checks container work as before | It needs Docker Engine 28.0, and 27 refuses it. A stack that is already up has to be taken down once (LAB_NOTES, 2026-12-25) |
+| **(a) `com.docker.network.bridge.gateway_mode_ipv4: isolated` on the default network. Chosen** | The machine has no IPv4 address there and no longer answers. The port on loopback, the harness and its checks container work as before | It needs Docker Engine 28.0, and 27 refuses it. A stack that is already up has to be taken down once (LAB_NOTES, 2026-12-25) |
 | (b) Leave the address | It works on older Engines | Code in the backend, Postgres or the storefront can reach what Docker's machine listens on there |
 
 The gateway container still reaches that machine through `edge`, which it needs to publish the port. No CI job starts this stack, so the Engine's version matters only to whoever runs the benchmark.
@@ -302,14 +302,16 @@ The gateway container still reaches that machine through `edge`, which it needs 
 
 | Option | For | Against |
 |---|---|---|
-| **(a) `enable_ipv6: false` on the default network. Chosen** | One line. Nothing in the stack needs IPv6, and Docker's machine gets no IPv6 address there | None found |
-| (b) `com.docker.network.bridge.gateway_mode_ipv6: isolated`, the IPv6 twin of #424's option | By Docker's documentation, its machine then has no IPv6 address on the network either | Docker's default would still decide whether the containers have IPv6 among themselves, which nothing needs |
+| **(a) `enable_ipv6: false` on the default network. Chosen** | One line. Nothing in the stack needs IPv6, and the services get none there, so they can't reach the link-local address that Docker's machine keeps | A stack that is already up has to be taken down once (LAB_NOTES, 2026-12-25) |
+| (b) `com.docker.network.bridge.gateway_mode_ipv6: isolated`, the IPv6 twin of #424's option | By Docker's documentation, the network's bridge is then assigned no IPv6 address either | Docker's default would still decide whether the containers have IPv6 among themselves, which nothing needs |
 | (c) Leave it to Docker's default | No change | On a Docker whose default is on, the backend, Postgres and the storefront can reach Docker's own machine |
 
 **The line wins over a default.** In the source of Docker 29.8.2 (`daemon/network.go`), a network's own setting is used and the option that a default sets is dropped. The trial saw the same with that option set on this network alone. Docker's own settings weren't changed, so a real default wasn't tried. For that case `verify.py` also fails when Docker reports IPv6 on the running network.
 
-The Evidence line of #424's amendment is corrected in place: it now names the faults that each check failed on.
+**In `verify.py`, only a probe itself can now say "no answer",** with an exit code that Docker's client doesn't use. A probe that was killed, a service that isn't running and a Docker that is out of reach were read as "no answer" too, and are now unproven.
+
+#424's amendment is corrected in place, twice: its Evidence line names the faults that each check failed on, and its table says that `isolated` takes away the machine's IPv4 address, not every address.
 
 **Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
 
-**Evidence:** at 1aa24629, with Docker Engine 29.8.2 and Compose 5.5.1 on macOS. The app's README (*Verification*) has the trial before and after, and #522's pull request the commands and outputs.
+**Evidence:** with Docker Engine 29.8.2 and Compose 5.5.1 on macOS, the IPv6 trial before and after at 1aa24629, and `verify.py` with each of those faults at 5625e2a6. #522's security review asked for IPv6 on both networks: with `main`'s file all three inner services reached Docker's own machine, and with this one none did. It also saw the link-local address. The app's README (*Verification*) has the trial before and after, and #522's pull request the commands and outputs.
