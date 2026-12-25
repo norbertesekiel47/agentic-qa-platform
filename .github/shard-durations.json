@@ -206,6 +206,8 @@
   "packages/runner/tests/test_reset.py": 2.1,
   "packages/runner/tests/test_result_redaction.py": 32.0,
   "packages/runner/tests/test_routing.py": 10.6,
+  "packages/runner/tests/test_row_text.py": 255.2,
+  "packages/runner/tests/test_row_text_shapes.py": 105.0,
   "packages/runner/tests/test_run_record.py": 0.2,
   "packages/runner/tests/test_runner_requests.py": 9.9,
   "packages/runner/tests/test_sandbox.py": 3.3,
