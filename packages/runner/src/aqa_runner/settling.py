@@ -149,12 +149,15 @@ class Traffic:
     Made before the page sends anything, so every request it hears of has
     started in a window. A handler's error reaches the next Playwright call
     (Playwright 1.63 keeps it for that call) and raises there when the call
-    is the session's. When it is the routing's continuation of a request,
-    which a routed request's own handler error meets first, Playwright drops
-    the error and that request stalls. A redirect hop isn't routed: it
-    reaches the server unrecorded (LAB_NOTES, 2026-10-05). Either way, once
-    recording a request has failed, its scan or anything after it, no
-    network check is decided (`network_held`).
+    is the session's. A routed request's own handler error usually meets the
+    routing's continuation of that request first: Playwright drops the error
+    and the request stalls. Another call, a close included, can take the
+    error instead (LAB_NOTES, 2026-12-24). The request then goes on to the
+    server unrecorded, unless its page or context is closing, which stalls
+    it. A redirect hop isn't routed: it reaches the server unrecorded
+    (LAB_NOTES, 2026-10-05). In each case, once recording a request has
+    failed, its scan or anything after it, no network check is decided
+    (`network_held`).
 
     The windows hold the page-chosen methods and URLs scanned with
     `redactor`, once per request, when it starts. Network checks read each
