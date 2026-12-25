@@ -89,7 +89,7 @@ USE_ID = "[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_"
 # How much of the page one check for copies reads (`SCRIPT`'s `copies`), since the
 # page chooses how much there is. One read is an ancestor the walk steps to, a
 # child in a list it goes through, a character of a class attribute it compares,
-# or a thousand characters of a tag, which no ordinary tag has (ADR-0025's #464
+# or a hundred characters of a tag, which no ordinary tag has (ADR-0025's #464
 # amendment).
 COPY_READS = 1_000_000
 
@@ -131,6 +131,7 @@ SCRIPT = (
     const getRootNode = native("Node", "getRootNode"), parentNode = native("Node", "parentNode");
     const assignedSlot = native("Element", "assignedSlot"), host = native("ShadowRoot", "host");
     const fits = native("Element", "matches"), getAttribute = native("Element", "getAttribute");
+    const getAttributeNS = native("Element", "getAttributeNS");
     const inputLabels = native("HTMLInputElement", "labels");
     const buttonLabels = native("HTMLButtonElement", "labels");
     const labelled = native("HTMLLabelElement", "control");
@@ -182,14 +183,20 @@ SCRIPT = (
     const walk = (e, found, read) => {
         // The tags from `e` up to `child`, and whether one is a custom element's.
         const path = []; let custom = false;
-        // The tag of the node the walk goes to. Telling two tags of one length
-        // apart reads both, so a long one counts for more than its node.
+        // The tag of the node the walk goes to. Its characters count too, since
+        // comparing or searching a long one costs more than its node does.
         const step = (node) => {
             const tag = localName(node);
-            read(1 + Math.floor(tag.length / 1000));
+            read(1 + Math.floor(tag.length / 100));
             return tag;
         };
-        const styles = (node) => { read(classList(node).value.length); return classes(node); };
+        // Its stable classes. The attribute is counted before `classList` is asked
+        // for, which can split it into names, and is the one `classList` reads: a
+        // `class` in another namespace can answer `getAttribute`.
+        const styles = (node) => {
+            read((getAttributeNS(node, null, "class") ?? "").length);
+            return classes(node);
+        };
         // Adds to `found` what the path reaches down from `other`, a sibling of
         // its last step, until that is too many.
         const follow = (other) => {
