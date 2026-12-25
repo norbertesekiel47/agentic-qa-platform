@@ -20,7 +20,8 @@ a snapshot, which the page can't steer:
   that cut markup is caught, and the field values and text it then shows
   are scanned again before that page is captured. A render that navigates,
   as a page's `<meta>` refresh makes one without a script, gives no picture
-  (#452).
+  (#452). Neither does one that draws a document the checks didn't reach,
+  such as one in an `<object>` or an `<embed>` (#499).
 The render has no canvas, web fonts, adopted style sheets, shadow-root
 `<style>`, inner scroll or element with a `hidden` attribute, and a value
 the page draws into an image is drawn there too (ADR-0034's residuals).
@@ -222,9 +223,7 @@ RESTORE = """({plan, scroll}) => {
             frame.walked = inner !== null;
             if (inner) return walk(inner, plan ? plan.frames[i] : null, choosing);
             // On an opaque origin (sandboxed): nothing in it can be checked
-            // or emptied, so it isn't shown, by a transition of the page's
-            // either.
-            frame.style.setProperty("transition", "none", "important");
+            // or emptied, so it isn't shown.
             frame.style.setProperty("visibility", "hidden", "important");
             return true;
         });
@@ -259,9 +258,13 @@ DROP = """(dropped) => {
 
 # Whether the picture draws a frame's element, in a document that it draws or
 # not (`around`): null when it does and RESTORE didn't walk the frame's own
-# document. The picture has each animation at its end, or off when it is
-# endless, so they are put there first. An SVG's own animations go on, so an
-# unwalked frame that isn't drawn now is kept so.
+# document. For a picture with `animations="disabled"`, Playwright
+# fast-forwards finite animations and transitions to their end and cancels
+# endless ones, so the script does that first, on all that is around the
+# element:
+# https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
+# An SVG's own animations go on, so an unwalked frame that isn't drawn by then
+# is held undrawn.
 DRAWN = """(owner, around) => {
     for (let node = owner; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
         for (const animation of node.getAnimations()) {
@@ -470,9 +473,11 @@ async def take_screenshot(
     in an encoding Python can't decode; a part spells a bound value after
     the scrub; an element is editable in a way the snapshot doesn't hold;
     or the render's fields, frames, options and editable elements don't
-    match the snapshot's, it shows a copy of an editable option's content,
-    it spells a bound value, or it, or a frame in it, navigates before its
-    picture is taken, or just after (#452). In a run that binds a secret, it
+    match the snapshot's, a document in it is still loading, it shows a
+    copy of an editable option's content, it draws a document that wasn't
+    scrubbed, such as one in an `<object>` or an `<embed>` (#499), it spells
+    a bound value, or it, or a frame in it, navigates before its picture is
+    taken, or just after (#452). In a run that binds a secret, it
     is withheld too when the image's text, as OCR reads it, spells a bound
     value, is over `aqa_runner.ocr.TEXT_CAP`, or takes over `OCR_SECONDS` to
     read, or when the OCR engine raises, a missing model file included
@@ -986,12 +991,15 @@ async def _render(
 async def _require_walked(page: Page) -> None:
     """Withholds the picture of a render that draws a document RESTORE didn't
     walk, whatever element holds it: the browser lists every document's frame,
-    each after the one around it. (`child_frames` lists frames that are gone
-    too.)"""
+    each after the one around it. An error here withholds the picture too, as
+    any of the render's does."""
+    # Not by `child_frames`, which keep the frames that are gone.
     drawn: dict[Frame | None, bool] = {page.main_frame: True}
     for frame in page.frames[1:]:
         owner = await frame.frame_element()
-        shown = await owner.evaluate(DRAWN, drawn[frame.parent_frame])
+        # In a parent that isn't listed, it counts as drawn.
+        around = drawn.get(frame.parent_frame, True)
+        shown = await owner.evaluate(DRAWN, around)
         if shown is None:
             raise ScreenshotWithheldError(
                 "the render shows a document that wasn't scrubbed"
