@@ -968,10 +968,10 @@ class PublishedTests(AblationTestCase):
         typed, shown = "[x](y)|\n<z>", "\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"
         found = document() | {"split": "dev", "starts": None}
         values = {typed: typed, "heal.perception": "hybrid"}
-        found["overlay"] = {"name": "a_b", "values": values, "hash": typed}
+        found["overlay"] = {"name": "a-b", "values": values, "hash": typed}
         found["runs"]["shop"]["perception"] = typed
         text = render(found)
-        self.assertEqual((text.count(shown), text.count("a\\_b")), (2 + 1 + 1, 2))
+        self.assertEqual((text.count(shown), text.count("a\\-b")), (2 + 1 + 1, 2))
         self.assertNotIn(typed, text)
         self.assertIn(f"sets {shown} to {shown} and heal\\.perception to hybrid.", text)
 

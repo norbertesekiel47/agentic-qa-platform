@@ -4,6 +4,7 @@
 else, so the same file always gives the same text. It computes no figure and retypes
 none of an interval's words."""
 
+import re
 import string
 from collections.abc import Iterable, Sequence
 from typing import Any, Final
@@ -14,6 +15,10 @@ SCHEMA_VERSION: Final = 1
 SPLITS: Final = {"dev": "development", "test": "test"}
 CLEAN: Final = "clean app"
 NOT_MEASURED: Final = "not measured"
+# A results file's name, by its shape alone: the overlays' names can change.
+_NAME: Final = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{12}-(dev|test)(-[a-z0-9]+)*"
+)
 
 OPENING: Final = {
     "dev": (
@@ -130,10 +135,17 @@ ANSWERS: Final = """## What the tool's answers mean
 
 def file_name(results: Any) -> str:
     """The name both files share, without its suffix. An ablation's says which one it
-    is, so it never takes the place of the baseline's."""
+    is, so it never takes the place of the baseline's.
+
+    The Markdown prints it in a code span, where nothing can be escaped, so one of
+    another shape than `write` gives raises a ValueError (#486)."""
     name = f"{results['date']}-{results['commit'][:12]}-{results['split']}"
     overlay = results["overlay"]
-    return name if overlay is None else f"{name}-{overlay['name']}"
+    if overlay is not None:
+        name = f"{name}-{overlay['name']}"
+    if not _NAME.fullmatch(name):
+        raise ValueError("a name of another shape")
+    return name
 
 
 def escaped(text: str) -> str:
