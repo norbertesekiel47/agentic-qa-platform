@@ -405,6 +405,12 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
   - The ref is whole and the log was emptied, as when the reflogs expire. Only the newest entry is seen.
   - A newer stash has covered the damage, or someone changed Git's files by hand.
 - `git fsck` still names the commit of an entry that one of the first three lost or, when the commit is missing too, its parts. It names every dropped entry too, so it is a step of the repair and no check of the guard.
+- **A ref that Git leaves out is refused by name** (added 2026-12-25, #490). When the file of a branch, a remote-tracking branch or a tag is empty, all NULs or cut short, `git for-each-ref` leaves the ref out, even with an older line for it in `packed-refs`. It exits 0, with a warning that the guard doesn't read (Git 2.56.0, and Apple's 2.54.0). So each file below `refs/heads`, `refs/remotes` and `refs/tags` has to be a ref that Git lists. The rule needs neither Git's words nor its language, and it can name the ref.
+  - There are no exceptions: a leftover `.lock`, a `.DS_Store` and an `origin/HEAD` whose branch is gone are refused too. Git also leaves out a sound `origin/HEAD` when the branch that it names is damaged, so the message names the branch first.
+  - Turned down: refusing whenever Git prints a warning, which can't name the ref and refuses for unrelated ones; and reading the warning's words.
+  - What stays open: a ref that was lost whole, because its file is gone or `packed-refs` was emptied; damaged refs in the `reftable` format; a log that lost its last line in the same accident, and so shows an older commit; and a folder of refs that can't be read, which Git skips silently.
+  - A sound ref is refused too when Git writes its name in other bytes than the file has, such as a decomposed letter on macOS.
+  - The factory chose this on 2026-12-25. The maintainer hasn't reviewed it.
 - Turned down: a third refusal, for an empty log with no `refs/stash`. No ordinary command that was tried leaves that state, but the same loss with no log at all would pass anyway.
 
 ### Objects that were replaced

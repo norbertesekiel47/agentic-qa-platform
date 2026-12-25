@@ -32,6 +32,9 @@ HARNESS = Path(__file__).parent
 REF, LOG = Path(".git/refs/stash"), Path(".git/logs/refs/stash")
 PACKED = Path(".git/packed-refs")
 UNREAD = "refs/stash: Git can't read all of its entries"
+# A branch with a start record that HEAD lacks, and what is said of it.
+OTHER = "refs/heads/other"
+UNMERGED = f"{OTHER}: it has a start record that HEAD doesn't, so merge it first"
 # What the guard says next, once it has nothing to say about records elsewhere.
 NOTHING = f"{manifest.SPLIT_HASH}: not committed"
 PLAN: dict[str, Any] = {
@@ -596,6 +599,153 @@ class AutostashTests(ElsewhereTestCase):
         self.assertEqual(self.said(), NOTHING)
         self.repo.git("rebase", "--continue")
         self.assertEqual(path.read_bytes(), self.head().content)
+
+
+class BrokenRefTests(ElsewhereTestCase):
+    """A file among Git's refs that Git leaves out of its own list, with a warning at
+    most: what a power cut can make of a branch's, and any other."""
+
+    def unread(self, ref: str) -> str:
+        return (
+            f"{ref}: this file isn't a ref that Git can read, so put it right first "
+            "(bench/README.md says how)"
+        )
+
+    def branch(self, *, packed: bool = False) -> tuple[Path, str]:
+        """The file and the commit of a branch that has a start record and HEAD
+        doesn't. With `packed`, `packed-refs` has an older line for it."""
+        self.fresh()
+        self.repo.git("branch", "other")
+        if packed:
+            self.repo.git("pack-refs", "--all")
+        self.repo.git("checkout", "-q", "other")
+        self.put(self.head())
+        commit = self.repo.commit()
+        self.repo.git("checkout", "-q", "-")
+        self.assertEqual(self.said(), UNMERGED)
+        return self.root / ".git" / OTHER, commit
+
+    def test_a_damaged_branch_is_refused_until_it_is_put_right(self) -> None:
+        """The way out is the one of bench/README.md, *The test split*, refusal 5."""
+        cases: dict[str, Callable[[bytes], bytes]] = {
+            "empty": lambda _: b"",
+            "all NULs": lambda whole: b"\0" * len(whole),
+            "cut short": lambda whole: whole[:20],
+        }
+        for packed in (False, True):
+            for name, left in cases.items():
+                with self.subTest(name, packed=packed):
+                    file, commit = self.branch(packed=packed)
+                    file.write_bytes(left(file.read_bytes()))
+                    self.assertEqual(self.said(), self.unread(OTHER))
+                    log = (self.root / ".git/logs" / OTHER).read_text()
+                    last = log.splitlines()[-1].split()[1]
+                    self.assertEqual(last, commit)
+                    file.unlink()
+                    self.repo.git("update-ref", OTHER, last)
+                    self.assertEqual(self.said(), UNMERGED)
+
+    def test_a_tag_and_a_remote_tracking_branch_are_put_right_by_a_fetch(self) -> None:
+        """A tag has no log. The branch has an older line in `packed-refs`, and
+        `origin/HEAD` names it, so Git leaves that out as well."""
+        origin, self.repo = self.repo, Repo(self)
+        self.root = self.repo.root
+        self.repo.git("remote", "add", "origin", str(origin.root))
+        self.repo.git("fetch", "-q")
+        self.repo.git("pack-refs", "--all")
+        self.put(self.head(), root=origin.root)
+        commit = origin.commit()
+        origin.git("tag", "v1")
+        self.repo.git("fetch", "-q")
+        name = origin.git("branch", "--show-current").strip()
+        self.repo.git("remote", "set-head", "origin", name)
+        for ref in (f"refs/remotes/origin/{name}", "refs/tags/v1"):
+            with self.subTest(ref):
+                file = self.root / ".git" / ref
+                file.write_bytes(b"")
+                self.assertEqual(self.said(), self.unread(ref))
+                file.unlink()
+                self.repo.git("fetch", "-q", "--tags")
+                self.assertEqual(self.repo.git("rev-parse", ref).strip(), commit)
+                self.assertRegex(self.said(), "^refs/remotes/.* so merge it first$")
+
+    def test_it_is_refused_from_a_linked_worktree_too(self) -> None:
+        file, _ = self.branch()
+        self.root = self.worktree()
+        file.write_bytes(b"")
+        self.assertEqual(self.said(), self.unread(OTHER))
+        file.unlink()
+        self.assertEqual(self.said(), NOTHING)
+
+    def test_any_other_file_there_is_refused_by_its_name(self) -> None:
+        gone = "ref: refs/remotes/origin/gone\n"
+        for name, (content, shown) in {
+            "tags/v1": ("", "refs/tags/v1"),
+            "heads/other.lock": ("", "refs/heads/other.lock"),
+            "heads/.DS_Store": ("fake", "refs/heads/.DS_Store"),
+            "remotes/origin/HEAD": (gone, "refs/remotes/origin/HEAD"),
+            "heads/two/deep": ("", "refs/heads/two/deep"),
+            "heads/x\u009b2J": ("", r"'refs/heads/x\x9b2J'"),
+        }.items():
+            with self.subTest(shown):
+                file = self.root / ".git/refs" / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content)
+                self.assertEqual(self.said(), self.unread(shown))
+                file.unlink()
+                # A folder that this leaves empty is no ref and no file.
+                self.assertEqual(self.said(), NOTHING)
+
+    def test_one_behind_a_linked_folder_is_refused(self) -> None:
+        """Git follows the link, and leaves the file out as it does any other."""
+        elsewhere = self.root / ".scratch/elsewhere"
+        elsewhere.mkdir(parents=True)
+        (elsewhere / "whole").write_text(f"{self.repo.head}\n")
+        (self.root / ".git/refs/heads/linked").symlink_to(elsewhere)
+        self.assertEqual(self.said(), NOTHING)
+        (elsewhere / "broken").write_bytes(b"")
+        self.assertEqual(self.said(), self.unread("refs/heads/linked/broken"))
+
+    def test_it_comes_after_heads_own_records_and_before_any_refs(self) -> None:
+        self.branch()
+        (self.root / ".git/refs/tags/v1").write_bytes(b"")
+        self.assertEqual(self.said(), self.unread("refs/tags/v1"))
+        path = self.put(self.head("shop"))
+        self.repo.commit()
+        path.unlink()
+        self.assertRegex(self.said(), "^HEAD: its start record ")
+
+    def test_what_still_passes(self) -> None:
+        """The lost branches that bench/README.md, *What the guard can't see*, names."""
+        for packed in (False, True):
+            with self.subTest("the file is gone", packed=packed):
+                file, _ = self.branch(packed=packed)
+                file.unlink()
+                self.assertEqual(self.said(), NOTHING)
+        with self.subTest("an emptied packed-refs"):
+            self.branch()
+            self.repo.git("pack-refs", "--all")
+            # HEAD's own branch has a file again.
+            self.repo.commit()
+            self.assertEqual(self.said(), UNMERGED)
+            (self.root / PACKED).write_bytes(b"")
+            self.assertEqual(self.said(), NOTHING)
+
+    def test_a_damaged_reftable_still_passes_from_a_linked_worktree(self) -> None:
+        """The README names this too. `refs/heads` is then a file and no folder."""
+        inner = ".scratch/inner"
+        self.repo.git("init", "-q", "--ref-format=reftable", inner)
+        self.repo.root = self.root = self.root / inner
+        self.repo.head = self.repo.commit()
+        self.repo.git("checkout", "-q", "-b", "other")
+        self.put(self.head(), root=self.root)
+        self.repo.commit()
+        self.repo.git("checkout", "-q", "-")
+        tables = self.root / ".git/reftable/tables.list"
+        self.root = self.worktree()
+        self.assertEqual(self.said(), UNMERGED)
+        tables.write_bytes(b"")
+        self.assertEqual(self.said(), NOTHING)
 
 
 class Damage(NamedTuple):
