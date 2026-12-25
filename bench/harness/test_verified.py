@@ -27,6 +27,7 @@ from contextlib import (
     nullcontext,
     redirect_stderr,
     redirect_stdout,
+    suppress,
 )
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -51,7 +52,7 @@ import verified_report
 from aqa_cli.replay import _verifier
 from aqa_core.model_costs import CostRecord
 from aqa_core.spec import canonical_hash
-from aqa_runner.anthropic_client import KEY_VARIABLE
+from aqa_runner.anthropic_client import KEY_VARIABLE, _usage
 from aqa_runner.chat_client import Reply
 from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import NO_SECRETS, Redactor
@@ -165,6 +166,8 @@ class End:
     - `failed`: the expectations that ended `expectation_violated`.
     - `spends`: what each of its verifier's responses costs.
     - `extra`: responses that its verifier wouldn't make, priced after those.
+    - `lost`: calls it sends after those that no priced response answers, and that
+      nothing but the client tells of, as `strict_replay` hides an `OSError`.
     - `stops`: its verifier's own stops, whatever `outcome` is.
     - `error`: what it raises in place of an outcome, once it has spent.
     - `recorded`: whether its record could be made.
@@ -176,6 +179,7 @@ class End:
     failed: tuple[int, ...] = ()
     spends: tuple[str, ...] = ("0.01",)
     extra: tuple[CostRecord, ...] = ()
+    lost: int = 0
     stops: tuple[VerifierStop, ...] = ()
     error: BaseException | None = None
     recorded: bool = True
@@ -226,6 +230,12 @@ class FakeReplays:
             )
         for each in end.extra:
             spending.priced(each)
+        for _ in range(end.lost):
+            self.client.moves = [raising(ConnectionResetError(PRIVATE))]
+            with suppress(ConnectionResetError):
+                await verifying.router.call(
+                    "verifier", "verified", [HumanMessage(PRIVATE)]
+                )
         verifying.stops += [Stop(each, scan.redact(PRIVATE)) for each in end.stops]
         if end.error is not None:
             raise end.error
@@ -282,6 +292,40 @@ class JudgingClient(NotingClient):
         said = AIMessage(verdict.model_dump_json())
         reply = await super().call(messages, _tools, _schema)
         return replace(reply, message=said, parsed=verdict)
+
+
+class FailingClient(JudgingClient):
+    """A `JudgingClient` whose first call ends in `failure`, in place of a reply."""
+
+    def __init__(self, failure: Callable[[], object]) -> None:
+        super().__init__()
+        self.failures = [failure]
+
+    async def call(
+        self,
+        messages: Sequence[BaseMessage],
+        _tools: Sequence[BaseTool],
+        _schema: type[BaseModel] | None,
+    ) -> Reply:
+        while self.failures:
+            self.failures.pop()()
+        return await super().call(messages, _tools, _schema)
+
+
+class RefusingClient(NotingClient):
+    """Its first response is a refusal."""
+
+    refused = False
+
+    async def call(
+        self,
+        messages: Sequence[BaseMessage],
+        _tools: Sequence[BaseTool],
+        _schema: type[BaseModel] | None,
+    ) -> Reply:
+        reply = await super().call(messages, _tools, _schema)
+        first, self.refused = not self.refused, True
+        return replace(reply, refused=first, complete=not first)
 
 
 class VerifiedTestCase(unittest.TestCase):
@@ -508,6 +552,80 @@ class UnknownCostTests(VerifiedTestCase):
                 self.replays.ends = {("", EARLY): [end]}
                 code, stops, _ = self.stopped()
                 self.assertEqual((code, stops), (3, [(1, "no_response")]))
+
+
+class UnpricedTests(VerifiedTestCase):
+    """The command counts each call that it sends, so one that no priced response
+    answers stops it, though the verifier says nothing of it (#486)."""
+
+    def unpriced(self, calls: int, run: int | None) -> dict[str, object]:
+        return {"calls": calls, "run": run, "note": verified_report.UNPRICED}
+
+    def test_a_lost_call_stops_the_command_whatever_the_run_ends_in(self) -> None:
+        for name, end in {
+            "an answer": End(lost=1),
+            "a finding": replace(FOUND, lost=1),
+            "no answer": End("record_error", lost=1),
+            "a refused document": End(lost=1, document={"outcome": "fake-outcome"}),
+            "a refused journal": End(lost=1, journal=PRIVATE + "\n"),
+            "another cost": End(lost=1, document={"verified_cost_usd": "9"}),
+            "an unplanned call": End(lost=2, extra=(priced(role="healer"),)),
+        }.items():
+            for flag, spec, after in (("", LATE, 2), ("bug1", MIDDLE, 4)):
+                with self.subTest(name, flag=flag):
+                    self.fresh(f"{name.replace(' ', '-')}-{after}")
+                    self.replays.ends = {(flag, spec): [end]}
+                    code, stops, report = self.stopped()
+                    self.assertEqual((code, stops), (3, [(after, "no_response")]))
+                    self.assertEqual(report["unpriced"], self.unpriced(1, after))
+                    # It has its receipt, with what was priced, and no repeat.
+                    self.assertEqual(len(self.replays.seen), after)
+                    self.assertEqual(self.costs(self.receipts()[-1])[0], "0.01")
+                    self.assertIsNone(report["unfinished"])
+
+    def test_one_that_raises_in_place_of_an_outcome_stops_it_too(self) -> None:
+        """It has no receipt, as any such run."""
+        self.replays.ends = {("", LATE): [End(lost=1, error=ValueError(PRIVATE))]}
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (3, [(1, "no_response")]))
+        self.assertEqual(report["unpriced"], self.unpriced(1, 2))
+        self.assertEqual((len(report["runs"]), len(self.replays.seen)), (1, 2))
+        self.assertEqual(report["unfinished"]["number"], 2)
+        self.assertEqual(self.costs(report["unfinished"]), ["0.01"])
+
+    def test_every_lost_call_of_the_run_is_counted(self) -> None:
+        self.replays.ends = {("", EARLY): [End(lost=2)]}
+        code, _, report = self.stopped()
+        self.assertEqual((code, report["unpriced"]), (3, self.unpriced(2, 1)))
+
+    def test_a_refusal_and_its_fallback_are_two_calls_and_two_responses(self) -> None:
+        self.bench.config["roles"] = {"verifier": {"fallback": OPUS}}
+        self.client = self.replays.client = RefusingClient()
+        code, report = self.ended()
+        self.assertEqual((code, report["stops"]), (0, []))
+        calls = [(each["model"], each["status"]) for each in report["runs"][0]["calls"]]
+        self.assertEqual(calls, [(SONNET, "refusal"), (OPUS, "ok")])
+        self.assertEqual(report["unpriced"], self.unpriced(0, None))
+        self.assertIsNotNone(report["table"])
+
+    def test_an_interrupt_wins_and_the_report_still_says_that_a_call_was_sent(
+        self,
+    ) -> None:
+        for lost, run in ((1, 2), (0, None)):
+            for error in (asyncio.CancelledError(), KeyboardInterrupt()):
+                name = f"{type(error).__name__}-{lost}"
+                with self.subTest(name):
+                    self.fresh(name)
+                    cut = End(lost=lost, error=error)
+                    self.replays.ends = {("", LATE): [cut]}
+                    code, stops, report = self.stopped()
+                    self.assertEqual((code, stops), (130, [(1, "interrupted")]))
+                    self.assertEqual(report["unpriced"], self.unpriced(lost, run))
+
+    def test_a_completed_report_has_the_count_and_the_sentence_too(self) -> None:
+        code, report = self.ended()
+        self.assertEqual((code, report["completed"]), (0, True))
+        self.assertEqual(report["unpriced"], self.unpriced(0, None))
 
 
 class EvidenceTests(VerifiedTestCase):
@@ -1361,8 +1479,8 @@ class SourceTests(RefusalTestCase):
         return super().tools()._replace(source=starts.read_source)
 
     def test_a_completed_run_is_no_start_and_no_result(self) -> None:
-        """A run of the test split alone writes a start record, and the results file
-        has no verified figure until #486."""
+        """A run of the test split alone writes a start record, and `results.py write`
+        takes the report by `--verified` alone."""
         head = self.repo.git("rev-parse", "HEAD").strip()
         folder = self.root / starts.STARTS
         folder.mkdir(parents=True)
@@ -1431,6 +1549,58 @@ class RealReplayTests(VerifiedTestCase):
         for path in (path for path in self.out.rglob("*") if path.is_file()):
             for private in (PRIVATE, "http", "Title"):
                 self.assertNotIn(private, path.read_text())
+
+    def failed(self, failure: Callable[[], object]) -> Any:
+        """What the report says of a command whose first call ends in `failure`, and
+        whose every other one is answered: its table by the cost in it."""
+        self.maxDiff = None
+        server = FlagServer()
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        os.environ["CONDUIT_BENCH_PORT"] = str(server.server_address[1])
+        self.docker = cast(KeyedDocker, FlagDocker(server))
+        self.client = FailingClient(failure)
+        with patch.object(self, "replays", verified.replay_once):
+            code, report = self.ended()
+        unpriced = report.get("unpriced", {})
+        return {
+            "exit": code,
+            "stops": [(each["after_run"], each["why"]) for each in report["stops"]],
+            "runs": [
+                (each["number"], each["attempt"], each["outcome"])
+                for each in report["runs"]
+            ],
+            "table": report["table"] and report["table"]["cost_usd"],
+            "unpriced": (unpriced.get("calls"), unpriced.get("run")),
+        }
+
+    def test_a_first_call_whose_connection_is_reset_ends_the_command(self) -> None:
+        """`strict_replay` calls it a `record_error`, which is repeated otherwise."""
+        self.assertEqual(
+            self.failed(raising(ConnectionResetError(PRIVATE))),
+            {
+                "exit": 3,
+                "stops": [(1, "no_response")],
+                "runs": [(1, 1, "record_error")],
+                "table": None,
+                "unpriced": (1, 1),
+            },
+        )
+
+    def test_a_first_response_without_usage_counts_ends_the_command(self) -> None:
+        """The adapter's own reading of one, which `strict_replay` lets through. Such a
+        run has no outcome, so it has no receipt."""
+        self.assertEqual(
+            self.failed(lambda: _usage(AIMessage(PRIVATE))),
+            {
+                "exit": 3,
+                "stops": [(0, "no_response")],
+                "runs": [],
+                "table": None,
+                "unpriced": (1, 1),
+            },
+        )
 
 
 class AdmissionModeTests(unittest.TestCase):
