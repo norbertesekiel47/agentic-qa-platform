@@ -1537,3 +1537,95 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | A comment, a string or an escape is read as css | the same test, two cases; `test_a_rows_css_may_be_any_other_css`, on a title that holds `> :scope` |
   | Any css is held to it, with no row's text | `test_a_rows_css_starts_at_the_row`, all nine cases, each of which also loads its css without row text |
 - **Consequences.** `schema_version` stays 1. The format refused the field until now, so no committed script has it, and nothing changes for a script without it: not how it loads, is written, is admitted, resolves or may be healed. That includes its dump in full, nulls written: the field is left out of it when it isn't given (`exclude_if`), since `canonical_hash` of that dump is how a benchmark's rebinding patch names its script. The first build wrote `"holds_text": null` there, and GitHub's run of the benchmark harness's tests failed on `rebinding base hash is stale` (LAB_NOTES, 2026-12-24). No change to a prompt, a tool, the snapshot, a tool result, the healer's requests or a cassette: no cassette held a refusal of the grammar that could now turn into a click. The refusal's words are the same. `TargetUses` takes the words as an optional argument, empty by default, which only `Attempt.uses` gives. No model call, dependency, paid resource or tenant surface. Tests: `packages/core/tests/test_compiled_row_text.py`, `packages/runner/tests/test_row_text.py`, `test_row_text_shapes.py` and `test_row_text_heals.py`, on `tests/fixtures/pages/rows/plants.html`.
+
+## Amendment (2026-12-24): a label is found by its `for`, also from the box that shows only it (#463)
+
+Two changes. A `<label>` whose `for` is one stable identifier gets the locator `label[for=price_asc]`. And a click that is refused on a box means the label in it, when that label is all the box shows. So a choice whose own control isn't drawn at all can be made through its words. This adds to the sentence "Attributes are `name` and `type` only" of the 2026-10-02 amendment, "generating locators", which stays as written there. DATA_MODEL §7 holds the rules (*Stable*, *Structure*, *A click on a box that shows only its label*).
+
+**Who chose.** The choices are the factory's, of 2026-12-24: its intake's, its spec writer's and its orchestrator's, made under the maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes. The orchestrator chose where `for` goes (choice 2) and that a click on such a box means the label (choice 5). **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** In a store's sort list each option is a control with `display: none` and a label that is like the other rows' but for its `for`. The control is in no accessibility tree and stays refused, as the #409 amendment says. The label has no role, the `label` kind of locator finds a control and not a label, and nothing else told the rows apart. A second cause showed only when the first was fixed. Playwright's snapshot folds a box that holds nothing but a box of text (`inlineTextIntoGeneric`, 1.63.0), and the outer one keeps the ref. So the row reads `- generic [ref=e19]: Lowest price first`, `e19` is the row's `<div>`, and neither the navigator nor the healer is offered the label. The refusal was `no locator of the grammar finds the div element alone for an action`. Had the `<div>` had a locator, the click would have gone to its center, which in a row wider than the label chooses nothing.
+- **Choices.**
+  1. *How the label is found.* (1) By its `for`. (2) By its own text, which needs a new kind of locator and finds an action's target by words the page wrote. (3) By its control, which is found hidden and clicked through its label. That undoes the #409 amendment's rule for `display: none`. **Chosen: 1.**
+  2. *Where `for` goes among the structure candidates.*
+
+     | Place | What it does | |
+     |---|---|---|
+     | **With `name` and `type`, before the classes** | A `for` says which option the label is, and a class may say only which one is chosen now. It is also tried before a label with many classes spends the 400 tries on them | **Chosen** |
+     | After the classes, before the bare tag | A label that a class finds today keeps its locator. But of two options, the one not chosen can be the only label with its class. It is then found as "the one not chosen", which presses the wrong label once the page starts with the other option chosen | Turned down |
+     | After the bare tag | The same fault, and a page's only label stays `label`, which drifts once there is a second one | Turned down |
+
+     `stable` doesn't close that gap: it refuses a class that is a plain state word, such as `selected`, and not `chosen-row`. What the chosen place costs, for a target explored or healed from now on (a committed script keeps its locators):
+     - **A label that a class of its own finds today gets `label[for=…]` instead, and drifts when the id is renamed, not when the class is.**
+     - A label that its test ID or id alone finds today gets `label[for=…]` as a second locator. A replay needs both to agree, so it drifts when either is renamed.
+     - An element that a class of a label around it scopes today is scoped by that label's `for` instead.
+     - A `for` that two labels share is tried under every scope before the first class. So it can end up under a scope where a class alone would do, and near the 400 tries the label can lose the class locator it gets today.
+  3. *Which values are written.* (1) A rule of its own for a `for`. (2) `stable`, as for an `id`. **Chosen: 2**, written without quotes. Nothing is escaped, quoted or cut, so what a page writes can't end the selector or add to it. Only a label's `for` is read. One that can't be written, whatever its length, costs the label nothing else.
+  4. *Whether the control is asked about.* (1) Yes: the label must name a control that is there. (2) No. **Chosen: 2.** A click on a label does what the page does, as a click on any element does. The catch: a label whose `for` names nothing gets the locator too, and the step completes with nothing chosen, so only the spec's checks notice. One whose control submits a form submits it.
+  5. *The box that shows only its label.*
+
+     | Way | What it gives | What it costs |
+     |---|---|---|
+     | Only a label with a ref of its own | No second rule | The list this began with stays refused: a label has a ref of its own only when its row draws something else too |
+     | **A click on the box means the label** | The list, in explore and in heal | A ref on one element can mean another, so the rule must say when, and one more read of the page when a box is refused |
+     | An action may take a part's ref | The label, once the model asks for the box's parts | Explore only, for the healer has no such tool, a turn more, and another tool text for the model |
+     | A locator for the box | No second rule | The click goes to the box's center and misses the label |
+
+     **Chosen: the second.** "Actions take snapshot refs only" (the #53 P19 amendment) still holds: the ref is the snapshot's.
+  6. *When a box means its label.* (1) The snapshot's line says so. (2) The page says so. (3) Both. **Chosen: 3.** The line alone can't: two labels side by side, or a label with other text, read as one text, `PickNext`. The page alone can't either: a row with a named image, which the model was shown, holds one label too. So the line has no name and ends in its text, with none under it. And one read of the box finds exactly one visible `<label>` in it at any depth, whose rendered text is all of the box's. Outside the label it finds no visible control, no text that a style sheet writes, no open shadow root and no `<slot>`, in at most 1,000 elements. Something undrawn doesn't count, nor does an image with no name, which the snapshot leaves out.
+  7. *When the label is asked about.* (1) First. (2) Only once the box itself is refused. **Chosen: 2**, so no bind that works today changes. **What that leaves (#497):** a row with a locator of its own, such as a test ID, is still clicked at its center. When the row is wider than its label, the step runs and nothing is chosen. A heal does the same: a label whose row has gained a test ID is rebound to the row, and if no check notices, the run ends `drift_consistent`. `main` does so too.
+  8. *Which calls.* (1) Every one that takes a ref. (2) Clicks. **Chosen: 2**: explore's `click`, and the rebind of a committed click.
+     - A `fill`, a `select` and a check keep the box. A check reads the element that was picked, and the label's place and style aren't the box's.
+     - So does a drifted click whose target a check reads too, since the rebind would change what the check reads. The cost: an option that is clicked and checked through one target isn't healed from such a row, as today.
+     - So does a click that a heal inserts, and the rebind of one. No committed locator vouches for it, and #475 is open on what it may press.
+     - So does a point of vision fallback. On the words it finds the label already, and beside them it says nothing about it.
+  9. *What is judged from then on.* (1) The box. (2) The label. **Chosen: 2.** The generator, a subject's region and part, the check for copies, the anchor of a side-effect step and the #442 amendment's rule all get the label, as an element with no ref of its own. A label that is refused is refused in the words that one with a ref gets. When there is any doubt whether the box means a label, the box's own refusal stands, word for word. A heal's basis says `element`, as for a point of vision fallback. No field says that the pick was a box.
+- **What nothing here knows.** The control isn't in the accessibility tree, and no check reads a checked state. So neither its `aria-checked`, nor a check that an option is selected, nor a replay can tell that an option is already chosen. A replay clicks every time: a radio stays chosen, and a checkbox toggles. The spec's own checks prove the outcome.
+- **`side_effect`** is decided by the network, as for any click: a click whose control posts a form is `true`, whatever `finish` agreed. What it doesn't see is what it doesn't see for a button: a choice kept in the browser, or sent by `GET` over plain http.
+- **Limits.**
+  - A label still has no ref to be picked by when it has text beside it in its box, when it is one of two inline labels there, or when its box has a name, such as a table cell, whose name is its text.
+  - A label with no `for`, such as one that wraps its control, or with one that is generated, has a dot or is like `option1`, is found only as before: by a test ID, an id, a class or, by the #434 amendment, its row's words.
+  - A number after a hyphen counts as stable, as in an `id`: `item-48213` is written.
+  - Which control has the id is the page's to say, at each run. Nothing compares it with the one that was explored.
+  - A `fill` or a `select` aimed at such a label now finds it, and then does what it does on a label with a class of its own. A `fill` writes nothing and fails. A `select` goes through to the label's `<select>`, since Playwright's `select_option` follows a label.
+- **Red.** The tests as committed before the rule for a box, at `51107147`, on macOS: `.venv/bin/pytest packages/runner/tests/test_label_for.py`.
+  - With the source of `4b6be332`, before either change: 28 of 64 failed, each with what that source says or writes: `the label element` or `the div element` in the refusal, or `label.plain-row` as the locator.
+  - With the source of `105451fd`, which writes the `for` and doesn't have the rule for a box: 14 of 64 failed. Every click on the box was refused with `the div element`, the heals ended `inconclusive`, and in the gate's test the healer had nothing to offer, so the step drifted and never came to the gate.
+- **Green.** With both, at `8bfd99e5`, the same command passes: 65 of 65, one test having been added since (*Planted faults*). So do, one file at a time, `test_label_clicks.py` (58), `test_label_click_runs.py` (94), `test_rebind_presses.py` (133) and the three cassette files (20, 3 and 15), none of them changed, and `test_row_text_heals.py` (10), which holds three new tests: a click is never healed onto the button that a row's words find for another step, and a heal onto the same button in another row still goes through. They hold what the #434 and #442 amendments do together, and passed before this change too.
+- **Planted faults.** 39, each planted alone in a copy of `218b3c9a` with the tests of `test_label_for.py` that it can reach, on macOS: 47 tests for the generator's nine, 22 for the other 30. All of them pass without a fault. One fault turned nothing red, so a test was added for it. That test passes with both earlier sources too. In the table, `shows_only`, `may_show_more` and `changed_after` are the three tests named in full in the first rows of *What a box may show*.
+
+  | Fault | What turned red |
+  |---|---|
+  | *The generator* | |
+  | No candidate for a label's `for` | 24 tests: those that are red with `4b6be332`'s source, but for the four of them that are about a box and weren't run here |
+  | `stable` isn't asked | `test_a_for_that_isnt_one_stable_identifier_is_never_written`; `test_a_label_with_no_for_to_write_keeps_its_class`, on `option1` |
+  | `for` comes after the classes | `test_a_labels_for_comes_before_its_class_and_its_tag`; `test_a_labels_for_follows_what_already_names_the_label`, both cases; `test_an_option_is_found_as_itself_and_not_as_the_one_not_chosen` |
+  | `for` comes after the bare tag | the same three, `test_a_labels_stable_for_is_written` and `test_a_pages_only_label_is_found_by_its_for` |
+  | Any element's `for` is read | `test_no_other_elements_for_is_read` |
+  | A `for` is read whatever its length and characters | `test_a_for_that_cant_be_read_costs_the_label_nothing` |
+  | A label's `for` isn't a scope | `test_an_element_in_one_of_two_labels_is_scoped_by_the_labels_for` |
+  | `drop` isn't asked about the candidate; or about the scope (2 faults) | `test_a_for_that_spells_a_bound_value_never_reaches_playwright`, a case each; for the first, also two tests that see the candidates through `drop` |
+  | *What a box may show* | |
+  | Of two labels, the first is meant | `test_a_box_that_may_show_more_than_its_label_is_refused_as_a_box`, on `a-label-in-the-label` |
+  | A label that isn't drawn counts | `test_a_click_on_a_box_that_shows_only_its_label_means_the_label`, on `an-undrawn-label` |
+  | Other text is allowed | `may_show_more`, on the text before the label and after it; `test_a_box_that_changed_after_the_model_looked_is_refused_as_a_box`, on `another-text` |
+  | A style sheet's text isn't asked about; that of the box itself isn't; that of a `display: contents` element isn't (3 faults) | `may_show_more`: `text-of-the-rows-style` and `text-of-another-boxs-style`, the first, the second |
+  | A style sheet's text counts on an element that isn't drawn; when it is hidden; when it is empty (3 faults) | `shows_only`: `an-undrawn-label`, `a-hidden-text`, `an-empty-text-of-the-rows-style` |
+  | A control isn't asked about | `changed_after`, on `its-control` |
+  | A control that isn't drawn counts | `shows_only`, and the five tests of the issue's list that click its row |
+  | A slot isn't asked about; an open shadow root isn't; 1,001 elements are taken (3 faults) | `may_show_more`: `a-slot`, `a-shadow-root`, `1001-elements` |
+  | The box is read in the page's world | `shows_only`, on `a-page-that-lies` |
+  | *What the model read* | |
+  | The ref's line isn't asked about; its name isn't; the lines under it aren't (3 faults) | `may_show_more`: `an-image-with-a-name` and `a-row-with-a-name`, the second, the first |
+  | *Who is asked, and when* | |
+  | A page that breaks the reading ends the call in Playwright's words | nothing at first: `test_a_page_that_breaks_the_reading_of_a_box_leaves_its_refusal` was written for it (`8bfd99e5`), and turns red |
+  | The box is clicked, not the label | `shows_only`; `test_a_choice_that_isnt_drawn_is_explored_by_its_label_then_replays`, on the first list; `test_a_label_that_is_all_its_row_draws_is_clicked_by_the_rows_ref` |
+  | The label is asked about before the box, in explore; in a heal (2 faults) | `test_a_row_with_a_locator_of_its_own_is_clicked_itself`; `test_a_heal_binds_a_row_with_a_locator_of_its_own`, both cases |
+  | The rule serves a `fill` and a `select`; a check and a note for absence (2 faults) | `test_every_call_but_a_click_keeps_the_box` |
+  | In a heal it serves a check, and a click whose target a check reads; a click that the heal inserts (2 faults) | `test_a_heal_of_anything_but_a_committed_click_keeps_the_box`: the first two cases, the third |
+  | *What a heal judges* | |
+  | The box is judged in the label's place | `test_a_side_effect_click_is_healed_onto_a_label_a_committed_locator_finds` |
+  | The label isn't judged | `test_a_row_is_never_healed_onto_the_label_of_what_another_step_presses` |
+  | What was said of the box's region is kept | `test_a_box_outside_the_region_says_nothing_of_the_label_inside_it` |
+  | The read of the box has no bound | `test_a_box_the_page_never_answers_for_is_refused_as_a_box` |
+- **Consequences.** No change to the compiled format, the loader, the validator, admission, how a locator is resolved, `BrowserSession.click`, a prompt, a tool, an error's words or a cassette, and none to a committed script. What the generator writes changes for a label with a stable `for`; no committed script, recording or test expected another locator on a label. A click that was refused costs one more read of the page. No dependency, model call, paid resource or tenant surface. Labels are committed targets more often now, and #475 stays open on what a click that a heal inserts may press. Tests: `packages/runner/tests/test_label_for.py`, on `tests/fixtures/pages/labels/sorting.html` and pages of its own. Nobody has run it on Medusa's own page.
