@@ -1,8 +1,9 @@
 """Tests for flake.py: the command that measures flake and replay time on a clean app
-(#375).
+(#375, #470).
 
-Docker, git and, but for `RealReplayTests` and `DriverTests`, the replays are faked.
-`RealReplayTests` replays a loopback page in Chromium.
+Each command is typed at the root of a throwaway Git repository. Docker, the reading of
+the source but in `SourceTests` and, but for `RealReplayTests` and `DriverTests`, the
+replays are faked. `RealReplayTests` replays a loopback page in Chromium.
 
 Run: uv run pytest bench/harness/test_flake.py
 """
@@ -22,6 +23,7 @@ from contextlib import chdir, redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -165,9 +167,24 @@ def planned(
 
 
 class FlakeTestCase(unittest.TestCase):
+    """Commands typed at the root of `repo`, which has neither freeze hash. `code` and
+    `modules` stand in for where their code was loaded from, which here is really this
+    repository."""
+
     def setUp(self) -> None:
-        self.bench = Bench(self)
+        self.bench, self.repo = Bench(self), Repo(self)
+        self.root = self.bench.root = self.repo.root
         os.environ[KEY_VARIABLE] = KEY
+        self.code = {place: self.root / place for place in starts.running()}
+        self.enterContext(patch("starts.running", lambda: self.code))
+        self.modules: dict[Path, Path | None] = {
+            place: self.root / place for place in starts.modules()
+        }
+        self.enterContext(patch("starts.modules", lambda: self.modules))
+        self.enterContext(patch("sys.argv", ["bench/harness/flake.py"]))
+        # Nothing here has to outlive a power cut, and asking the drive takes a while.
+        self.enterContext(patch("starts.fcntl", SimpleNamespace()))
+        self.enterContext(chdir(self.root))
         # What each read of the source finds, or a function that finds it or raises.
         self.sources: list[Source | Callable[[], Source]] = []
         self.source_keyed: list[bool] = []
@@ -197,21 +214,23 @@ class FlakeTestCase(unittest.TestCase):
         )
 
     def command(self, *extra: str) -> tuple[int, str]:
-        """The exit code and what was printed. However it ends, no class and no
-        variable is changed by it."""
+        """The exit code and what was printed. However it ends, no class, no variable
+        and no signal's handler is changed by it."""
         self.bench.save()
-        before = dict(os.environ)
+        before = dict(os.environ), signal.getsignal(signal.SIGINT)
+        out = str(self.out.relative_to(self.root))
         shown = StringIO()
         with redirect_stdout(shown), redirect_stderr(shown):
             try:
                 code = flake.main(
-                    [self.app, "--out", str(self.out), *extra],
-                    self.bench.root,
-                    self.tools(),
+                    [self.app, "--out", out, *extra], self.root, self.tools()
                 )
             except SystemExit as error:  # argparse refuses this way
                 code = cast(int, error.code)
-        self.assertEqual((inits(), dict(os.environ)), (UNTOUCHED, before))
+        after = dict(os.environ), signal.getsignal(signal.SIGINT)
+        self.assertEqual((inits(), after), (UNTOUCHED, before))
+        # What flake.py refuses isn't the test split's.
+        self.assertNotIn("--split test", shown.getvalue())
         return code, shown.getvalue()
 
     def ended(self, *extra: str) -> tuple[int, Any]:
@@ -642,7 +661,7 @@ class RefusalTests(FlakeTestCase):
 
     def test_an_out_that_exists(self) -> None:
         self.out.mkdir()
-        self.assertEqual(self.refused(), f"error: {self.out}: exists")
+        self.assertEqual(self.refused(), "error: out: exists")
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_an_app_with_no_stack_and_an_invalid_stack_variable(self) -> None:
@@ -720,8 +739,6 @@ class SourceTests(FlakeTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.repo = Repo(self)
-        self.bench.root = self.repo.root
         self.bench.save()
         self.repo.commit()
         self.fresh(".scratch/out")
