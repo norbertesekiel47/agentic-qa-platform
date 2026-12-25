@@ -315,3 +315,26 @@ The gateway container still reaches that machine through `edge`, which it needs 
 **Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
 
 **Evidence:** with Docker Engine 29.8.2 and Compose 5.5.1 on macOS, the IPv6 trial before and after at 1aa24629, and `verify.py` with each of those faults at 5625e2a6. #522's security review asked for IPv6 on both networks: with `main`'s file all three inner services reached Docker's own machine, and with this one none did. It also saw the link-local address. The app's README (*Verification*) has the trial before and after, and #522's pull request the commands and outputs.
+
+## Amendment (2026-12-25): CI guards Medusa's lockfile, and the license script stays as it is (#513)
+
+`docker/no-enterprise-packages.sh` finds the three Enterprise Edition packages by their names, and any other copy by its license's name on one line. #379's security review pointed out what it misses: a copy under another name whose license text is wrapped or missing. Nothing in an installed tree identifies such a copy. Both images install only what the lockfile holds, so the guard is on that file. pnpm's `configDependencies` would go around it: pnpm installs them from `package.json` or `pnpm-workspace.yaml` without the lockfile, so the test refuses them there.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) A CI test on the lockfile: every package comes from the registry, and the `@medusajs/*` packages are a list by name and version. Chosen** | A new Medusa package or version stops CI until someone has read its license, whatever its text says. No image changes | It doesn't see a copy published outside `@medusajs/*` |
+| (b) Looser text matching in the script | It finds a wrapped name | Not a missing one. Both images have to be built again |
+| (c) The license field of every installed `package.json` | It finds a copy that declares its license there | Not one that doesn't. Both images have to be built again |
+| (d) Fingerprints of the three packages' files | They find an exact copy | Only of the version they were made from, and making them means downloading the packages |
+| (e) A license allowlist over every installed package | It finds the most | A long list of exceptions, and a job of its own |
+| (f) A list of all 1,691 entries | It sees every change | It fails on every update, so it would be made again unread |
+
+**The limit:** a copy published outside `@medusajs/*` whose license text has the license's name wrapped over two lines, or is missing, still passes the test and the script.
+
+**A pnpm patch passes too.** It leaves the package's entry as it was. Its text would be committed to this repository, where review sees it, and neither Dockerfile copies a patch in.
+
+The list is the lockfile as it stands. No license was read again for it: the README's counts are from #379 and #417.
+
+**Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
+
+**Evidence:** at aa79fb4c, `.venv/bin/pytest bench/harness/test_medusa_stack.py` passes. How pnpm writes each form, and that it installs `configDependencies` without the lockfile, is from its source at 10.11.1, the version both images pin; pnpm itself wasn't run. #513's pull request has the planted copies and their results.
