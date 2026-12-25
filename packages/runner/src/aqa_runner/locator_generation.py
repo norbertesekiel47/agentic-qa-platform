@@ -48,6 +48,7 @@ from aqa_runner.binding import (
     Refused,
     UnregisteredEngineError,
     binding_verdict,
+    only_label,
     register_binding_engine,
 )
 from aqa_runner.browser_session import BrowserSession
@@ -61,7 +62,7 @@ from aqa_runner.locators import (
     in_its_row,
     resolve,
 )
-from aqa_runner.snapshot_refs import ELEMENT_REF, LINE
+from aqa_runner.snapshot_refs import ELEMENT_REF, LINE, key_parts
 
 # The key of an element's line in a snapshot, up to its ref: its role, its
 # name as JSON if it has one, then attributes such as [level=1].
@@ -412,6 +413,33 @@ async def seen_element(session: BrowserSession, snapshot: str, ref: str) -> Seen
     element = await session.locate(ref)
     role, name = snapshot_elements(snapshot).get(ref, (None, None))
     return Seen(element, role, name)
+
+
+def _reads_as_text(snapshot: str, ref: str) -> bool:
+    """Whether a session's `snapshot` gives the element `ref` no name, and its text
+    with no line under it."""
+    for line in LINE.finditer(snapshot):
+        _, key, own = key_parts(line)
+        if own is None or own[1] != ref:
+            continue
+        described = _DESCRIBED.fullmatch(key, 0, own.start())
+        unnamed = described is not None and described["name"] is None
+        return unnamed and line["rest"].startswith(": ")
+    return False
+
+
+async def label_meant(page: Page, snapshot: str, ref: str, box: Seen) -> Seen | None:
+    """The label that a click on `box`, the element `ref` names in the session's
+    `snapshot`, means once `box` itself is refused, or None (ADR-0025's #463
+    amendment). Playwright gives a box that shows only its label the label's words
+    and the only ref. So the click means the label when the model read nothing but
+    text there, and that label is all the box shows on the page now (`only_label`).
+    The label has no ref of its own, so no role or name. A page that breaks the
+    reading leaves the box's refusal as it was."""
+    if not _reads_as_text(snapshot, ref):
+        return None
+    label = await _unless_the_page_breaks(page, only_label(box.element), None)
+    return None if label is None else Seen(label)
 
 
 def stable(token: str | None) -> bool:

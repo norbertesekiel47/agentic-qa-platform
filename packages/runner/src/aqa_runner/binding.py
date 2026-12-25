@@ -102,6 +102,10 @@ STABLE = """((s) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(s) &&
 # or a hundred characters of a tag, which no ordinary tag has (ADR-0025's #464
 # amendment).
 COPY_READS = 1_000_000
+# How many elements a box may hold and still mean its label (`SCRIPT`'s
+# `onlyLabel`), since the page chooses how many there are (ADR-0025's #463
+# amendment).
+BOX_ELEMENTS = 1_000
 
 ENGINE = "aqa-binding"
 SCRIPT = (
@@ -146,6 +150,7 @@ SCRIPT = (
     const inputLabels = native("HTMLInputElement", "labels");
     const buttonLabels = native("HTMLButtonElement", "labels");
     const labelled = native("HTMLLabelElement", "control");
+    const innerText = native("HTMLElement", "innerText");
     const matches = (scope, css, found = []) => {
         const query = scope === document ? inDocument : inShadow;
         for (const e of query(scope, css)) found.push(e);
@@ -318,6 +323,26 @@ SCRIPT = (
     };
     // What a click on `e` may press: `e`, that control, and each of its labels'.
     const pressedBy = (e) => [e, ...partOf(e), ...controlsOf(e)];
+    // Whether a style sheet draws something before or after what `e` holds.
+    const drawsAround = (e) =>
+        (checkVisibility(e) || getComputedStyle(e).display === "contents") &&
+        ["::before", "::after"].some((part) => {
+            const { content, visibility } = getComputedStyle(e, part);
+            return visibility === "visible" && !["none", "normal", '""'].includes(content);
+        });
+    const saidBy = (e) => innerText(e).replace(/\\s+/g, " ").trim();
+    // The one label that `box` shows, or none when it shows, or may show, anything
+    // else that says something or takes a click (ADR-0025's #463 amendment).
+    const onlyLabel = (box) => {
+        const inside = inElement(box, "*");
+        if (inside.length > $BOX_ELEMENTS) return [];
+        const labels = [...inside].filter((e) => fits(e, "label") && visible(e));
+        if (labels.length !== 1) return [];
+        const [label] = labels, others = [box, ...inside].filter((e) => !contains(label, e));
+        if (others.some((e) => shadowRoot(e) || fits(e, "slot") || drawsAround(e) ||
+            (isControl(e) && visible(e)))) return [];
+        return saidBy(box) === saidBy(label) ? [label] : [];
+    };
     const clickedBy = $CLICKED_BY;
     const queryAll = (root, body) => {
         if (body === "copies") return copies(root);
@@ -337,6 +362,7 @@ SCRIPT = (
         if (verb === "shown") return visible(root) ? [root] : [];
         if (verb === "document") return [document];
         if (verb === "label") return labelOf(root);
+        if (verb === "only") return onlyLabel(root);
         if (verb === "control") return controlOf(root);
         if (verb === "controls") return controlsOf(root);
         if (verb === "clicked")
@@ -362,6 +388,7 @@ SCRIPT = (
     return { query: (root, body) => queryAll(root, body)[0] || null, queryAll };
 })()""".replace("$STABLE", STABLE)
     .replace("$COPY_READS", str(COPY_READS))
+    .replace("$BOX_ELEMENTS", str(BOX_ELEMENTS))
     .replace("$CONTROLS", json.dumps(_CONTROLS))
     .replace("$ROLES", json.dumps(sorted(NAMED_ROLES)))
     .replace("$CLICKED_BY", json.dumps(_CLICKED_BY))
@@ -468,6 +495,18 @@ async def label_for_click(control: ElementHandle) -> ElementHandle | None:
         return None
     await kind.dispose()
     return next(iter(await _query(control, "label:")), None)
+
+
+async def only_label(box: ElementHandle) -> ElementHandle | None:
+    """The one label that `box` shows, at any depth, or None when it shows
+    another, or anything else a person could read or click there: text that
+    isn't the label's, a style sheet's included, a control, or what an open
+    shadow root or a slot brings in (ADR-0025's #463 amendment). What isn't
+    drawn, and an image, which its line in the snapshot says if it has a name,
+    don't count. A box of more than `BOX_ELEMENTS` elements has none. One read
+    in the utility world, through natives the engine captured, so the page's
+    scripts can't answer."""
+    return next(iter(await _query(box, "only:")), None)
 
 
 async def labelled_control(element: ElementHandle) -> ElementHandle | None:
