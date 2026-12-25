@@ -83,7 +83,9 @@ _PRESSED_BY_PARTS = (
 # `_r_1_`, or `_R_1lcqH1_` where the server rendered. A hyphen may come first,
 # since an `identifierPrefix` such as `my-app-` goes inside the underscores. The
 # colons and guillemets of earlier releases are in no plain identifier (ADR-0025's
-# #456 amendment). The generator and `STABLE` both read this pattern.
+# #456 amendment). A label's `for` that is a path may hold a colon, but only one in
+# a segment and between two parts of it, and those releases put one on each side of
+# the ID (its #531 amendment). The generator and `STABLE` both read this pattern.
 USE_ID = "[-_][rR]_[0-9a-v]+(?:H[0-9a-v]+)?_"
 
 # `locator_generation.stable` in JavaScript: whether a css locator may use the

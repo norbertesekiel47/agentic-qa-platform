@@ -165,6 +165,18 @@ def test_a_locator_that_spells_a_literal_claim_is_never_written(tmp_path: Path) 
             id="a_dotted_name",
         ),
         pytest.param(
+            # `label[for="a/`, 86 characters and `"]`, the scope nearest the button.
+            MOVED.replace(
+                "<button onclick", f'<label for="a/{"z" * 86}"><button onclick'
+            ),
+            SHOW,
+            [
+                {"role": "button", "name": "Show details"},
+                {"css": "button", "scope": {"css": "#order"}},
+            ],
+            id="a_path_in_a_labels_for",
+        ),
+        pytest.param(
             # A name, a locator's second field.
             MOVED.replace("Show details", "z" * 101),
             rebinding("button", "z" * 101),
