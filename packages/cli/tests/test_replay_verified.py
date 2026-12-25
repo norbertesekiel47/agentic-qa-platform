@@ -35,6 +35,7 @@ from aqa_runner.verification import Verifying
 from langchain_anthropic import ChatAnthropic
 from playwright.async_api import CDPSession, ElementHandle, Error
 
+from packages.cli.tests.report_fixtures import having, tagged, tree
 from packages.cli.tests.test_explore_runs import shop, unlaunched
 from packages.cli.tests.test_replay import committed
 from packages.runner.tests.executor_fixtures import (
@@ -685,4 +686,16 @@ def test_the_command_a_verified_replay_names_writes_its_report(
     written = record / "report.html"
     assert result.stdout == f"report {record.name}: {written}\n"
     assert result.stderr == ""
-    assert written.is_file()
+    shown = tree(written.read_text())
+    [card] = shown.all(having("class", "check"))
+    [ref] = [r for r in verdict(spec)["verifier"]["evidence_refs"] if r != SHOT]
+    assert card.text.startswith(f"a1 {EXPECTATION} aqa decided: ✓ passed ")
+    assert card.one(having("class", "said")).text == (
+        "The verifier, a model, said Its answer pass Its rationale, in its own words "
+        "the badge is drawn in one colour Its confidence 0.9 (model-reported, "
+        f"uncalibrated) What it cited, as text {SHOT} {ref}"
+    )
+    assert [image.attrs["src"] for image in shown.all(tagged("img"))] == [SHOT]
+    cost = f"verified ${document(spec)['verified_cost_usd']}"
+    assert f", {cost}\n" in replayed.stdout
+    assert f"Cost {cost} for all the verifier's calls." in shown.text
