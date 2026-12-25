@@ -366,7 +366,16 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
    - one that a branch, a remote-tracking branch or a tag has and `HEAD` doesn't. Merge that ref first;
    - one in a stash entry that isn't on disk here, byte for byte, whether it was tracked, staged, untracked or ignored. Bring it back with the command in the message, `git stash apply stash@{N}`. A record that was staged comes back staged, which makes the tree dirty until you unstage it (`git restore --staged <path>`). The entry can stay. The guard reads every object as it was stored. So when `git stash apply` calls the entry "not a stash-like commit", first take away what `git replace` put in its place (`git replace -d <commit>`);
    - one in another worktree of this repository that isn't on disk here, byte for byte. Copy it here when both checkouts are at one commit, or else commit it there and merge it. A `bench/results/starts/` there that can't be read as a plain folder, or a file in it that can't be read, is refused too. So is any other file in it, such as a `.DS_Store`. The message says that this file can be deleted there, unless it has a start record's name or holds a whole one;
-   - a file of a branch, a remote-tracking branch or a tag that Git can't read, such as one that a power cut left empty, since a record there would go unseen. The message is `<ref>: this file isn't a ref that Git can read, so put it right first (bench/README.md says how)`. In the main checkout, a branch's commit is in the second column of the last line of `.git/logs/<ref>`: delete the file `.git/<ref>` and type `git update-ref <ref> <commit>`. For the other two, delete the file and type `git fetch --tags`. Any other file there, such as a leftover `.lock`, a `.DS_Store` or an `origin/HEAD` whose branch is gone, can be deleted;
+   - a file of a branch, a remote-tracking branch or a tag that Git can't read, such as one that a power cut left empty, since a record there would go unseen. The message is `<ref>: this file isn't a ref that Git can read, so put it right first (bench/README.md says how)`. When the damaged branch is the one that is checked out, it is `CalledProcessError`, after Git's `ambiguous argument 'HEAD'`, and the way out is the same. In the main checkout, in this order:
+     1. **Look, before you delete anything.** A branch's commit is in the second column of the last line of `.git/logs/<ref>`. But the same accident can have taken that line, and then the log ends with an older commit or with none. So type this too. It lists the commits with a start record that a log still has, or that nothing leads to:
+        ```bash
+        LC_ALL=C git fsck --no-progress | sed -n 's/^dangling commit //p' | git log --reflog --stdin --oneline -- bench/results/starts
+        ```
+        Give each one that isn't in the branch's log a branch of its own, so that the guard sees it: `git update-ref refs/heads/<new name> <commit>`.
+     2. **Delete** the file `.git/<ref>`.
+     3. **Put the ref back.** For a branch, type `git update-ref <ref> <commit>` with the commit from its log, if that has one. For the other two, type `git fetch --tags`, which brings a tag back only if it was pushed.
+
+     Any other file there, such as a leftover `.lock`, a `.DS_Store` or an `origin/HEAD` whose branch is gone, can be deleted. Look into it first: when it holds a commit, as a branch's file that a sync tool renamed does, give that commit a branch of its own too;
    - a stash list that Git can't read whole, whatever its entries hold, since a record in the lost part would go unseen. The message is `refs/stash: Git can't read all of its entries`. When the newest entry's own commit is missing, it is `CalledProcessError`, after Git's `missing object`. Stash nothing more, because a new entry can hide the damage, and follow *Repairing the stash list*, below.
 
    Apart from what can't be read and any other file in that folder, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
@@ -439,7 +448,7 @@ What every run refuses comes next, except a missing key, which is found first of
    git rev-list -g refs/stash
    cut -d ' ' -f 2 .git/logs/refs/stash
    ```
-9. **Look for records that no entry holds.** The first command prints an ID for each. The second shows that record, and its `manifest`, `app` and `number` give `<path>`, such as `bench/results/starts/v1.conduit.1.json`. The third puts it there, unless that name is taken. The last prints nothing when the record is in place. If it prints anything, the app was started twice: keep both, this one as `<copy>/<id>`.
+9. **Look for records that no entry holds.** The first command prints an ID for each that no ref, log or index leads to. The second shows that record, and its `manifest`, `app` and `number` give `<path>`, such as `bench/results/starts/v1.conduit.1.json`. The third puts it there, unless that name is taken. The last prints nothing when the record is in place. If it prints anything, the app was started twice: keep both, this one as `<copy>/<id>`.
    ```bash
    git fsck --no-progress --unreachable | awk '$2 == "blob" {print $3}' | while read -r id; do git cat-file blob "$id" | grep -q '^  "started_at": "' && echo "$id"; done
    git cat-file blob <id> | tee <copy>/<id>
@@ -471,13 +480,14 @@ From then on, give `git stash apply` a commit from that first list, and never us
 
 **What the guard can't see:**
 - a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet. It reports none when both clones hold the same record, as after a copy of the whole checkout;
-- a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
+- a record in a worktree whose path isn't there when the guard looks, such as one on a disk that isn't mounted, or in one that Git has lost track of, so that `git worktree list` no longer has it, or has it at another path. Two worktrees that start one app at the same moment don't see each other either, since a record's name is taken in one checkout only;
 - a stash entry that was dropped or, once the reflogs were expired (`git reflog expire`) or the stash's log was deleted, any entry but the newest;
-- what `git rebase --autostash` put away, until the rebase ends;
+- what `git rebase --autostash` or `git merge --autostash` put away, until the rebase or the merge ends;
 - a stash entry that a power cut lost so that neither `refs/stash` nor its log names it any more. There is no `refs/stash` and the log is empty or gone, or the log alone was emptied, which leaves only the newest entry, or the ref is back at an older entry in `packed-refs` and the log lost its newest line whole. Nothing that is left tells such an entry from one that was dropped. Until Git clears it away, `git fsck` still names what is left of it (steps 4 and 9 of the repair);
 - damage to the stash list that a newer stash has covered: two lines of the log that ran into one, or a newest line that was lost;
 - a whole line that was taken out of the stash's log by hand, or a graft file (`.git/info/grafts`) or a `.git/shallow` that was written by hand;
-- a branch, a remote-tracking branch or a tag that was lost whole, because its file is gone or `packed-refs` was emptied. Git then leaves it out, or lists it at an older commit from `packed-refs`, and gives no warning;
+- a branch, a remote-tracking branch or a tag that was lost whole, because its file is gone, or `packed-refs` was emptied or has zeros in it. Git then leaves it out, or lists it at an older commit from `packed-refs`, and gives no warning;
+- a branch that was put back at an older commit, because its log had lost its last line too (refusal 5, above);
 - damaged refs in a repository with Git's `reftable` format, which keeps them in other files;
 - a start record that was committed on a detached `HEAD` and that no branch, remote-tracking branch or tag has, once another commit is checked out;
 - a record edited or deleted by hand before it is committed, or deleted by a commit that every branch has;
