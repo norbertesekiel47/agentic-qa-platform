@@ -1652,3 +1652,78 @@ Two changes. A `<label>` whose `for` is one stable identifier gets the locator `
   | What was said of the box's region is kept | `test_a_box_outside_the_region_says_nothing_of_the_label_inside_it` |
   | The read of the box has no bound | `test_a_box_the_page_never_answers_for_is_refused_as_a_box` |
 - **Consequences.** No change to the compiled format, the loader, the validator, admission, how a locator is resolved, `BrowserSession.click`, a prompt, a tool, an error's words or a cassette, and none to a committed script. What the generator writes changes for a label with a stable `for`; no committed script, recording or test expected another locator on a label. A click that was refused costs one more read of the page. No dependency, model call, paid resource or tenant surface. Labels are committed targets more often now, and #475 stays open on what a click that a heal inserts may press. Tests: `packages/runner/tests/test_label_for.py`, on `tests/fixtures/pages/labels/sorting.html` and pages of its own. Nobody has run it on Medusa's own page.
+
+## Amendment (2026-12-25): a control that the snapshot leaves unnamed is found by the name its own lines spell (#532)
+
+This extends "Locator grammar" and the 2026-10-02 amendment, "generating locators", where a role locator takes the name that the ref's line in the snapshot gives. A control whose line has no name can now get the one that the lines under it spell. DATA_MODEL §7 holds the rule (*Names*).
+
+**Who chose.** The choices are the factory's, of 2026-12-25: its intake's, its spec writer's and its orchestrator's. The orchestrator decided that #234's error covers the name read (choice 5) and that a page that stalls at the question ends a heal (choice 4). **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** At Medusa's unchanged checkout, every ref in the *Credit card* choice was refused with `no locator of the grammar finds the … element alone for an action`. The choice is a `<span role="radio">` with a generated id, named by a `<p>` inside it. Playwright 1.63.0's snapshot reads `- radio [ref=e21] [cursor=pointer]:`, with `- paragraph [ref=e23]: Credit card` under it. In `mode="ai"` it leaves a name out once every element that gave part of it has a line of its own (`removeRedundantNames`, in the driver's `ariaSnapshotDistiller.ts`). So a link named by its heading and a control named by an image's `alt` have none either. The runner took a name from the ref's own line only.
+- **Choices.**
+  1. *Where the name comes from.*
+
+     | Way | What it gives | What it lets through, or costs | |
+     |---|---|---|---|
+     | Ask the page, by a snapshot of the element alone | The exact name, in Playwright's default mode | It takes the place of the snapshot that `aria-ref` resolves in, so the turn's other refs die: 3 of 3 did. The text it returns has been through no scan for secrets, and the model may never have seen it | Turned down |
+     | Take it from one line under the ref | Little code | Wrong when two lines make the name: words and a price are `Express 10.00` | Turned down |
+     | **Join all the lines under the ref, then have the role locator confirm it** | The name in the common cases, from text that was scanned and that the model was given | It misses a name that the lines don't spell. That control stays unnamed, as before | **Chosen** |
+  2. *What is read* (`name_under`). Only a ref whose line has a role that a name may locate, no name, and lines under it. Those lines are read in order. An element with a name gives that name, and nothing under it is read. One without gives its text and what is under it. A property, such as `/url`, says nothing, nor does anything in an element marked `[aria-hidden]`. The parts are joined with one space and normalized.
+  3. *The bound.* 100 characters, which is where a heal already drops a string as no stable name and where a row's text ends. A longer text under a control is a card's content. Past the bound there is no name, and none is cut. Nor is there one when a line that counts can't be read, such as a name written `/like this/`, or when the name holds a lone surrogate. A name on a control's own line keeps no bound.
+  4. *How the page confirms it* (`_with_name_under`). One question before any candidate is tried: is the element among the matches of the role locator by that name, the query that resolution would make, on the page as it is now? It spends none of the 400 tries. (1) Offer the name as one more candidate and ask nothing first. (2) Ask first. **Chosen: 2.** A wrong name could spend the tries under every scope and cost the control a locator it has today. In an assertion it would take the place of the role alone.
+     - A locator that `drop` names, such as one that spells a bound value, is never asked about.
+     - When the answer is no, or the page breaks the question, the control is unnamed. It keeps the locators it got before, or its refusal word for word.
+     - A page that never answers it ends a heal in the words of any read that isn't answered. For that the question is asked where the locators are made, which a heal cuts off, and not where the ref is found, which it waits for.
+  5. *Who takes the name.*
+
+     | Reader | What it takes |
+     |---|---|
+     | An action's locators: explore's `click`, `fill`, `fill_secret` and `select`, and a heal's `rebind` and `uncover` | The confirmed name, first, as `role` + `name` |
+     | An assertion's, and a negative check's | The confirmed name when no check reads the target's text, else the role alone |
+     | The tool error for a meaning that holds the element's label (the #234 amendment) | The name as read, not confirmed: the words are what the model saw, and the target's locator holds them. Its words don't change |
+     | The digest that spots a repeated refusal, a heal's basis, and the box that shows only its label (the #463 amendment) | The line alone, as before. A basis says `radio`, and the locators offered show the name |
+  6. *What the model is shown.* (1) Put the name on the control's line. (2) Nothing new. **Chosen: 2.** The line has the role, the ref and `[cursor=pointer]`, right above its words, and that is the ref to pick. So no prompt and no recording changes.
+- **What it costs.**
+  - A control that only a test ID, a class or its tag found gets `role` + `name` as well, when it is explored or healed from now on. A replay needs every locator to agree, so it drifts when its name changes. A link around a card, such as a title with a price, is one, up to 100 characters. A link whose name is printed does so already.
+  - A turn, when the model's meaning names such a choice by its label.
+  - One question to the page for each such control.
+- **Limits.**
+  - The lines aren't always the name. `<strong>Save</strong><em>all</em>` reads `Save all`, and the name is `Saveall`. A `<br>` reads `Paynow` for `Pay now`. A field or a `<select>` inside the control, and an `aria-label` that the snapshot doesn't show, differ too. The page says no, and the control stays unnamed. No second spelling is tried.
+  - #234's error can hold a control to words that aren't its name, such as every option of a `<select>` with no label. It takes a meaning that has all of them in a row.
+  - Two choices with one name are scoped where something around them tells them apart, and refused where nothing does.
+  - A ref inside the control, such as its words, its box or an unnamed radio in it, still means itself, and keeps its refusal.
+  - The question is asked once, before the locators are made. Each locator is then found alone on the page as it is, and a replay finds it again.
+  - In explore, a page that stops answering during the question holds the call as it does during the generator's other reads that hold the element. Only a heal cuts those off.
+- **Red.** On macOS, `.venv/bin/pytest packages/runner/tests/test_names_under.py`:
+  - With `main`'s source of `76dc92ec`, the file doesn't import: there is no `name_under`.
+  - With the source of `7f4d30f9`, which reads the lines and uses them nowhere, the tests of `f10cb230` failed 7 of 30. The click on the choice: `no locator of the grammar finds the span element alone for an action`. The meaning that holds its label: refused in those words, and not in the label's. Of the 14 pages that an action is tried on, 10: no name. The check on a choice beside another: `… for an assertion`. The heal: `inconclusive`. The other two put a fault in the question, which wasn't there.
+- **Green.** At `0ffea229`, 28 of 28 passed. Two of the 30 tests share the session of others there, and a check that a choice is gone is new. That run and the one at `221c7cc9`, which lacks that check, took 19 to 25 seconds, at a load average between 21 and 61.
+- **Planted faults.** 26, each planted alone in a copy of `0ffea229`'s source, with its tests, on macOS. Without one, the copy passes. The test of a busy page ran for its own fault only. *Action* and *assertion* are `test_an_action_gets_the_name_under_a_control_that_the_page_confirms` and `test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text`; *spells* and *no name* are `test_the_lines_under_a_control_spell_its_name` and `test_lines_that_dont_spell_a_name_give_none`.
+
+  | Fault | What turned red |
+  |---|---|
+  | *What is read* | |
+  | The control's own line isn't asked about a name | `test_nothing_is_read_under_any_other_line`, on `its-line-has-a-name`; action, on `a name on its line` |
+  | Any role is read | the same test, on `no-control` |
+  | What is under an element with a name is read too | spells, on `a-name-and-nothing-under-it` |
+  | An `[aria-hidden]` element is read; only what is under it is (2 faults) | spells, on `nothing-hidden`, both; action, on `a hidden part`, the first |
+  | `[aria-hidden]` is looked for in the name too | spells, on `a-quoted-key` |
+  | A property counts | spells, on `no-property`; action, on `a link by its heading` |
+  | A line that can't be read is left out | no name: `a-name-like-a-regex`, `a-control-character`, `a-frame-left-out` |
+  | A longer name is cut; the bound is 101; it is 99 (3 faults) | no name, on `101-characters`, and action, on `101 characters`, for the first two; spells and action, on 100 characters, for the third |
+  | An empty name counts | no name: `none`, `no-words`, `only-a-glyph`; action |
+  | A lone surrogate is written | no name, on `a-lone-surrogate` |
+  | The lines after the control's are read | 17 tests, those of a choice beside another among them |
+  | The parts are joined with nothing; the name isn't normalized (2 faults) | 6 tests and 8, action and three cases of spells or more among them for each |
+  | A quoted text keeps its quotes; a quoted key keeps its `''` (2 faults) | spells, on `a-quoted-text` and on `a-quoted-key`; for the first, 4 tests more |
+  | *What the page says* | |
+  | The name isn't confirmed | assertion: `a name the lines spell otherwise`, `a name that changed`, `a page that breaks the question`; action, by its count of questions |
+  | The name is used whatever the checks read | assertion, on `a choice whose text is read` |
+  | `drop` isn't asked before the question | `test_a_name_that_spells_a_bound_value_is_never_asked_about` |
+  | A page that breaks the question ends the use | assertion, in Playwright's words |
+  | The question is asked while the ref is found | `test_a_page_that_goes_busy_at_the_question_ends_the_heal`: the heal never ended by itself, and the test's own limit of 60 s cut it |
+  | *Who takes the name* | |
+  | The locators don't take it | `test_a_choice_is_explored_by_the_name_under_it_then_replays`, action, assertion and `test_a_heal_writes_the_name_under_a_choice` |
+  | #234's error doesn't take it | the first of those |
+  | A heal's basis takes it | the last of those |
+- **Consequences.** No change to the compiled format, its reader, the loader, how a locator is resolved, a prompt, a tool, a refusal's words or a cassette, and none to a committed script. `locators.py` gains `role_query`, which gives the query that resolution makes for a role locator. No dependency, model call, paid resource or tenant surface. Tests: `packages/runner/tests/test_names_under.py`, on `tests/fixtures/pages/labels/paying.html`, which has the store's markup, and pages of its own. Nobody has run it on Medusa's own page: exploring those specs is #391's.
