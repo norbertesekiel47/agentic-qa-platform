@@ -1062,40 +1062,47 @@ It changes these sentences of the #409 amendment, which stay as written there:
 
 ## Amendment (2026-12-24): the check for copies stops at an amount of work, not at a depth (#464)
 
-This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2026-10-08 amendment (#53 P7b-I), which stays as written there. It replaces "It walks the nearest sixteen ancestors below body", and "Beyond sixteen ancestors" in "Beyond sixteen ancestors, sixty-four children or eight copies it refuses too_many". The rest of that bullet still holds, what counts as a copy included. DATA_MODEL §7, *At every use*, holds the rule. Choices 1 to 3 below are #464's spec writer's, accepted by the factory's orchestrator on 2026-12-24, and choice 4 is its builder's. **The maintainer is told of them and hasn't reviewed them.** Their reason is the runner's correctness, and no benchmark case.
+This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2026-10-08 amendment (#53 P7b-I), which stays as written there. It replaces "It walks the nearest sixteen ancestors below body", and "Beyond sixteen ancestors" in "Beyond sixteen ancestors, sixty-four children or eight copies it refuses too_many". The rest of that bullet still holds, what counts as a copy included. DATA_MODEL §7, *At every use*, holds the rule. Choices 1 to 3 below are #464's spec writer's, accepted by the factory's orchestrator on 2026-12-24. Choice 4 is its builder's in the first round, at one read for a thousand characters. For the second round, the security review proposed a hundred characters, and that a class attribute is counted before its names are asked for (choice 5). The approval check found which attribute to count, and the orchestrator decided all three. **The maintainer is told of these choices and hasn't reviewed them.** Their reason is the runner's correctness, and no benchmark case.
 
 - **What failed.** The check answered "too many copies" at the seventeenth ancestor, whatever the page held. So a list option that a page shows once was refused with "the page repeats this element too often to tell its copies apart", in explore and in heal, once 17 elements were above it. Wrapped layouts of that depth are ordinary in apps built from component libraries. On a page with no custom element the check can find no copy at any depth, so there the depth was all that refused.
-- **Why there is a limit.** The page chooses how much there is around an element, and the check is one synchronous call on the page's main thread, with no deadline. The sixteen ancestors didn't limit that work, though: on `main`, a page 16 deep held the check for over 20 s (below).
+- **Why there is a limit.** The page chooses how much there is around an element, and the check is one synchronous call on the page's main thread, which nothing cuts short. Explore and heal stop waiting for it (`evaluation.bounded`, `repairs.cut_off`): after `resolve_seconds` and a second more the use fails with `UnansweredError`, and gets no target. So a slow check binds nothing wrong, but it costs the run a use, on a page the runner could have read. The sixteen ancestors didn't limit the work: on `main`, a page 16 deep held the check for over 20 s (below).
 - **Choices.**
-  1. *What limits the check.* (1) A higher bound on depth. (2) No bound. (3) A limit on what it reads. **Chosen: 3.** Under 1, any number refuses some ordinary page, and none limits the work, since the slowest page tried on `main` is 16 deep. Under 2, a page could hold the runner for as long as it liked.
-  2. *What a read is, and how many.* One read is an ancestor the walk steps to, a child in a list it goes through, or a character of a class attribute it compares. Nothing past the limit is worked on: a read is counted first, so a class list past what is left is never split into names. Characters count because elements alone would leave the 16-deep page as slow as it was: its cost is in its class lists. The limit is 1,000,000 (`aqa_runner.binding.COPY_READS`), with no setting. The heaviest ordinary page tried takes 40% of it. 100,000 would refuse a page 16 deep with 64 like siblings a level (154,576 reads), which binds on `main`.
+  1. *What limits the check.* (1) A higher bound on depth. (2) No bound. (3) A limit on what it reads. **Chosen: 3.** Under 1, any number refuses some ordinary page, and none limits the work, since the slowest page tried on `main` is 16 deep. Under 2, how long a check takes would be the page's to choose, and a use would end on the callers' time limit, which says nothing of why.
+  2. *What a read is, and how many.* One read is an ancestor the walk steps to, a child in a list it goes through, or a character of a class attribute it compares. Whatever is counted is counted before its cost is paid. *Limits*, below, names what isn't counted. Characters count because elements alone would leave the 16-deep page as slow as it was: its cost is in its class lists. The limit is 1,000,000 (`aqa_runner.binding.COPY_READS`), with no setting. The heaviest ordinary page tried takes 40% of it. 100,000 would refuse a page 16 deep with 64 like siblings a level (154,576 reads), which binds on `main`.
   3. *What it answers at the limit.* A reason of its own, `too_much_to_check`: "the page holds too much around this element to check it for copies". `too_many` now means only more than eight copies or sixty-four children. If a copy was found before the limit, the answer is `unlisted_copies`, which is true and says more.
-  4. *Tags.* The spec's three kinds of read left one cost out. Telling two tags of the same length apart can read both, and a page can clone an element with a tag of 1,000,000 characters as cheaply as any other: 20,000 of them held the check for about 7 s, on `main` and on this branch's first build alike. So a thousand characters of a tag count as a read too. No ordinary tag has a thousand, so no count above changes.
+  4. *Tags.* The spec's three kinds of read left one cost out. Comparing two tags of the same length can read both, and looking for the hyphen of a custom element's tag reads one. A page can clone an element with a tag of 1,000,000 characters as cheaply as any other: 20,000 of them held the check for 6.8 to 6.9 s on `main`. So a hundred characters of a tag count as a read too. At a thousand, 990 ancestors that share a tag of 1,000,000 U+4E2D stayed under the limit and held the check for 7.5 to 7.6 s: that character's low byte is the hyphen's, so the browser's search stops at each one. No ordinary tag has a hundred characters, so no count above changes.
+  5. *When a class attribute is counted, and which.* The check asks for the attribute's length first, and for `classList` only if the reads are there. On a page with no doctype, asking for `classList` can split the names again, and in the first round it came before the count: a class list of 26,000,000 characters cost up to 0.7 s. (1) `getAttribute(node, "class")`. (2) `getAttributeNS(node, null, "class")`. **Chosen: 2,** the attribute that `classList` reads. (1) answers with the first attribute whose name reads `class`, in whatever namespace. With an empty one before each real one, it counted nothing: a page 16 deep that is refused at once held the check for 11.5 to 12.3 s, and its element was bound (`3b3fe5c8` with that one line changed, load 42).
 - **What now binds, and what is newly refused.**
-  - An element with no copies binds at any depth. What was a copy within sixteen ancestors is one at every depth, with the same limits of eight copies and sixty-four children. Within sixteen, nothing changes below the limit on reads: `main`'s check and this one gave the same verdict on each of 723,057 elements of random trees (compared once, with a script that isn't kept; it did tell two planted faults apart).
+  - An element with no copies binds at any depth. What was a copy within sixteen ancestors is one at every depth, with the same limits of eight copies and sixty-four children.
   - **An element that binds today can be refused,** when checking it takes more than 1,000,000 reads. That is the price of a limit that holds.
-  - An element more than 16 deep whose copies the check can't see, such as a repeat with no custom element around it, now binds as offered, as it already did nearer to `<body>`. A reviewed contract row is still the remedy.
+  - An element more than 16 deep whose copies the check can't see now binds as offered, as it already did nearer to `<body>`. The check doesn't see a repeat with no custom element around it, one with the same stable classes, or copies that are direct children of a shadow root, where `parentElement` ends (#492). That is as it was on `main`, and a reviewed contract row is still the remedy.
   - A heal's pick that is refused for the new reason takes another turn, as `too_many` does, and the model reads the reason's code, a fixed word.
 - **How it is walked.** The verdict stays one query in the utility world, through the engine's natives. The answer's length tells the cases apart: none binds, the element alone is `too_much_to_check`, two to eight are the copies, and nine are too many. The path is built by appending, the way down ends where nothing matches or at the ninth copy, the element's own class list is read once a level, and no list of children is copied whole.
-- **The measurement.** Made with the command below at `07923fde` and, for `main`, at `c80b2070`, on an Apple M4 Pro (12 cores) under macOS 27.2, with Playwright 1.63.0's headless shell. The Mac was busy with other work, so each time has the machine's load beside it (the one-minute average): the fastest and slowest of three calls. The reads are the check's own count.
+- **The measurement.** Made with the command below at `3b3fe5c8` and, for `main`, at `82949d39`, on an Apple M4 Pro (12 cores) under macOS 27.2, with Playwright 1.63.0's headless shell. The Mac was busy with other work, so each time has the machine's load beside it (the one-minute average): the fastest and slowest of three calls. The reads are the check's own count.
 
   | Page | `main` | Load | This branch | Reads | Load |
   |---|---|---|---|---|---|
-  | 17 plain divs | under 1 ms, refused, `too_many` | 63 | under 1 ms, binds | 17 | 68 |
-  | 40 plain divs | under 1 ms, refused, `too_many` | 63 | under 1 ms, binds | 40 | 68 |
-  | 400 plain divs | under 1 ms, refused, `too_many` | 63 | under 1 ms, binds | 400 | 68 |
-  | 40 deep, 8 like siblings a level, class lists of 160 characters | 1.8 to 2.7 ms, refused, `too_many` | 63 | 2.8 to 4.5 ms, binds | 50,272 | 68 |
-  | the same with 64 siblings a level | 14.2 to 17.6 ms, refused, `too_many` | 63 | 21.7 to 23.3 ms, binds | 401,896 | 68 |
-  | that page in a shadow root | 15.4 to 16.8 ms, refused, `too_many` | 63 | 19.5 to 22.3 ms, binds | 401,896 | 65 |
-  | 16 deep, 64 like siblings a level, the same lists | 14.5 to 18.9 ms, binds | 63 | 7.3 to 9.0 ms, binds | 154,576 | 65 |
-  | a chain of 50,000 | under 1 ms, refused, `too_many` | 63 | 15.1 to 19.7 ms, binds | 99,999 | 65 |
-  | one class list of 999,980 characters, its names all different | 44.2 to 58.5 ms, binds | 61 | 46.4 to 58.8 ms, binds | 999,993 | 65 |
-  | 4,000,000 comments in a sibling branch | 0.0 to 15.6 ms, binds | 61 | 0.0 to 12.1 ms, binds | 18 | 65 |
-  | 4,000,000 elements in a sibling branch | 322 to 591 ms, binds | 61 | 108 to 149 ms, refused, `too_much_to_check` | 1,000,001 | 65 |
-  | 20,000 tags of 1,000,000 characters in a sibling branch, unlike the element's at the end | 7.2 to 7.2 s, binds | 50 | 345 to 375 ms, refused, `too_much_to_check` | 1,000,016 | 63 |
-  | 16 deep, 64 like siblings a level, one class list of 1,000,000 characters (a-a-a-) on each | 23.1 to 24.2 s, binds | 33 | under 1 ms, refused, `too_much_to_check` | 1,000,003 | 63 |
+  | 17 plain divs | under 1 ms, refused, `too_many` | 30 | under 1 ms, binds | 17 | 37 |
+  | 40 plain divs | under 1 ms, refused, `too_many` | 30 | under 1 ms, binds | 40 | 37 |
+  | 400 plain divs | under 1 ms, refused, `too_many` | 30 | under 1 ms, binds | 400 | 37 |
+  | 40 deep, 8 like siblings a level, class lists of 160 characters | 1.7 to 2.8 ms, refused, `too_many` | 30 | 2.8 to 4.7 ms, binds | 50,272 | 37 |
+  | the same with 64 siblings a level | 14.5 to 16.4 ms, refused, `too_many` | 30 | 19.8 to 22.0 ms, binds | 401,896 | 40 |
+  | that page in a shadow root | 15.3 to 26.3 ms, refused, `too_many` | 30 | 20.1 to 29.7 ms, binds | 401,896 | 40 |
+  | 16 deep, 64 like siblings a level, the same lists | 14.7 to 15.9 ms, binds | 30 | 8.6 to 9.5 ms, binds | 154,576 | 40 |
+  | a chain of 50,000 | under 1 ms, refused, `too_many` | 34 | 16.1 to 40.5 ms, binds | 99,999 | 40 |
+  | one class list of 999,980 characters, its names all different | 43.2 to 58.0 ms, binds | 34 | 41.5 to 55.4 ms, binds | 999,993 | 40 |
+  | 4,000,000 comments in a sibling branch | 0.0 to 10.9 ms, binds | 34 | 0.0 to 12.2 ms, binds | 18 | 40 |
+  | 4,000,000 elements in a sibling branch | 329 to 596 ms, binds | 34 | 103 to 130 ms, refused, `too_much_to_check` | 1,000,001 | 40 |
+  | 4,000,000 siblings of the element's parent | 0.0 to 26.2 ms, refused, `too_many` | 30 | 0.0 to 34.8 ms, refused, `too_many` | 2 | 31 |
+  | 20,000 tags of 1,000,000 characters in a sibling branch, unlike the element's at the end | 6.8 to 6.9 s, binds | 36 | 33.6 to 34.3 ms, refused, `too_much_to_check` | 1,000,117 | 40 |
+  | 16 deep, 64 like siblings a level, one class list of 1,000,000 characters (a-a-a-) on each | 23.2 to 23.7 s, binds | 106 | under 1 ms, refused, `too_much_to_check` | 1,000,003 | 40 |
+  | that page, with an empty `class` in another namespace before each | 24.0 to 24.2 s, binds | 69 | under 1 ms, refused, `too_much_to_check` | 1,000,003 | 39 |
+  | 990 deep, one tag of 1,000,000 U+4E2D on each | 908 to 913 ms, refused, `too_many` | 66 | 751 to 753 ms, refused, `too_much_to_check` | 1,000,101 | 39 |
+  | no doctype, one class list of 26,000,000 characters | 1.2 to 2.4 s, binds | 65 | under 1 ms, refused, `too_much_to_check` | 26,000,006 | 38 |
+  | 3,000 deep, 64 like siblings a level, 1,000 attributes on each | 0.3 to 1.1 ms, refused, `too_many` | 65 | 120 to 187 ms, binds | 194,936 | 38 |
+  | the same with 10,000 attributes on each | 0.4 to 10.4 ms, refused, `too_many` | 66 | 1.1 to 2.1 s, binds | 194,936 | 30 |
 
-  On the six saved pages of `pilot_renderings`, none of the 581 elements takes more than 99 reads. Every page tried now ends within 0.4 s.
+  On the six saved pages of `pilot_renderings`, none of the 581 elements takes more than 99 reads. Every page of the table now ends within 0.8 s, except the one with 10,000 attributes on each element, which binds after 1.1 to 2.1 s (*Limits*). The first round's head, `30c22f68`, took 7.5 to 7.6 s for the 990 ancestors, which it bound, and up to 0.7 s for the page with no doctype (load 49).
 
   ```bash
   uv run python - <<'EOF'
@@ -1109,10 +1116,18 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
     const engine = (0, eval)(source);
     const counting = (0, eval)(source.replace("left -= count;", "left -= count; window.count(count);"));
     const make = (tag, names = "") => Object.assign(document.createElement(tag), { className: names });
-    // A span under `above` elements, the lowest a `low`, each the last of `like` like siblings.
-    window.deep = (above, { like = 1, names, low = "x-item", at = document.body } = {}) => {
+    // A span under `above` elements, the lowest a `low`, each the last of `like` like siblings,
+    // with an empty `class` in another namespace before its own if `decoy`, and `more` attributes.
+    window.deep = (above, { like = 1, names = "", tag = "div", low = "x-item", decoy, more = 0, at = document.body } = {}) => {
+      const kinds = [low, tag].map((each) => {
+        const kind = document.createElement(each);
+        if (decoy) kind.setAttributeNS("urn:decoy", "class", "");
+        if (names) kind.className = names;
+        for (let i = 0; i < more; i++) kind.setAttribute("a" + i, "");
+        return kind;
+      });
       for (; above > 0; above--, at = at.lastChild) {
-        const kind = make(above > 1 ? "div" : low, names);
+        const kind = kinds[above > 1 ? 1 : 0];
         for (let n = 0; n < like; n++) at.append(kind.cloneNode());
       }
       return at.appendChild(make("span"));
@@ -1140,6 +1155,7 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
       return [engine.queryAll(e, "copies").length, window.reads(e), Math.min(...ms), Math.max(...ms)];
     };
   }"""
+  QUIRKS = "no doctype, one class list of 26,000,000 characters"
   LISTS = "names: words(160)"
   SHADOW = "at: document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })"
   LONG = "((b) => { const [x, y] = ['x', 'y'].map((end) => document.createElement(b + end)); return beside(20000, [x, y], { tag: b + 'z' }); })('b'.repeat(999999))"
@@ -1155,8 +1171,14 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
       "one class list of 999,980 characters, its names all different": "beside(0, [], { first: words(999980) })",
       "4,000,000 comments in a sibling branch": "beside(4000000, [document.createComment('')])",
       "4,000,000 elements in a sibling branch": "beside(4000000, [document.createElement('b')])",
+      "4,000,000 siblings of the element's parent": "((e) => { for (let i = 0; i < 4000000; i++) e.parentElement.before(document.createElement('b')); return e; })(deep(2))",
       "20,000 tags of 1,000,000 characters in a sibling branch, unlike the element's at the end": LONG,
       "16 deep, 64 like siblings a level, one class list of 1,000,000 characters (a-a-a-) on each": "deep(16, { like: 64, names: 'a-'.repeat(500000) })",
+      "that page, with an empty `class` in another namespace before each": "deep(16, { like: 64, names: 'a-'.repeat(500000), decoy: true })",
+      "990 deep, one tag of 1,000,000 U+4E2D on each": "((tag) => deep(990, { tag, low: tag }))('\u4e2d'.repeat(1000000))",
+      QUIRKS: "beside(0, [], { first: words(26000000) })",
+      "3,000 deep, 64 like siblings a level, 1,000 attributes on each": "deep(3000, { like: 64, more: 1000 })",
+      "the same with 10,000 attributes on each": "deep(3000, { like: 64, more: 10000 })",
   }
 
 
@@ -1165,7 +1187,7 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
           for name, build in MADE.items():
               browser = await playwright.chromium.launch(chromium_sandbox=True)
               page = await browser.new_page()
-              await page.set_content("<!doctype html><body hidden></body>")
+              await page.set_content(("" if name == QUIRKS else "<!doctype html>") + "<body hidden></body>")
               await page.evaluate(HELP, SCRIPT)
               answer, reads, least, most = await page.evaluate(f"timed({build})")
               print(f"{name} | {answer} | {reads:,} | {least:.1f} to {most:.1f} ms | {os.getloadavg()[0]:.0f}", flush=True)
@@ -1183,15 +1205,34 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
   asyncio.run(main())
   EOF
   ```
-- **Red.** With the tests alone, at `53462333`: `uv run pytest packages/runner/tests/test_deep_targets.py` failed 4 of its 9 tests, at 17 and at 40: explore's on "click did not run: the page repeats this element too often to tell its copies apart", and heal's on `inconclusive` for `drift_consistent`. At 16 all pass, so only the depth made the difference. `uv run pytest packages/runner/tests/test_binding.py` failed 15 of its 133, and `uv run pytest packages/runner/tests/test_reasons.py` 1 of its 78, on `KeyError: 'too_much_to_check'`. The counted pages read 1,500,019 (a branch), 176,400,912 (class lists) and 1,200,024 (tags), where the tests allow 1,000,010. The fourth, 1,500,000 siblings, is a pin: `main` reads few of them, and only a copy of the whole list would fail.
-- **Green.** With the change, the same commands passed 9 of 9, 133 of 133 and 78 of 78.
+- **Red, first round.** With the tests alone, at `53462333`: `uv run pytest packages/runner/tests/test_deep_targets.py` failed 4 of its 9 tests, at 17 and at 40: explore's on "click did not run: the page repeats this element too often to tell its copies apart", and heal's on `inconclusive` for `drift_consistent`. At 16 all pass, so only the depth made the difference. `uv run pytest packages/runner/tests/test_binding.py` failed 15 of its 133, and `uv run pytest packages/runner/tests/test_reasons.py` 1 of its 78, on `KeyError: 'too_much_to_check'`. The counted pages read 1,500,019 (a branch), 176,400,912 (class lists) and 1,200,024 (tags), where the tests allow 1,000,010. The fourth, 1,500,000 siblings, is a pin: `main` reads few of them, and only a copy of the whole list would fail.
+- **Red, second round.** With the tests alone, at `bff45c9d`, `uv run pytest packages/runner/tests/test_binding.py` failed 6 of its 136. `test_with_no_doctype_a_class_list_past_the_limit_is_never_asked_for` read 1,200,006, where only 6 come before the class list. The counted page of long tags, now 800 characters each and counted by the hundred, read 1,800,038. The other four failed because the test's counter now counts a class list each time it is asked for, and the check asked twice. `test_a_custom_element_beside_one_of_another_class_is_a_copy_itself` passed: it holds a branch of the walk that no test held (the code review's note), and its red is in the table of faults.
+- **Green.** With the changes, `test_binding.py` passed 136 of 136, `test_deep_targets.py` 9 of 9 and `test_reasons.py` 78 of 78.
 - **An older test's page changed.** `test_detector_ancestor_limit_is_a_refusal` expected `too_many` 18 deep, on a page that now binds. It is now `test_detector_read_limit_is_a_refusal`, with one assertion as before: a page 18 deep whose class lists come to more than 1,000,000 characters, expected `too_much_to_check`.
-- **Planted faults.** Each was planted alone in a scratch copy of `3ce32ae3`, and the 76 tests of `test_binding.py` that ask the check were run. Without a fault, the copy passes. In the table:
+- **Planted faults.** Each was planted alone in a scratch copy, and the tests of `test_binding.py` that ask the check were run. Without a fault, each copy passes. In the tables:
   - *every depth* is `test_copies_and_children_have_the_same_limits_at_every_depth`;
   - *at the limit*, *one past it* and *a copy first* are cases of `test_past_a_million_reads_the_check_says_so_unless_it_found_a_copy`;
   - *a read* is `test_a_read_is_an_ancestor_a_child_or_a_character_of_a_class_list`;
-  - *counted work* is `test_the_costliest_pages_make_the_check_read_no_more_than_its_limit`;
-  - the *18-deep* test is `test_detector_read_limit_is_a_refusal`.
+  - *counted work* is `test_the_costliest_pages_make_the_check_read_no_more_than_its_limit`, whose *hidden class lists* each follow an empty `class` in another namespace;
+  - the *18-deep* test is `test_detector_read_limit_is_a_refusal`;
+  - *no doctype* is `test_with_no_doctype_a_class_list_past_the_limit_is_never_asked_for`;
+  - *a copy itself* is `test_a_custom_element_beside_one_of_another_class_is_a_copy_itself`.
+
+  In the lines that the second round changed, or that its tests first hold, at `3b3fe5c8`, with 79 tests:
+
+  | Fault | What turned red |
+  |---|---|
+  | The class list asked for before it is counted, as in the first round | *no doctype*, *a read*, and *counted work* on a branch, on class lists, on hidden class lists and on tags |
+  | The class attribute counted with `getAttribute(node, "class")` | *counted work* on hidden class lists |
+  | Class lists not counted | the *18-deep* test, *one past it*, *no doctype*, and *counted work* on a branch, on class lists, on hidden class lists and on tags |
+  | A class list counted as one read | the *18-deep* test, *one past it*, *no doctype*, and *counted work* on class lists, on hidden class lists and on tags |
+  | A class list counted after it is split into names | *no doctype*, and *counted work* on class lists and on hidden class lists |
+  | The element's own class list read for each sibling | *a read* |
+  | A read for each thousand characters of a tag, as in the first round | *counted work* on tags |
+  | A tag's length not counted | *counted work* on tags |
+  | A sibling of the element walked as the branches farther up are, so that it isn't found itself | *a copy itself* |
+
+  In the other lines, which the second round left as they were, at `3ce32ae3`, with that commit's 76 tests:
 
   | Fault | What turned red |
   |---|---|
@@ -1207,11 +1248,6 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
   | Elements in a branch not counted | *one past it*, and *counted work* on a branch and on tags |
   | Siblings on the way up not counted | *one past it* |
   | Ancestors not counted | *one past it*, and *counted work* on tags |
-  | Class lists not counted | the *18-deep* test, *one past it*, and *counted work* on a branch, on class lists and on tags |
-  | A class list counted as one read | the *18-deep* test, *one past it*, and *counted work* on class lists and on tags |
-  | A class list counted after it is split into names | *counted work* on class lists |
-  | The element's own class list read for each sibling | *a read* |
-  | A tag's length not counted | *counted work* on tags |
   | A list of children copied whole for the answer | *counted work* on siblings |
   | The same on the way down | *counted work* on a branch and on tags |
   | The same on the way up | *a read*, and *counted work* on siblings |
@@ -1223,7 +1259,10 @@ This changes "Detection is a bounded refusal trigger for unlisted uses" in the 2
 
   Two parts of *How it is walked* have no test, because leaving them out costs time and no reads: that the way down ends where nothing matches, and that the path is built by appending.
 - **Limits.**
-  - Text and comments beside an element aren't counted: the browser skips them itself. 4,000,000 comments cost 16 ms at most.
+  - *What isn't counted.* Three things the page chooses:
+    - Text and comments beside an element, which the browser passes over.
+    - How many children a parent has, which the browser counts when the check asks. That is why 4,000,000 of them cost a little time and two reads. It passes over each once, as it does the text and comments, so this work ends with the page.
+    - The number of attributes on an element, which finding its class attribute goes through. Cloned elements share their attributes, so a page can have many cheaply, and this work has no limit of its own: 192,000 like siblings on 3,000 levels cost 0.1 to 0.2 s with 1,000 attributes each, and 1.1 to 2.1 s with 10,000. `main` goes through them on sixteen levels at most, so on a page like that it is faster than this check. Only the callers' time limit helps then: explore and heal stop waiting, and nothing is bound.
   - The limit is on one check. Each use of a meaning with no contract makes one.
   - `too_many` can still be untrue for sixty-four children, which needn't be copies. It was so before, and #483 is about it.
   - The generator's own sixteen ancestors (`_ANCESTORS_TRIED`) stay. They limit which scopes are tried and refuse nothing by themselves, so an element that only something farther up tells apart still gets "no locator of the grammar finds the li element alone", which is true.
