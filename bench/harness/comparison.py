@@ -140,9 +140,9 @@ def compared(files: Sequence[File]) -> str:
         ),
         results_table.RESULTS,
         _table(("Configuration", "Its overlay sets", *titles), map(_figures, files)),
+        results_table.DEFINITIONS,
         f"### What each configuration ran\n{ran}",
         f"### How the intervals were computed\n{_list(_hows(files))}",
-        results_table.DEFINITIONS,
         results_table.VERIFIED,
         _judged(held["verified"]),
     ]

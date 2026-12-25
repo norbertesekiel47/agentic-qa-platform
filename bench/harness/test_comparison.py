@@ -119,7 +119,8 @@ ONCE = r"0\.03 USD over 3 attempts"
 WILSON = r"Wilson score\, two\-sided\, 95\%"
 COUNTED = r"A plain count\, so it has no interval"
 MODEL = r"claude\-x (anthropic), effort none, fallback none"
-# The whole outline, so a changed word or a lost blank line shows.
+# The whole outline, so a changed word or a lost blank line shows. A table stands between
+# the definitions and the intervals, since Markdown makes one list of two in a row.
 WHOLE = rf"""# Benchmark comparison: development split
 
 Written by `bench/harness/comparison.py` from the results files in this command, as Git has them. Don't edit this file by hand.
@@ -143,6 +144,8 @@ Every run was made at commit {COMMIT}. Each figure is over every app in the file
 | baseline | nothing | {RATED} | {RATED} | 0 of 2 | {RATED} | {RATED} | 0 of 2 | {ONCE}\, 0\.01 to 0\.05 USD |
 | tree\-only | heal\.perception: tree\_only | 7 of 5 \(12\.3\%\)\, 6\.2\% to 79\.2\% | {RATED} | 0 of 2 | not measured\: There was no harmless change to repair | {RATED} | 0 of 2 | {ONCE} |
 
+{DEFINITIONS}
+
 ### What each configuration ran
 | Configuration | Perception | Models | File |
 |---|---|---|---|
@@ -157,8 +160,6 @@ Every run was made at commit {COMMIT}. Each figure is over every app in the file
 - False alarms on the clean app: {WILSON}
 - Problems reported by other specs: {COUNTED}
 - Median model cost of a repair attempt: percentile bootstrap of the median\, two\-sided\, 95\%\, 10000 resamples\, seed 374; Every attempt cost the same\, so there is no interval
-
-{DEFINITIONS}
 
 {VERIFIED}
 
