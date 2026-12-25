@@ -169,7 +169,7 @@ def _figures(file: File) -> list[str]:
     sets = "; ".join(f"{_text(key)}: {_text(value)}" for key, value in values)
     total = file.held["figures"]["total"]
     cells = (_cell(total[key]) for _, key in PER_APP)
-    return [_text(file.overlay or "baseline"), sets or "nothing", *cells]
+    return [_text(file.overlay) or "baseline", sets or "nothing", *cells]
 
 
 def _hows(files: Sequence[File]) -> Iterator[str]:
@@ -182,7 +182,7 @@ def _hows(files: Sequence[File]) -> Iterator[str]:
 def _ran(file: File) -> list[str]:
     runs = file.held["runs"]
     return [
-        _text(file.overlay or "baseline"),
+        _text(file.overlay) or "baseline",
         _by_app(runs, lambda run: _text(run["perception"])),
         _by_app(runs, lambda run: "; ".join(_named(*m) for m in run["models"].items())),
         f"`{Path(file.place).name}`",

@@ -198,6 +198,13 @@ class TableTests(ComparisonTestCase):
         # In the other order, and at a later commit, which has the table itself.
         self.assertEqual(self.table(ours, theirs), text)
 
+    def test_the_ablations_stand_by_name_in_whatever_order_they_are_typed(self) -> None:
+        names = (None, "healer-opus", "tree-only")
+        base, opus, tree = (self.put(dev(name)) for name in names)
+        text = self.table(tree, base, opus)
+        self.assertIn(f"comparison.py {base} {opus} {tree}\n", text)
+        self.assertEqual(self.table(opus, tree, base), text)
+
     def test_each_figure_is_the_one_in_the_files_own_markdown(self) -> None:
         held = dev()
         for number, (_, key) in enumerate(PER_APP, 10):
@@ -328,6 +335,15 @@ class RefusalTests(ComparisonTestCase):
             with self.subTest(path):
                 place = self.put(held)
                 self.refuses(f"{place}: not a results file", place)
+
+    def test_an_overlays_name_that_is_no_string(self) -> None:
+        """A 0 gives the file a name of the right shape, and is as false as no name."""
+        base, held = self.put(dev()), dev("tree-only")
+        held["overlay"]["name"] = 0
+        place = self.put(held)
+        for places in ((place,), (base, place)):
+            with self.subTest(len(places)):
+                self.refuses(f"{place}: not a results file", *places)
 
     def test_an_error_that_is_not_our_own_shows_its_types_name_alone(self) -> None:
         place = self.put(dev())
