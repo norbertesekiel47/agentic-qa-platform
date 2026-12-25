@@ -134,5 +134,6 @@ TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, an
 - **Consequences:**
   - The step needs a runner with `/etc/apt/apt-mirrors.txt`. Without that file, as a `CI_RUNNER` switch may bring, a slow or failed fetch fails the step.
   - A renamed package would trip the step on every run. The warning shows it.
+  - A runner image that already has `fonts-wqy-zenhei` makes the step a silent no-op: apt downloads nothing and exits 0, so the mirror goes untested and nothing warns. The step's log then calls the package "already the newest version", and a slow mirror is bounded only by the install's 3 minutes.
   - When the second mirror is slow too, the shard fails after 3 minutes with the step's name, and needs a re-run.
   - The step can go once [actions/runner-images#14823](https://github.com/actions/runner-images/issues/14823), this same case, is fixed.
