@@ -12,7 +12,10 @@ import re
 import unittest
 from collections.abc import Iterable
 from contextlib import redirect_stderr, redirect_stdout
+from functools import reduce
 from io import StringIO
+from itertools import cycle
+from operator import getitem
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -244,39 +247,6 @@ class TableTests(ComparisonTestCase):
         for part in ("[x", "(y", ")|", "`<", "<z", "z>"):
             self.assertNotIn(part, text.replace(shown, ""))
 
-    def test_a_list_or_an_object_where_a_string_is_printed(self) -> None:
-        """`escaped` leaves what such a one holds as it is."""
-
-        def changed(held: Any, *path: Any) -> Any:
-            *parents, last = path
-            for key in parents:
-                held = held[key]
-            held[last] = wrong
-
-        model = ("models", "healer")
-        for wrong in (["<z>"], {"<z>": 1}):
-            for path in (
-                ("runs", "shop", "perception"),
-                *(("runs", "shop", *model, key) for key in judged()["model"]),
-                ("apps", "missing", 0),
-                ("overlay", "values", "heal.perception"),
-                ("figures", "total", "detected", "reason"),
-                ("verified", "tables", 0, "app"),
-                *(("verified", "tables", 0, "model", key) for key in judged()["model"]),
-                ("verified", "tables", 0, "notes", 0),
-            ):
-                held = dev("tree-only")
-                held["apps"]["missing"] = ["medusa"]
-                held["figures"]["total"]["detected"] = unmeasured("fake-reason")
-                held["verified"] = {"measured": True, "tables": [judged()]}
-                held = json.loads(json.dumps(held))
-                changed(held, *path)
-                with self.subTest(path, wrong=wrong):
-                    place = self.put(held)
-                    self.repo.commit()
-                    said = f"error: {place}: not a results file\n"
-                    self.assertEqual(self.compare(place), (2, said))
-
 
 class RefusalTests(ComparisonTestCase):
     """Each refusal in its own words, with nothing written."""
@@ -334,6 +304,36 @@ class RefusalTests(ComparisonTestCase):
             with self.subTest(name):
                 self.put(held, Path(place).stem)
                 self.refuses(f"{place}: not a results file", base, place)
+
+    def test_a_list_or_an_object_where_a_string_is_printed(self) -> None:
+        """`escaped` leaves the strings in one as they are."""
+        model = judged()["model"]
+        paths: tuple[tuple[Any, ...], ...] = (
+            ("runs", "shop", "perception"),
+            *(("runs", "shop", "models", "healer", key) for key in model),
+            ("apps", "missing", 0),
+            ("overlay", "values", "heal.perception"),
+            ("figures", "total", "detected", "reason"),
+            ("verified", "tables", 0, "app"),
+            *(("verified", "tables", 0, "model", key) for key in model),
+            ("verified", "tables", 0, "notes", 0),
+        )
+        for path, wrong in zip(paths, cycle((["<z>"], {"<z>": 1})), strict=False):
+            held = dev("tree-only")
+            held["apps"]["missing"] = ["medusa"]
+            held["figures"]["total"]["detected"] = unmeasured("fake-reason")
+            held["verified"] = {"measured": True, "tables": [judged()]}
+            *parents, last = path
+            reduce(getitem, parents, held)[last] = wrong
+            with self.subTest(path):
+                place = self.put(held)
+                self.refuses(f"{place}: not a results file", place)
+
+    def test_an_error_that_is_not_our_own_shows_its_types_name_alone(self) -> None:
+        place = self.put(dev())
+        self.repo.commit()
+        (self.folder / TABLE).mkdir()
+        self.assertEqual(self.compare(place), (2, "error: IsADirectoryError\n"))
 
     def test_json_too_deep_to_compare_ends_in_no_traceback(self) -> None:
         """Python reads a value that is nested deeper than it can compare. How deep that

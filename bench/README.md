@@ -623,7 +623,7 @@ uv run python bench/harness/comparison.py bench/results/<name>.json [bench/resul
 9. a `commit` other than the baseline's, in full;
 10. a `manifest`, `apps` or an app's `hashes` other than the baseline's.
 
-The files are read in the order typed, and the first that one of 1 to 6 refuses ends the command.
+The files are read in the order typed, and the first that one of 1 to 6 refuses ends the command. An option that the command doesn't have is exit 2 too, in `argparse`'s own words, which repeat it.
 
 **What it can't see.**
 - **A results file that was edited by hand and then committed.** Nothing is judged against the reports again: `write` did that once.
