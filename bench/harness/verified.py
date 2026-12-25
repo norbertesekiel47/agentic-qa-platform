@@ -19,7 +19,7 @@ import shutil
 import signal
 import sys
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -49,12 +49,12 @@ from aqa_runner.verification import Verifying
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from machine import ReadMachine, read_machine
-from manifest import VIOLATED, Case
+from manifest import Case
 from metrics import CleanRun
 from pilot import FAILURES, ReadSource, Source
 from pilot_inputs import UnusableSecretError
 from pydantic import BaseModel
-from roster import Roster, Twin
+from roster import Roster
 from run import (
     StoppedError,
     _amount,
@@ -383,77 +383,14 @@ class Run:
 
 
 def select(root: Path, app: str, listed: Roster, overlay: str | None) -> Selection:
-    """`app`'s twins, each with the dev cases that `listed` has for it, once they obey the
-    twin rule, and the project with the overlay of that name laid over its config."""
-    twins = [twin for twin in listed.twin_specs if twin.app == app]
-    if not twins:
-        raise ValueError(f"{app}: no twin in the roster")
-    # The dev split's cases come from here alone.
-    whole = run_inputs.select(root, app, "dev", (), ())
-    refuse_twins(app, twins, whole.model_checked, manifest.load(root).cases)
-    specs = whole.model_checked
-    rows = {
-        case.id: tuple(row for row in case.expected if row.spec in specs)
-        for case in whole.cases
-    }
-    project, laid = whole.project, None
-    if overlay is not None:
-        laid = overlays.read(root, overlay)
-        config = overlays.laid(project.config, laid, whole.split, "verified")
-        project = replace(project, config=config)
-    return replace(
-        whole,
-        project=project,
-        cases=tuple(
-            replace(case, expected=rows[case.id])
-            for case in whole.cases
-            if rows[case.id]
-        ),
-        specs=specs,
-        model_checked=(),
-        overlay=laid,
-    )
-
-
-def refuse_twins(
-    app: str,
-    twins: Sequence[Twin],
-    modelled: Collection[str],
-    cases: Mapping[str, Case],
-) -> None:
-    """Refuse `app`'s `twins` unless each is a spec that a model checks and runs under
-    its own dev bugs alone, where it finds a violation (ADR-0022's 2026-12-23 amendment).
-    `cases` is the whole manifest, so that a twin under a case of the test split is
-    refused too."""
-    names = {twin.id for twin in twins}
-    rows = [
-        (case, row)
-        for case in cases.values()
-        for row in case.expected
-        if case.app == app and row.spec in names
-    ]
-    listed = {f"{case_id} with {twin.id}" for twin in twins for case_id in twin.cases}
-    found = {f"{case.id} with {row.spec}" for case, row in rows}
-    for differ, what in (
-        (
-            names ^ set(modelled),
-            "the roster's twins have to be its visual: model specs, and these differ",
-        ),
-        (
-            listed ^ found,
-            "a twin's cases in the manifest have to be the roster's, and these differ",
-        ),
-        (
-            {case.id for case, _ in rows if (case.kind, case.split) != ("bug", "dev")},
-            "a twin runs only under a dev bug, and these cases aren't one",
-        ),
-        (
-            {f"{case.id} with {r.spec}" for case, r in rows if r.verdict != VIOLATED},
-            "a twin's row has to be expectation_violated, and these aren't",
-        ),
-    ):
-        if differ:
-            raise ValueError(f"{app}: {what}: {', '.join(sorted(differ))}")
+    """`app`'s twins with their cases (`run_inputs.select_twins`), and the project with
+    the overlay of that name laid over its config."""
+    chosen = run_inputs.select_twins(root, app, listed)
+    if overlay is None:
+        return chosen
+    laid, project = overlays.read(root, overlay), chosen.project
+    config = overlays.laid(project.config, laid, chosen.split, "verified")
+    return replace(chosen, project=replace(project, config=config), overlay=laid)
 
 
 def _prepare(args: argparse.Namespace, tools: Tools, key: str) -> Run:
