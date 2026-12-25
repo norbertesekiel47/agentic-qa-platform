@@ -144,12 +144,17 @@ _TEXT_LENGTH = 1024
 
 # One element's facts, as a function of it. A link's href is kept only while it
 # can be a stable path (`_stable_path`), never cut to the bound, so a long one,
-# such as a tracking URL, costs no other fact.
+# such as a tracking URL, costs no other fact, and a label's `for` only while it
+# is a string that the facts can hold.
 _NODE_FACTS = f"""(node) => {{
     const path = () => {{
         const href = node.localName === "a" ? node.getAttribute("href") : null;
         return href !== null && href.length <= {_TEXT_LENGTH} && /^\\/(?!\\/)[^?#]*$/.test(href)
             ? href : null;
+    }};
+    const labelled = () => {{
+        const id = node.localName === "label" ? node.getAttribute("for") : null;
+        return id !== null && id.length <= {_TEXT_LENGTH} && id.isWellFormed() ? id : null;
     }};
     return {{
         tag: node.localName,
@@ -157,6 +162,7 @@ _NODE_FACTS = f"""(node) => {{
         classes: [...node.classList],
         name: node.getAttribute("name"),
         type: node.getAttribute("type"),
+        label_for: labelled(),
         href: path(),
     }};
 }}"""
@@ -195,6 +201,7 @@ class _Node(TypedDict):
     classes: Annotated[list[_Text], Field(max_length=256)]
     name: _Text | None
     type: _Text | None
+    label_for: _Text | None
     href: _Text | None
 
 
@@ -471,8 +478,8 @@ def _quotable(name: str | None) -> bool:
 
 def _structures(node: _Node) -> list[str]:
     """CSS for `node` alone, most particular first: its custom-element tag, a
-    stable attribute (a link's stable path among them), each of its first
-    stable classes, then its tag. Never positional. A `name` that is `_quotable`
+    stable attribute (a link's stable path and a label's `for` among them), each
+    of its first stable classes, then its tag. Never positional. A `name` that is `_quotable`
     is written in quotes, `input[name="billing_address.city"]`; one that is
     neither that nor `stable` is left out, never escaped or cut."""
     tag = node["tag"]
@@ -485,6 +492,8 @@ def _structures(node: _Node) -> list[str]:
         parts.append(f'{tag}[name="{node["name"]}"]')
     if stable(node["type"]):
         parts.append(f"{tag}[type={node['type']}]")
+    if stable(node["label_for"]):
+        parts.append(f"{tag}[for={node['label_for']}]")
     if tag == "a" and _stable_path(node["href"]):
         parts.append(f'a[href="{node["href"]}"]')
     classes = [name for name in node["classes"] if stable(name)]
