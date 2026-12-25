@@ -47,7 +47,7 @@ from itertools import chain
 from typing import Annotated, NotRequired, TypedDict, cast
 from urllib.parse import urldefrag, urlsplit
 
-from playwright.async_api import CDPSession, Error, Page, Route
+from playwright.async_api import CDPSession, Error, Frame, Page, Route
 from pydantic import AfterValidator, Base64Bytes, TypeAdapter, ValidationError
 
 from aqa_runner import ocr
@@ -141,14 +141,17 @@ _SHADOW = re.compile(r'<template shadowmode="(?:open|closed)"')
 # with a `contenteditable` attribute are the snapshot's, in order, and gives
 # each field its value or its checked state and each option its chosen
 # state; walks again, without choosing, since a choice can copy an option's
-# content; hides each frame it can't reach; empties each such element and
-# every editing host; checks each option's chosen state, and that no select
-# shows a copy of an editable option; and scrolls to the live page's place.
-# Null when they don't match; otherwise the values of the fields and the
-# text left.
+# content; marks each frame whose document it walks, for DRAWN, and hides
+# each it can't reach; empties each such element and every editing host;
+# checks each option's chosen state, and that no select shows a copy of an
+# editable option; and scrolls to the live page's place. Null when they don't
+# match, or a document is still loading; otherwise the values of the fields and
+# the text left.
 RESTORE = """({plan, scroll}) => {
     const fields = [], texts = [], emptied = [], chosen = [], copies = [];
     const walk = (document, plan, choosing) => {
+        // The rest of it would come after the walk.
+        if (document.readyState !== "complete") return false;
         const kinds = [], inputs = [], frames = [], options = [];
         let selects = 0;
         // `owner`: the kind of an option in `node`, as `_plan` gives it.
@@ -216,9 +219,12 @@ RESTORE = """({plan, scroll}) => {
         fields.push(...inputs);
         return frames.every((frame, i) => {
             const inner = frame.contentDocument;
+            frame.walked = inner !== null;
             if (inner) return walk(inner, plan ? plan.frames[i] : null, choosing);
             // On an opaque origin (sandboxed): nothing in it can be checked
-            // or emptied, so it isn't shown.
+            // or emptied, so it isn't shown, by a transition of the page's
+            // either.
+            frame.style.setProperty("transition", "none", "important");
             frame.style.setProperty("visibility", "hidden", "important");
             return true;
         });
@@ -249,6 +255,26 @@ RESTORE = """({plan, scroll}) => {
 # Empties the fields RESTORE listed at these places, in the render.
 DROP = """(dropped) => {
     for (const place of dropped) renderedFields[place].value = "";
+}"""
+
+# Whether the picture draws a frame's element, in a document that it draws or
+# not (`around`): null when it does and RESTORE didn't walk the frame's own
+# document. The picture has each animation at its end, or off when it is
+# endless, so they are put there first. An SVG's own animations go on, so an
+# unwalked frame that isn't drawn now is kept so.
+DRAWN = """(owner, around) => {
+    for (let node = owner; node; node = node.assignedSlot ?? node.parentNode ?? node.host) {
+        for (const animation of node.getAnimations()) {
+            if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
+            else animation.cancel();
+        }
+    }
+    const drawn = around && owner.checkVisibility({visibilityProperty: true});
+    if (owner.walked === true) return drawn;
+    if (drawn) return null;
+    owner.style.setProperty("transition", "none", "important");
+    owner.style.setProperty("visibility", "hidden", "important");
+    return false;
 }"""
 
 _CAPTURED = object()
@@ -912,6 +938,7 @@ async def _render(
                 "the snapshot's fields, frames, options and editable elements "
                 "don't match its render's"
             )
+        await _require_walked(page)
         # What the render's parser and fields made of the scrubbed text: text
         # an element splits, which its text joins, or a newline a text field
         # takes out, can join a value. A NUL it drops is a gap, which the
@@ -954,6 +981,22 @@ async def _render(
         return png
     finally:
         await context.close()
+
+
+async def _require_walked(page: Page) -> None:
+    """Withholds the picture of a render that draws a document RESTORE didn't
+    walk, whatever element holds it: the browser lists every document's frame,
+    each after the one around it. (`child_frames` lists frames that are gone
+    too.)"""
+    drawn: dict[Frame | None, bool] = {page.main_frame: True}
+    for frame in page.frames[1:]:
+        owner = await frame.frame_element()
+        shown = await owner.evaluate(DRAWN, drawn[frame.parent_frame])
+        if shown is None:
+            raise ScreenshotWithheldError(
+                "the render shows a document that wasn't scrubbed"
+            )
+        drawn[frame] = shown
 
 
 async def _answer(parts: _Parts, route: Route) -> None:
