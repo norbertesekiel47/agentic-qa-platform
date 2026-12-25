@@ -4,25 +4,34 @@ refused, a row inside the named one is another row, depth alone refuses none,
 running out of tries leaves nothing half scoped, and the pages on which a
 replay can still press another row's button. Real Chromium and no provider."""
 
+import re
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Final
 
 import pytest
 from aqa_core.compiled import Locator, Target
+from aqa_core.config import ProjectConfig
 from aqa_core.schema import Contract
 from aqa_runner import locator_generation
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.locator_generation import LocatorError
 from aqa_runner.locators import Resolved, resolve_every
 
+from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests.pilot_pages import in_session, put
 from packages.runner.tests.row_fixtures import (
     BASIL,
     BUTTON,
     ICON,
+    NOT_ALONE,
     THYME,
     WATER,
     page,
+    presses,
+    replayed,
     row,
+    script,
 )
 from packages.runner.tests.test_row_text import (
     ALICES,
@@ -48,61 +57,250 @@ def of(who: str) -> str:
     return f'<button class="icon" data-who="{who}">{ICON}</button>'
 
 
-def flat(name: str, control: str, *orders: tuple[str, str]) -> str:
-    """The page's list, of `orders`, each a name and a state: the markup `name`,
-    then `control`, neither inside the other."""
-    listed = "".join(
-        (name + control).replace("NAME", who).replace("STATE", state)
-        for who, state in orders or (("Alice", "pending"), ("Bob", "shipped"))
+# Says whose button was pressed, wherever it is on the page, and then what the
+# run's one check reads, so a run that pressed any button here passes.
+TELLS: Final = f"""<script>
+    document.addEventListener("click", (event) => {{
+        const pressed = event.target.closest("[data-who]");
+        if (pressed === null) return;
+        event.stopPropagation();
+        document.querySelector("#watered").textContent = "{BASIL} watered";
+        fetch(`/did/${{pressed.dataset.who}}`);
+    }}, true);
+</script>"""
+
+# What the spec says; the page explore sees, and whose button is used on it; a
+# later page, and whose button a strict replay would press there, or presses.
+type Later = tuple[str, str, str, str, str]
+
+
+def pressed_later(tmp_path: Path, says: str, first: str, whose: str, later: str) -> str:
+    """Whose button a strict replay presses on the page `later`, in a run that
+    passes, by the locators explore writes for the button of `whose` on `first`,
+    or explore's words when it writes none."""
+    nth = re.findall('data-who="([^"]*)"', first).index(whose)
+    try:
+        locators = generated(first, nth, (says,))
+    except LocatorError as error:
+        return str(error)
+    compiled = script(
+        locators=[each.model_dump(mode="json", exclude_none=True) for each in locators]
     )
-    return listed.replace("BUTTON", BUTTON)
+    with fx.serving_app() as app:
+        run = replayed(
+            app, tmp_path, compiled, later + TELLS, ProjectConfig(), steps=(says,)
+        )
+    assert run.result.outcome == "passed"
+    [pressed] = presses(app.seen)
+    return pressed
+
+
+def orders(listed: Callable[[str, str], str]) -> Later:
+    """The page `listed` makes of the state of Alice's order and of Bob's, and
+    later the same with the two states turned round."""
+    first, later = listed("pending", "shipped"), listed("shipped", "pending")
+    return ALICES, first, "alice", later, "bob"
+
+
+def flat(name: str, control: str, *states: str) -> str:
+    """The markup `name`, then `control`, for each order's state, neither inside
+    the other. BUTTON is the order's button, and OPEN one more for its name."""
+    listed = ""
+    for who, state in zip(("Alice", "Bob", "Cid"), states, strict=False):
+        markup = (name + control).replace("NAME", who).replace("STATE", state)
+        markup = markup.replace("BUTTON", of(who.lower()))
+        listed += markup.replace("OPEN", of(f"{who.lower()}-more"))
+    return listed
+
+
+def under(head: str, line: str, **groups: tuple[str, ...]) -> str:
+    """Each group's `head`, then a `line` for each of its things, or one that
+    says there is none, all beside each other. A group's buttons are numbered."""
+    listed = ""
+    for group, things in groups.items():
+        listed += head.replace("NAME", group.replace("_", " "))
+        listed = listed.replace("OPEN", of(f"{group}-more"))
+        for number, thing in enumerate(things, 1):
+            button = of(f"{group}-{number}")
+            listed += line.replace("THING", thing).replace("BUTTON", button)
+        if not things:
+            listed += line.replace("THING", "None yet").replace("BUTTON", "")
+    return listed
+
+
+def owed(head: str, line: str, around: str, *people: str) -> Later:
+    """The orders of `people`, under each one's `head`: Alice has two, the first
+    pending, and the others none. Later her two are shipped, and Bob has one."""
+
+    def listed(alices: tuple[str, ...], bobs: tuple[str, ...]) -> str:
+        groups = dict.fromkeys(people, ()) | {"Alice": alices, "Bob": bobs}
+        return page(under(head, line, **groups), around=around)
+
+    first = listed(("pending", "shipped"), ())
+    return (
+        ALICES,
+        first,
+        "Alice-1",
+        listed(("shipped", "shipped"), ("pending",)),
+        "Bob-1",
+    )
+
+
+def styled(pending: str, shipped: str) -> Later:
+    """A grid of cells, whose buttons have the classes `pending` or `shipped`."""
+
+    def listed(*states: str) -> str:
+        cells = flat(CELL.format("NAME"), CELL.format("STATE BUTTON"), *states)
+        for state, classes in (("pending", pending), ("shipped", shipped)):
+            plain = f'{state} <button class="icon"'
+            cells = cells.replace(plain, f'{state} <button class="{classes}"')
+        return page(around=f'<div class="grid">{cells}</div>')
+
+    return orders(lambda alices, bobs: listed(alices, bobs, "shipped"))
+
+
+def described(alices: str, bobs: str) -> str:
+    """The page, a name beside its state, and one button, a pending order's."""
+
+    def order(who: str, state: str) -> str:
+        button = of(who.lower()) if state == "pending" else ""
+        return f"<dt>{who}</dt><dd>{state} {button}</dd>"
+
+    first = order("Alice", alices) + order("Bob", bobs)
+    return page(around=f"<dl>{first}</dl><ul>{row('Cid', button=of('cid'))}</ul>")
 
 
 CELL: Final = '<div class="cell">{}</div>'
+TERM, SAID = "<dt>NAME</dt>", "<dd>STATE BUTTON</dd>"
+HEADING, NOTE = "<h3>NAME</h3>", "<p>STATE BUTTON</p>"
+GROUP: Final = '<tr class="group"><td>NAME</td><td>OPEN</td></tr>'
+HEAD, LINE = "<tr><th>NAME</th></tr>", "<tr><td>THING</td><td>BUTTON</td></tr>"
+MANY: Final = " ".join(f"size-{letter}" for letter in "abcdefghijklmnop")
 # Lists of ours in which an order's name is beside the box its button is in,
 # and not around it, so nothing on the page says which button is whose.
-FLAT: Final = {
-    "a-term-and-its-description": page(
-        around=f"<dl>{flat('<dt>NAME</dt>', '<dd>STATE BUTTON</dd>')}</dl>"
+FLAT: Final[dict[str, Later]] = {
+    "a-term-and-its-description": orders(
+        lambda *states: page(around=f"<dl>{flat(TERM, SAID, *states)}</dl>")
     ),
-    "two-table-rows-to-an-order": page(
-        flat("<tr><td>NAME</td></tr>", "<tr><td>STATE BUTTON</td></tr>"), around=TABLE
-    ),
-    "a-grid-of-cells": page(
-        around=flat(CELL.format("NAME"), CELL.format("STATE BUTTON"))
-    ),
-    "headings-and-paragraphs": page(
-        around=flat(
-            "<h3>NAME</h3>",
-            "<p>STATE BUTTON</p>",
-            ("Alice", "pending"),
-            ("Bob", "shipped"),
-            ("Cid", "shipped"),
+    "two-table-rows-to-an-order": orders(
+        lambda *states: page(
+            flat("<tr><td>NAME</td></tr>", "<tr><td>STATE BUTTON</td></tr>", *states),
+            around=TABLE,
         )
     ),
-    "a-name-after-its-button": page(
-        around=flat("<p>STATE BUTTON</p>", "<h3>NAME</h3>")
-    ),
-    "names-with-no-element-of-their-own": page(
-        around=f"<section>{flat('NAME ', '<span>STATE BUTTON</span> ')}</section>"
-    ),
-    "a-button-in-another-state": page(
-        around=f"<dl>{flat('<dt>NAME</dt>', '<dd>STATE BUTTON</dd>')}</dl>".replace(
-            'shipped <button class="icon"', 'shipped <button class="icon disabled"'
+    "a-grid-of-cells": orders(
+        lambda *states: page(
+            around=flat(CELL.format("NAME"), CELL.format("STATE BUTTON"), *states)
         )
     ),
-    "two-buttons-to-an-order": page(
-        around=flat(
-            CELL.format("NAME"),
-            CELL.format("<i>STATE BUTTON</i><i>Details BUTTON</i>"),
+    "headings-and-paragraphs": orders(
+        lambda *states: page(around=flat(HEADING, NOTE, *states, "shipped"))
+    ),
+    "a-name-after-its-button": orders(
+        lambda *states: page(around=flat(NOTE, HEADING, *states))
+    ),
+    "names-with-no-element-of-their-own": orders(
+        lambda *states: page(
+            around=f"<section>{flat('NAME ', '<i>STATE BUTTON</i> ', *states)}</section>"
         )
     ),
+    "a-button-in-another-state": orders(
+        lambda *states: page(
+            around=f"<dl>{flat(TERM, SAID, *states)}</dl>".replace(
+                'shipped <button class="icon"', 'shipped <button class="icon disabled"'
+            )
+        )
+    ),
+    "two-buttons-to-an-order": orders(
+        lambda *states: page(
+            around=flat(
+                CELL.format("NAME"),
+                CELL.format("<i>STATE BUTTON</i><i>Details BUTTON</i>"),
+                *states,
+            )
+        )
+    ),
+    # The name's own box has such a button too, and is of another kind.
+    "a-row-of-details-under-an-orders": orders(
+        lambda *states: page(
+            flat(
+                '<tr class="order"><td>OPEN</td><td>NAME</td></tr>',
+                '<tr class="details"><td>STATE BUTTON</td></tr>',
+                *states,
+            ),
+            around=TABLE,
+        )
+    ),
+    "a-term-with-a-button": orders(
+        lambda *states: page(
+            around=f"<dl>{flat('<dt>NAME OPEN</dt>', SAID, *states)}</dl>"
+        )
+    ),
+    "a-groups-row-with-a-button": (
+        AMONG,
+        page(
+            under(GROUP, LINE, Kitchen_plants=(BASIL, THYME), Garden=("Rosemary",)),
+            around=TABLE,
+        ),
+        "Kitchen_plants-1",
+        page(
+            under(GROUP, LINE, Kitchen_plants=(THYME,), Garden=("Rosemary", BASIL)),
+            around=TABLE,
+        ),
+        "Garden-2",
+    ),
+    "a-groups-row-over-tasks": (
+        "Delete the task Fix login from the group To do.",
+        page(
+            under(GROUP, LINE, To_do=("Fix login", "Write docs"), Done=("Ship it",)),
+            around=TABLE,
+        ),
+        "To_do-1",
+        page(
+            under(GROUP, LINE, To_do=("Write docs",), Done=("Fix login", "Ship it")),
+            around=TABLE,
+        ),
+        "Done-1",
+    ),
+    # Only one of the names has rows, so they don't take turns.
+    "a-heading-with-no-orders": owed(
+        HEADING, "<p>THING BUTTON</p>", COMMENTS, "Alice", "Bob"
+    ),
+    "a-table-head-with-no-orders": owed(HEAD, LINE, TABLE, "Alice", "Bob"),
+    "two-table-heads-with-no-orders": owed(HEAD, LINE, TABLE, "Alice", "Bob", "Cid"),
+    "a-first-table-head-with-no-orders": owed(HEAD, LINE, TABLE, "Bob", "Alice"),
+    "a-list-with-one-control": orders(described),
+    # A class tells one name, or one button, from the others.
+    "a-heading-in-a-state": orders(
+        lambda *states: page(
+            around="".join(
+                f'<h3 class="is-{state}">{who}</h3><p>{state} {of(who.lower())}</p>'
+                for who, state in zip(
+                    ("Alice", "Bob", "Cid"), (*states, "shipped"), strict=True
+                )
+            )
+        )
+    ),
+    "a-first-term-with-a-class": orders(
+        lambda *states: page(
+            around=f"<dl>{flat(TERM, SAID, *states, 'shipped')}</dl>".replace(
+                "<dt>", '<dt class="first">', 1
+            )
+        )
+    ),
+    "a-class-a-tool-made": styled("btn css-9r8e7", "btn css-4g5h6"),
+    "a-class-no-css-writes": styled("btn hover:bg-red-600", "btn hover:bg-gray-100"),
+    "a-class-past-the-ones-tried": styled(f"{MANY} red", f"{MANY} gray"),
 }
 
 
 @pytest.mark.parametrize("shape", FLAT)
-def test_a_list_whose_names_are_beside_its_controls_is_refused(shape: str) -> None:
-    refused(FLAT[shape], 0, (ALICES,))
+def test_a_list_whose_names_are_beside_its_controls_is_refused(
+    tmp_path: Path, shape: str
+) -> None:
+    says, first, whose, later, _ = FLAT[shape]
+
+    assert pressed_later(tmp_path, says, first, whose, later) == f"{WATER}: {NOT_ALONE}"
 
 
 def test_a_heading_beside_its_list_is_a_name_beside_its_controls() -> None:
@@ -115,7 +313,6 @@ def test_a_heading_beside_its_list_is_a_name_beside_its_controls() -> None:
     refused(html, 0, (AMONG,))
 
 
-HEAD: Final = "<tr><th>Order from</th><th>State</th></tr>"
 # Pages like those of `FLAT` whose names are where a scope can hold them, with
 # text beside the rows that is no row's: what the page says around its lists,
 # one heading, one row of heads, and cells of a row that have no button.
@@ -149,6 +346,23 @@ SPARED: Final = {
             for name in (BASIL, THYME)
         ),
         around=TABLE,
+    ),
+    "a-tables-first-and-last-rows": page(
+        "<tr><td>The plants</td></tr>"
+        + "".join(
+            f"<tr><td>{name}</td><td>{BUTTON}</td></tr>" for name in (BASIL, THYME)
+        )
+        + "<tr><td>The end</td></tr>",
+        around=TABLE,
+    ),
+    "a-row-of-another-kind": page(
+        row(BASIL), row(THYME).replace('"plant"', '"plant dry"')
+    ),
+    "a-row-in-another-state": page(
+        row(BASIL), row(THYME, "the 2 of May").replace('"plant"', '"plant selected"')
+    ),
+    "a-box-with-such-a-button-beside-the-list": page(
+        around=f"<ul>{row(BASIL)}{row(THYME)}</ul><p>The shop {BUTTON}</p>"
     ),
     "two-notes-before-the-rows": page(
         around=f"<h2>The plants</h2><h2>Care</h2><ul>{row(BASIL)}{row(THYME)}</ul>"
@@ -390,15 +604,22 @@ def under_heads(alices: str, bobs: str) -> str:
     return page(f"{heads}<tr>{buttons}</tr>", around=TABLE)
 
 
-def described(alices: str, bobs: str) -> str:
-    """The page, a name beside its state, and one button, a pending order's."""
+def chat(*messages: tuple[str, str, str]) -> str:
+    """The page, a list of messages: the writer, or none when it is the last
+    one's too, what it says, and whose its button is."""
+    listed = ""
+    for writer, text, who in messages:
+        name = f"<b>{writer}</b>" if writer else ""
+        listed += f'<div class="message">{name}<p>{text}</p>{of(who)}</div>'
+    return page(listed, around=COMMENTS)
 
-    def order(who: str, state: str) -> str:
-        button = of(who.lower()) if state == "pending" else ""
-        return f"<dt>{who}</dt><dd>{state} {button}</dd>"
 
-    first = order("Alice", alices) + order("Bob", bobs)
-    return page(around=f"<dl>{first}</dl><ul>{row('Cid', button=of('cid'))}</ul>")
+def pinned(alices: str, bobs: str) -> str:
+    """The page, a grid whose names are in a box beside the rows' own."""
+    line = '<div class="line">{}</div>'
+    names = line.format("Alice") + line.format("Bob")
+    lines = line.format(f"{alices} {of('alice')}") + line.format(f"{bobs} {of('bob')}")
+    return page(around=f"<section><div>{names}</div><div>{lines}</div></section>")
 
 
 def pictured(marked: str, *froms: str) -> str:
@@ -406,7 +627,7 @@ def pictured(marked: str, *froms: str) -> str:
     names = (BASIL, THYME)
     return page(
         *(
-            row(name, count, of(name)).replace(
+            row(name, count, of(name.split()[0])).replace(
                 f"<b>{name}</b>", marked.replace("NAME", name)
             )
             for name, count in zip(names, froms, strict=True)
@@ -417,10 +638,10 @@ def pictured(marked: str, *froms: str) -> str:
 JOHNS: Final = "Remove John Smith from the team."
 SHELF: Final = "Take the sweet basil from the shelf."
 IMAGE, TYPED = '<img alt="NAME">', '<input value="NAME">'
-# What is left (ADR-0025's #434 amendment, What stays open): for each, what the
-# spec says, the page explore sees and which button on it is used, a later page,
-# and whose button is found on each. The second is never the named row's.
-LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
+FOLDER, FILE = "<p>NAME OPEN</p>", "<p>THING BUTTON</p>"
+# What is left (ADR-0025's #434 amendment, What stays open): the button pressed
+# on the later page is never the named row's.
+LEFT: Final[dict[str, Later]] = {
     # The named row is gone, and another comes to hold each run somewhere.
     "a-name-in-two-cells": (
         JOHNS,
@@ -429,13 +650,12 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
             cells("Anna", "Jones", "York", who="anna"),
             around=TABLE,
         ),
-        0,
+        "john-smith",
         page(
             cells("Smith", "Elton", "St John", who="elton-smith"),
             cells("Anna", "Jones", "York", who="anna"),
             around=TABLE,
         ),
-        "john-smith",
         "elton-smith",
     ),
     "a-number-in-a-price": (
@@ -445,89 +665,112 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
             cells("Order", "9", "$3.00", who="order-9"),
             around=TABLE,
         ),
-        0,
+        "order-12",
         page(
             cells("Order", "15", "$12.50", who="order-15"),
             cells("Order", "9", "$3.00", who="order-9"),
             around=TABLE,
         ),
-        "order-12",
         "order-15",
     ),
     "a-longer-name": (
         JOHNS,
         page(row("John Smith", button=of("john-smith")), row(THYME)),
-        0,
-        page(row("John Smith Jr", button=of("john-smith-jr")), row(THYME)),
         "john-smith",
+        page(row("John Smith Jr", button=of("john-smith-jr")), row(THYME)),
         "john-smith-jr",
     ),
     "a-name-in-another-rows-note": (
         JOHNS,
         page(row("John Smith", button=of("john-smith")), row("Anna Jones", "designer")),
-        0,
-        page(row("Anna Jones", "replaces John Smith", of("anna"))),
         "john-smith",
+        page(row("Anna Jones", "replaces John Smith", of("anna"))),
         "anna",
     ),
     "a-headings-words-in-a-row": (
         AMONG,
         grouped(row(BASIL, button=of("kitchen")) + row(THYME)),
-        0,
-        grouped(row(THYME), row(BASIL, button=of("garden")) + row("Kitchen plants")),
         "kitchen",
+        grouped(row(THYME), row(BASIL, button=of("garden")) + row("Kitchen plants")),
         "garden",
     ),
     # The row's name is where no text says it, so an ordinary word picks it.
     "a-name-in-an-image": (
         SHELF,
         pictured(IMAGE, "1 left, from Kew", "2 left"),
-        0,
+        "Sweet",
         pictured(IMAGE, "1 left", "2 left, from Kew"),
-        BASIL,
-        THYME,
+        "Lemon",
     ),
     "a-name-in-a-field": (
         SHELF,
         pictured(TYPED, "1 left, from Kew", "2 left"),
-        0,
+        "Sweet",
         pictured(TYPED, "1 left", "2 left, from Kew"),
-        BASIL,
-        THYME,
+        "Lemon",
     ),
     # The name is beside the control's row, and no other name is by its side.
     "a-name-that-spans-rows": (
         ALICES,
         spanning("pending", "returned"),
-        1,
-        spanning("returned", "pending"),
         "alice-2",
+        spanning("returned", "pending"),
         "bob-2",
     ),
     "a-name-over-its-column": (
         ALICES,
         under_heads("pending", "shipped"),
-        0,
-        under_heads("shipped", "pending"),
         "alice",
+        under_heads("shipped", "pending"),
         "bob",
     ),
     "every-name-then-every-button": (
         ALICES,
         lined("pending", "shipped"),
-        0,
+        "alice",
         lined("shipped", "pending"),
-        "alice",
         "bob",
     ),
-    "a-list-with-one-control": (
-        ALICES,
-        described("pending", "shipped"),
-        0,
-        described("shipped", "pending"),
-        "alice",
-        "bob",
+    # Nor is it noticed when its box is of the same kind as the controls'.
+    "details-in-a-row-like-an-orders": orders(
+        lambda *states: page(
+            flat(
+                "<tr><td>NAME OPEN</td></tr>", "<tr><td>STATE BUTTON</td></tr>", *states
+            ),
+            around=TABLE,
+        )
     ),
+    "a-writer-named-once": (
+        "Delete the message from Alice that says see you tomorrow.",
+        chat(
+            ("Alice", "Lunch today?", "alice-1"),
+            ("", "See you tomorrow", "alice-2"),
+            ("Bob", "Fine", "bob-1"),
+            ("", "Thanks", "bob-2"),
+        ),
+        "alice-2",
+        chat(
+            ("Alice", "Lunch today?", "alice-1"),
+            ("Bob", "Fine", "bob-1"),
+            ("", "See you tomorrow", "bob-2"),
+        ),
+        "bob-2",
+    ),
+    "a-flat-file-tree": (
+        "Delete the file report.csv in the folder invoices.",
+        page(
+            under(FOLDER, FILE, invoices=("report.csv",), payroll=("staff.csv",)),
+            around=COMMENTS,
+        ),
+        "invoices-1",
+        page(
+            under(FOLDER, FILE, invoices=(), payroll=("report.csv", "staff.csv")),
+            around=COMMENTS,
+        ),
+        "payroll-1",
+    ),
+    # The names are in one box and the controls in another, side by side.
+    "a-pinned-column": orders(pinned),
     # A row in a row: the named one, with no button now, in another, whose words
     # are then its own and the named one's; and one of another tag or class in
     # the named one.
@@ -538,7 +781,7 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
             comment("Bob", "nice"),
             around=COMMENTS,
         ),
-        0,
+        "alice",
         page(
             comment(
                 "Bob",
@@ -548,25 +791,25 @@ LEFT: Final[dict[str, tuple[str, str, int, str, str, str]]] = {
             ),
             around=COMMENTS,
         ),
-        "alice",
         "bob",
     ),
     "another-kind-of-row-in-the-named-row": (
         SAYS,
         page(row(BASIL, button=of("basil")), row(THYME)),
-        0,
+        "basil",
         page(
             row(BASIL, button=f'<ul><li class="pot">{of("seedlings")}</li></ul>'),
             row(THYME),
         ),
-        "basil",
         "seedlings",
     ),
 }
 
 
 @pytest.mark.parametrize("page_", LEFT)
-def test_a_later_page_that_still_ends_in_another_row(page_: str) -> None:
-    says, first, nth, later, named, other = LEFT[page_]
+def test_a_later_page_that_still_ends_in_another_row(
+    tmp_path: Path, page_: str
+) -> None:
+    says, first, whose, later, other = LEFT[page_]
 
-    assert found_later(says, first, later, nth=nth) == [named, other]
+    assert pressed_later(tmp_path, says, first, whose, later) == other

@@ -126,6 +126,49 @@ def test_malformed_row_text_is_rejected(locator: dict[str, Any], kind: str) -> N
     assert found == kind
 
 
+# A replay looks for a row's css from its control outwards, by the DOM's own
+# `closest`, which has no element for these to start at (#434).
+@pytest.mark.parametrize(
+    "css",
+    [
+        "> li.line",
+        "+ li",
+        "li.line, ~ li",
+        "li:not(> b)",
+        "li:is( > b)",
+        ":scope > li",
+        "li:has(:SCOPE > b)",
+        "/* one */ > li",
+    ],
+)
+def test_a_rows_css_starts_at_the_row(css: str) -> None:
+    [(location, found, message)] = errors(
+        example(sign_in=[{"css": "b", "scope": {"css": css, "holds_text": WORDS}}])
+    )
+
+    assert location[:4] == ("targets", FREE, "locators", 0)
+    assert found == "value_error"
+    assert "a row's css" in message
+    # Without a row's words it is found from the top, as before.
+    read(example(sign_in=[{"css": "b", "scope": {"css": css}}]))
+
+
+@pytest.mark.parametrize(
+    "css",
+    [
+        "ul.lines > li",
+        "li + li, li ~ li",
+        "li:has(> button)",
+        "li:not(.sum):is(.line)",
+        'li[title="> :scope"]',
+        "li[class~=line]",
+        r"li.\>x",
+    ],
+)
+def test_a_rows_css_may_be_any_other_css(css: str) -> None:
+    read(example(sign_in=[{"css": "b", "scope": {"css": css, "holds_text": WORDS}}]))
+
+
 # Each check the format has that names a target, its own fields filled in.
 CHECKS: dict[str, dict[str, Any]] = {
     "text_in_target": {"text": "Total"},

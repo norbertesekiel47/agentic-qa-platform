@@ -1168,6 +1168,15 @@ LIES: Final = {
     "no-row-holds-text": (READS % 'return "";', False),
     "it-throws": (READS % 'throw new Error("no");', False),
     "it-isnt-text": ("String.prototype.toWellFormed = () => 7;", False),
+    # What Playwright reads as a date, and Python has no such year.
+    "it-is-a-date-past-the-year-9999": (
+        """String.prototype.toWellFormed = () => {
+            Object.prototype.toString = () => "[object Date]";
+            Object.prototype.toJSON = () => "+010000-01-01T00:00:00.000Z";
+            return "";
+        };""",
+        False,
+    ),
 }
 
 
