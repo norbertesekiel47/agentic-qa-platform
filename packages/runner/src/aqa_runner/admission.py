@@ -33,8 +33,9 @@ from aqa_core.compiled import (
     VisibleUnoccluded,
 )
 from aqa_core.config import ProjectConfig
-from aqa_core.project import SpecError, contract_problems
+from aqa_core.project import SpecError, contract_problems, row_texts
 from aqa_core.spec import Spec, secret_references
+from aqa_core.text import has_text
 
 from aqa_runner.bound_secrets import BoundSecret, bound_secrets
 from aqa_runner.browser_session import one_key
@@ -154,10 +155,10 @@ def accepted(
     check M1 can't run, before anything is opened (ADR-0024's #46
     amendment), and each `fill_secret` naming a secret `spec` doesn't
     reference, which has no binding in the run. Probe assertions and baseline
-    definitions must name probes declared by the spec, and the spec's
-    `visual: model` marks must agree with `mode` (`_model_marks`). Public
-    because a script replay would refuse is never up to date (`aqa explore`,
-    #216)."""
+    definitions must name probes declared by the spec, each row's text must be
+    the spec's own words (`_not_the_specs`), and the spec's `visual: model`
+    marks must agree with `mode` (`_model_marks`). Public because a script
+    replay would refuse is never up to date (`aqa explore`, #216)."""
     referenced = {name for _, name in secret_references(spec.frontmatter)}
     runnable: list[Targeted | Untargeted] = []
     checks: list[Assertion] = []
@@ -197,10 +198,25 @@ def accepted(
         for name in script.probe_baselines
         if name not in declared
     )
+    problems.extend(_not_the_specs(script, spec))
     problems.extend(_model_marks(script, spec, mode))
     if problems:
         raise SpecError(problems)
     return runnable, checks
+
+
+def _not_the_specs(script: CompiledScript, spec: Spec) -> Iterator[str]:
+    """Each run of a row's text in `script` that neither `spec`'s goal nor one of
+    its steps holds as whole words (`has_text`; ADR-0025's #434 amendment): a row
+    is found by what the spec's author called it, never by words a page chose
+    or an edit to the script brought. No problem quotes one."""
+    said = (spec.frontmatter.goal, *spec.frontmatter.steps)
+    for _, key, words in row_texts(script):
+        if not any(has_text(each, words) for each in said):
+            yield (
+                f"{key}: isn't in the spec's goal or one of its steps, and a row "
+                "is found only by the spec's own words"
+            )
 
 
 def _model_marks(script: CompiledScript, spec: Spec, mode: Mode) -> Iterator[str]:
