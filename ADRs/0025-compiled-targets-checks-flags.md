@@ -1054,6 +1054,11 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
     - an `<h2>` over the list and another after it, or over a section before the list, for the longest of the specs (2 pages).
 
     With a box around each heading and what is under it, or with an `<h1>` over the list, the cart is explored. A row that holds two headings of one level itself, such as a card with an `<h4>` for its name and one over its button, is refused too, found after those ten. The rule can't spare these as it is written: a cart and its summary look like Alice's orders and Bob's empty group. Asking for two rows beside the headings would spare them all and still refuse every page of the review's that is refused now. It would then take a list whose groups have their rows in a box of their own, once one group is empty, and a list that has one such control. That trade is open.
+  - *Nor does any of those 34 pages have two groups whose headings hold such a button.* So 17 more were written before measuring, each with the same 3 specs. 43 of the 51 were explored at `24c2205f`, and 34 now. The counts above are the same at both. The nine:
+    - two groups one after the other with no element around either, as lists or as the rows of one table body, when a group's heading holds a word of the spec that the control's row doesn't, "the" included (8);
+    - a heading with such a button over the list and a heading after it, for the longest of the specs (1).
+
+    **The first is an ordinary page, and the spec can name one control on it without doubt:** "Water the sweet basil" is refused in a list under "Plants in the kitchen", for the "the" that both headings hold. Where the headings hold no button, it was refused before. With a box, or a `<tbody>`, around each group, every one of them is explored, and so is a page with one group.
   - *The third kind of name refuses a list whose rows differ by class,* striped ones included, when the spec has a word that a row of another class holds and the control's own row doesn't. "Remove the sweatshirt, which leaves the shorts and the cap" is refused in a striped table of four rows, and explored when all have one class. "Remove the sweatshirt" is explored in both.
   - *Going out to `<body>` made no ordinary page drift.* Each of the 24 layouts' scripts then met six later pages: the same rows, turned round, one added, one gone, another's state changed, its own state changed. Of 324 looks at `1bc80e01`, 14 drifted, and 13 of 300 at `332a5d14` and now, all of them once its own state had changed and the spec named the state. None found another row's button.
 - **Generating** (`locator_generation._by_row_text`). It runs only when no kind found the element, alone, under a scope or under one holding a typed value, so every element that got a locator before gets the same one. The page is then asked once for its ancestors' text, and that text says only which of the spec's words are there: Playwright's own match and the identity engine, both in the utility world, decide what is found.
@@ -1091,8 +1096,10 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | `332a5d14`, before the second and third kind of name | the same, whose lists are strict replays now | 14 failed, 47 passed: on 14 lists explore wrote a locator, and the replay pressed another row's button in a run that passed |
   | | `pytest packages/runner/tests/test_row_text.py` | 1 failed, 139 passed: the `ValueError`. The covered field's test came after, with #458 |
   | | `pytest packages/core/tests/test_compiled_row_text.py` | 8 failed, 62 passed: a row's css that names no row loaded |
-- **Green.** With the change, the same commands pass: 70 of the core file, 141, 61 and 7.
-- **Planted faults.** 106, each planted alone on a copy of the branch, with its tests run before and after. Without a fault they pass.
+  | `24c2205f`, before a heading with a look-alike was asked | `pytest packages/runner/tests/test_row_text_shapes.py` | 3 failed, 65 passed: on the three lists above the replay pressed another row's button, in runs that passed |
+  | | `pytest packages/core/tests/test_compiled_row_text.py` | 9 failed, 63 passed: the message didn't say that a comma in `:has()` counts |
+- **Green.** With the change, the same commands pass: 72 of the core file, 141, 68 and 7.
+- **Planted faults.** 112, each planted alone on a copy of the branch, with its tests run before and after. Without a fault they pass.
 
   | Fault | What turned red |
   |---|---|
