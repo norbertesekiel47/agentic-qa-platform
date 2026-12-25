@@ -148,10 +148,10 @@ _SHADOW = re.compile(r'<template shadowmode="(?:open|closed)"')
 # each it can't reach; empties each such element and every editing host;
 # checks each option's chosen state, and that no select shows a copy of an
 # editable option; scrolls to the live page's place; and settles every
-# animation, so that the checks after it see what the picture will. Null when
-# they don't match, or a document is still loading; otherwise the values of the
-# fields and the text left. It can't enter a closed shadow root, so
-# `_require_open` lets no picture show one (#516).
+# animation as the picture will, before the checks look. Null when they don't
+# match, or a document is still loading; otherwise the values of the fields and
+# the text left. It can't enter a closed shadow root, so `_require_open` lets
+# no picture show one (#516).
 RESTORE = """({plan, scroll}) => {
     const fields = [], texts = [], left = [], emptied = [], chosen = [], copies = [];
     const roots = [];
@@ -279,14 +279,19 @@ RESTORE = """({plan, scroll}) => {
     // fast-forwards finite animations and transitions to their end and cancels
     // endless ones:
     // https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations
-    // Until none is new: one can start because another was settled, and the
-    // picture would settle that one too. CAPTURE_SECONDS bounds it.
-    const settled = new Set();
-    const started = () => roots.flatMap((root) => own(root, "getAnimations").call(root))
-        .filter((animation) => !settled.has(animation));
-    for (let going = started(); going.length > 0; going = started()) {
+    // Until each is at its end or cancelled: settling one can start another,
+    // or lengthen one that had ended, and the picture would settle that too.
+    // `playState` doesn't say so: one that is paused with no timeline is never
+    // "finished", and a scroller's can be, though the picture cancels it.
+    // CAPTURE_SECONDS bounds it.
+    const unsettled = () => roots
+        .flatMap((root) => own(root, "getAnimations").call(root))
+        .filter((animation) => {
+            const end = animation.effect.getComputedTiming().endTime;
+            return !Number.isFinite(end) || animation.currentTime < end;
+        });
+    for (let going = unsettled(); going.length > 0; going = unsettled()) {
         for (const animation of going) {
-            settled.add(animation);
             if (Number.isFinite(animation.effect.getComputedTiming().endTime)) animation.finish();
             else animation.cancel();
         }
