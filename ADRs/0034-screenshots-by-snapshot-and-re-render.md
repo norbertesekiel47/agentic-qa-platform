@@ -177,7 +177,8 @@ CI withheld live captures now and then as "a DevTools call or the render failed"
 - **The rule goes by the browser's list of documents,** Playwright's `page.frames`, and not by tag names. It runs in every render, with the text check or without it, right after `RESTORE` and while #452's watch is on.
 - **A frame is fine** when `RESTORE` walked its document, when its element isn't drawn, or when the frame around it isn't drawn. Any other withholds the picture, with the reason `the render shows a document that wasn't scrubbed`. A sandboxed `iframe`, which `RESTORE` hides, is fine as before, and so is a frame inside it.
 - **It judges what the picture will show,** not what is drawn when it looks. With `animations="disabled"`, Playwright's documentation says of a screenshot that "finite animations are fast-forwarded to completion" and "infinite animations are canceled to initial state" ([`page.screenshot`](https://playwright.dev/python/docs/api/class-page#page-screenshot-option-animations)). The rule does the same first, for the element and everything around it. Without that, an `<object>` that an endless animation hides was fine when the rule looked, and in the picture with its value.
-- **It hides nothing that was drawn when it looked.** An SVG's own animations (`<set>`, `<animate>`) go on, so an unwalked frame that isn't drawn then is held undrawn until the picture.
+- **A document that `RESTORE` didn't walk, and that isn't drawn when the rule looks, is emptied,** innermost first. An SVG's own animations (`<set>`, `<animate>`) go on, so one can still draw the frame before the picture, and there is nothing in it by then. A style can't do this. The rule as first built hid the element with an inline `visibility: hidden !important`, and a page could undo that: among `!important` rules, a shadow root's sheet beats the style of an element in its slot, and the archive keeps the sheets that a shadow root links. The factory's security review took pictures that showed the value that way.
+- **What a page names can't lead it away.** A control named `parentNode` stands in for that property of its form, and an image named `getAnimations` for its document's. So the rule reads each of them by its prototype's own, as `binding.py` does (LAB_NOTES, 2026-10-08), and its climb from the element ends at the document. As first built, an `<img name=host>` beside any `iframe` made the climb endless, which cost the page its picture.
 - **A document that is still loading withholds.** `RESTORE` can't check what hasn't come. When the page's document or a frame's isn't `complete`, the capture ends with the reason for a render that doesn't match its snapshot.
 - **It fails closed.** An error in the rule withholds the picture as any failed call does, and a frame whose parent isn't listed counts as drawn.
 
@@ -191,28 +192,32 @@ CI withheld live captures now and then as "a DevTools call or the render failed"
 
 | Case | Result |
 |---|---|
-| `<object>` or `<embed>` holding HTML, XHTML, XML, SVG or plain text, from any address, in a frame, a `srcdoc`, a shadow root, a slot or another `<object>` | Withheld |
-| An `<object>` with a wrong `type`, whose document comes after the load | Withheld, by this rule or by #452's watch |
-| An `<embed>` with a wrong `type`; an `<object>` put in `<head>` by a script; a PDF, for which the headless shell has no viewer | No document in the render: the picture is kept |
+| `<object>` or `<embed>` holding HTML, XHTML, XML, SVG or plain text, with its own `type` or none, from any address, in a frame, a `srcdoc`, a shadow root, a slot or another `<object>` | Withheld |
+| HTML in either with `type=image/svg+xml` or `text/plain`; an SVG in either with `type=text/html` | A document all the same: withheld |
+| HTML in an `<object>` with `type=image/png`, whose document comes after the load | Withheld, by this rule or by #452's watch |
+| HTML in an `<embed>` with `type=image/png`; HTML or an SVG in either with a `type` that Chromium doesn't know; an `<object>` put in `<head>` by a script; a PDF, for which the headless shell has no viewer | No document in the render: the picture is kept, and shows none |
+| An SVG in either with the `type` of another image, such as `image/png`, or in `<input type=image>` | **Shown as an image, and no frame.** See *What is left* |
 | An `<embed>` put in `<head>` by a script | Withheld. The live page shows nothing there, and the render's parser moves it into the body, where its frame is empty |
 | A PNG in either element, with a `type`, or in an `<object>` with a file extension | No document: the picture is kept, with the PNG in it |
 | A PNG in either element with neither | Chromium makes a document of it: withheld |
 | `<fencedframe>` | Withheld. The render's frame was empty, and a page's script couldn't give it a document: `new FencedFrameConfig(…)` answers `Illegal constructor` |
 | `<portal>` | Chromium doesn't know it: the picture is kept |
-| An `iframe` in a shadow host that no slot shows; a sandboxed one; one in a closed `<details>` or `<dialog>` | The picture is kept |
+| An `iframe` in a shadow host that no slot shows; a sandboxed one; one in a closed `<details>` or `<dialog>`; one that never got its document, as it is lazy and far down, or its address is refused, missing or never answers | The picture is kept, and doesn't wait for the frame |
 | An SVG shown as an image, in `<img>` or a CSS `url()` | **Shown, and no frame.** See *What is left* |
 
 `<fencedframe>` is the one element found, beside `<object>` and `<embed>`, that costs a page a picture it had. Letting through a frame that never loaded anything would keep it, and that of the page with an `<embed>` in its `<head>`. That was turned down, since it gives up one of two guards for an element that shows nothing.
 
 **What is left.**
-- **An SVG shown as an image** is drawn as its file holds it. The scrub cuts a whole value out of it, but one in groups or split by elements stays, and only OCR can catch it.
+- **An SVG shown as an image** is drawn as its file holds it, and makes no frame that the rule could see. That is one in an `<img>`, a CSS `url()` or an `<input type=image>`, and one in an `<object>` or an `<embed>` whose `type` is another image's, such as `image/png`. The scrub cuts a whole value out of it, but one in groups or split by elements stays, and only OCR can catch it.
 - **A page with such a document gets no picture after a fill.** Evidence says why, the verifier isn't asked, and a `pixel_diff` is `inconclusive` (P4). So a baseline of such a page can't be compared after a fill any more.
-- **What an SVG's own animation would show only later** isn't in the picture, when it is an unwalked document.
+- **What an SVG's own animation would show only later** isn't in the picture, when it is in a document that `RESTORE` didn't walk: that document was emptied.
+- **An endless animation in a shadow root beside the element** can still give a picture with a blank where the rule means to withhold. The rule settles the animations of the document and of the shadow roots around the element, and Playwright those of every shadow root. Nothing leaks, since the document was emptied.
+- **Three older ways around `RESTORE`'s own walk** are open, with no `<object>` or `<embed>` in them, and #516 holds them: a closed shadow root that the render's parser makes, a page's names that lead the walk away, and an SVG `<use>` of an element that no slot shows.
 
 **Two corrections to the #452 amendment.** Both lines are marked where they stand.
 - *"It never commits"* is withheld by `CAPTURE_SECONDS` only for a navigation of the page itself that stays pending. A frame's that stays pending, and any that ends with no commit, such as a download or an answer of 204, keeps the picture, which shows the emptied document.
 - *"A document that commits before `RESTORE` runs is the one `RESTORE` checks and empties"* was a measurement. #452's security review found a frame still loading when `RESTORE` ran in 2 of 180 captures, at e18ecdaf, with a script that isn't in the repository. None showed the value. It is a rule now: such a document withholds the picture.
 
-**Tests.** `packages/runner/tests/test_render_documents.py`, with every page in one browser session and with OCR reading nothing, so only the rule can withhold. With `screenshots.py` as it is at d160eaee, `uv run pytest packages/runner/tests/test_render_documents.py` fails 14 of its 18 tests, and in 11 of them the picture that was taken shows the value. The four that pass are pages that keep their picture: a PNG in an `<object>`, a sandboxed frame with a transition, a frame inside a sandboxed one, and one that no slot shows. All 18 pass at this amendment's commit.
+**Tests.** `packages/runner/tests/test_render_documents.py`, with every page in one browser session and with OCR reading nothing, so only the rule can withhold. With `screenshots.py` as it is at d160eaee, `uv run pytest packages/runner/tests/test_render_documents.py` fails 18 of its 29 tests, and in 13 of them the picture that was taken shows the value. The 11 that pass are the pages that keep their picture, such as one with a PNG in an `<object>`, a frame inside a sandboxed one, or a frame beside an image named `host`. All 29 pass at this amendment's commit.
 
-**Who decided.** The factory's orchestrator and spec writer, on 2026-12-25; the builder found that animations defeat the rule as first worded. The maintainer hasn't reviewed it.
+**Who decided.** The factory's orchestrator and spec writer, on 2026-12-25. The builder found that animations defeat the rule as first worded, the factory's security review that a page can undo a style that hides, and both of its reviews that a page's names led the climb away. The maintainer hasn't reviewed it.
