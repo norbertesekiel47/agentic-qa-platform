@@ -9,8 +9,10 @@ Run: uv run pytest bench/harness/test_flake.py
 """
 
 import asyncio
+import ctypes
 import gc
 import json
+import operator
 import os
 import shutil
 import signal
@@ -19,9 +21,19 @@ import sys
 import threading
 import time
 import unittest
-from collections.abc import Callable, Mapping
-from contextlib import chdir, redirect_stderr, redirect_stdout, suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import (
+    AbstractContextManager,
+    chdir,
+    contextmanager,
+    nullcontext,
+    redirect_stderr,
+    redirect_stdout,
+    suppress,
+)
 from dataclasses import dataclass
+from datetime import datetime
+from functools import partial
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +47,7 @@ import freeze
 import manifest
 import pilot_report
 import roster
+import run_report
 import starts
 from anthropic._base_client import AsyncAPIClient, SyncAPIClient
 from aqa_runner.anthropic_client import KEY_VARIABLE, AnthropicClient
@@ -83,17 +96,18 @@ class WatchTests(unittest.TestCase):
     def test_every_client_of_the_sdk_is_refused_and_counted_once(self) -> None:
         """Bedrock's and Vertex's come from the SDK's two base clients alone. Any other
         has a constructor of its own, which is refused before it reaches its base's."""
-        builds: tuple[Callable[[], object], ...] = (
-            lambda: anthropic.AnthropicBedrock(aws_region="fake-region"),
-            lambda: anthropic.AsyncAnthropicBedrock(aws_region="fake-region"),
-            lambda: anthropic.AnthropicVertex(region="fake-region"),
-            lambda: anthropic.AsyncAnthropicVertex(region="fake-region"),
-            *(ModelRouter, AnthropicClient, ChatAnthropic),
-            *(anthropic.Anthropic, anthropic.AsyncAnthropic),
+        region = "fake-region"
+        builds: tuple[tuple[type, dict[str, str]], ...] = (
+            (anthropic.AnthropicBedrock, {"aws_region": region}),
+            (anthropic.AsyncAnthropicBedrock, {"aws_region": region}),
+            (anthropic.AnthropicVertex, {"region": region}),
+            (anthropic.AsyncAnthropicVertex, {"region": region}),
+            *((ModelRouter, {}), (AnthropicClient, {}), (ChatAnthropic, {})),
+            *((anthropic.Anthropic, {}), (anthropic.AsyncAnthropic, {})),
         )
-        for number, build in enumerate(builds):
-            with self.subTest(number), flake.no_client() as watch:
-                self.assertRaises(ClientBuiltError, build)
+        for client, given in builds:
+            with self.subTest(client.__name__), flake.no_client() as watch:
+                self.assertRaises(ClientBuiltError, client, **given)
                 self.assertEqual(watch.built, 1)
 
     def test_every_client_the_sdk_exports_has_a_watched_base(self) -> None:
@@ -521,9 +535,67 @@ class ClientTests(FlakeTestCase):
         self.assertEqual((code, stops), (3, [(2, "client_built")]))
         self.fresh("late")
         self.sources = [*[SOURCE] * 26, late]
-        code, _, report = self.stopped()
+        code, stops, report = self.stopped()
         self.assertEqual((code, report["clients_built"]), (3, 1))
-        self.assertTrue(report["completed"] and report["source_unchanged"])
+        self.assertEqual(stops, [(50, "client_built")])
+        self.assertFalse(report["completed"])
+        self.assertTrue(report["source_unchanged"])
+
+    def asks(
+        self, *, swallows: bool = True, interrupted: bool = False
+    ) -> Callable[[], Source]:
+        """A read of the source that asks for a client, with a Ctrl-C or without."""
+
+        def read() -> Source:
+            with suppress(*[ClientBuiltError] * swallows):
+                anthropic.Anthropic()
+            if interrupted:
+                signal.raise_signal(signal.SIGINT)
+            return SOURCE
+
+        return read
+
+    def test_a_client_in_the_last_read_of_the_source_is_a_stop(self) -> None:
+        for swallows in (True, False):
+            with self.subTest(swallows=swallows):
+                self.fresh(f"late-{swallows}")
+                self.sources = [*[SOURCE] * 26, self.asks(swallows=swallows)]
+                code, shown = self.command()
+                self.assertEqual(code, 3)
+                path = f"late-{swallows}/report.json"
+                self.assertEqual(
+                    shown.splitlines()[-1], f"stopped (client_built), exit 3: {path}"
+                )
+                report = self.document("report.json")
+                self.assertEqual(
+                    report["stops"], [{"after_run": 50, "why": "client_built"}]
+                )
+                self.assertEqual(
+                    (report["figures"], report["completed"], report["clients_built"]),
+                    (None, False, 1),
+                )
+                # An error in place of an answer doesn't say that nothing changed.
+                self.assertEqual(report["source_unchanged"], swallows)
+                self.assertEqual(report["exit"], 3)
+
+    def test_a_late_client_beside_another_ending(self) -> None:
+        self.sources = [*[SOURCE] * 26, self.asks(interrupted=True)]
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (130, [(50, "client_built")]))
+        self.assertFalse(report["completed"])
+
+        self.fresh("moved")
+        self.sources = [*[SOURCE] * 7, MOVED, self.asks()]
+        code, stops, _ = self.stopped()
+        both = [(12, "source_changed"), (12, "client_built")]
+        self.assertEqual((code, stops), (3, both))
+
+        self.fresh("twice")
+        self.replays.ends = {50: End(builds=ChatAnthropic, swallows=True)}
+        self.sources = [*[SOURCE] * 26, self.asks()]
+        code, stops, report = self.stopped()
+        self.assertEqual((code, stops), (3, [(50, "client_built")]))
+        self.assertEqual(report["clients_built"], 2)
 
     def test_a_client_decides_over_the_process_ending(self) -> None:
         exits = SystemExit(PRIVATE)
@@ -608,6 +680,109 @@ class EndingTests(FlakeTestCase):
         self.assertEqual((code, stops), (130, []))
         self.assertEqual((report["completed"], len(report["runs"])), (True, 50))
 
+    @contextmanager
+    def at_the_moment(
+        self, before: tuple[Callable[[], object], ...] = (), after: int = 0
+    ) -> Iterator[None]:
+        """`before` runs just before the command stops listening to Ctrl-C, and
+        `after` Ctrl-Cs land just after. No Python code runs between `before` and the
+        real `signal.signal`, so a signal that `before` leaves waiting still waits as
+        that one starts."""
+        real = signal.signal
+
+        def wrapped(number: int, handler: Any) -> Any:
+            if (number, handler) != (signal.SIGINT, signal.SIG_IGN):
+                return real(number, handler)
+            steps: tuple[Any, ...] = (*before, partial(real, number, handler))
+            heard = list(map(operator.call, steps))[-1]
+            for _ in range(after):
+                signal.raise_signal(signal.SIGINT)
+            return heard
+
+        with patch("signal.signal", wrapped):
+            yield
+
+    def test_a_ctrl_c_up_to_the_moment_gives_no_figure(self) -> None:
+        def noted(when: datetime) -> str:
+            signal.raise_signal(signal.SIGINT)
+            return run_report.stamp(when)
+
+        # A second one raises at once, and the command finishes the run again.
+        raised = [KeyboardInterrupt(), "2026-12-24T10:00:00Z"]
+        # The C library's own leaves the handler waiting, where Python's runs it.
+        waiting = partial(getattr(ctypes.CDLL(None), "raise"), signal.SIGINT)
+        handled = partial(signal.raise_signal, signal.SIGINT)
+        landings: dict[str, AbstractContextManager[object]] = {
+            "noted": patch("flake.stamp", noted),
+            "raised": patch("flake.stamp", side_effect=raised),
+            "handled": self.at_the_moment(before=(handled,)),
+            "waiting": self.at_the_moment(before=(waiting,)),
+        }
+        for name, landing in landings.items():
+            with self.subTest(name):
+                self.fresh(name)
+                with landing:
+                    code, shown = self.command()
+                report = self.document("report.json")
+                self.assertEqual((code, report["exit"]), (130, 130))
+                self.assertEqual(
+                    shown.splitlines()[-1],
+                    f"completed, exit 130: {name}/report.json",
+                )
+                self.assertIsNone(report["figures"])
+                self.assertEqual((report["completed"], report["stops"]), (True, []))
+
+    def test_a_ctrl_c_after_the_moment_is_too_late(self) -> None:
+        """Two at once: the first only asks a task to end, and the second raises."""
+
+        def written(path: Path, document: Mapping[str, object]) -> None:
+            pilot_report.write_once(path, document)
+            if path.name == "report.json":
+                signal.raise_signal(signal.SIGINT)
+                signal.raise_signal(signal.SIGINT)
+
+        for name, landing in {
+            "not heard": self.at_the_moment(after=2),
+            "written": self.writes(written),
+        }.items():
+            with self.subTest(name):
+                self.fresh(name)
+                with landing:
+                    code, shown = self.command()
+                self.assertEqual(
+                    (code, shown.splitlines()[-1]),
+                    (0, f"completed, exit 0: {name}/report.json"),
+                )
+                report = self.document("report.json")
+                self.assertEqual((report["exit"], report["completed"]), (0, True))
+                self.assertIsNotNone(report["figures"])
+
+    def test_ctrl_c_is_heard_again_once_the_run_has_finished(self) -> None:
+        """While the loop still closes, when a hang has to be ended."""
+        real, heard = flake.Run.finish, list[object]()
+
+        def finish(run: flake.Run) -> int:
+            heard.append(signal.getsignal(signal.SIGINT))
+            try:
+                return real(run)
+            finally:
+                heard.append(signal.getsignal(signal.SIGINT))
+
+        landings: dict[str, AbstractContextManager[None]] = {
+            "written": nullcontext(),
+            "unwritten": self.broken("report.json"),
+        }
+        for name, landing in landings.items():
+            with self.subTest(name), patch.object(flake.Run, "finish", finish):
+                self.fresh(name)
+                heard.clear()
+                with landing:
+                    code, _ = self.command()
+                self.assertEqual(code, 0 if name == "written" else 3)
+                before, after = heard
+                self.assertTrue(callable(before))
+                self.assertIs(before, after)
+
     def test_an_error_in_place_of_an_outcome_stops_the_run(self) -> None:
         for error in (RuntimeError(PRIVATE), SystemExit(PRIVATE)):
             with self.subTest(type(error).__name__):
@@ -631,16 +806,26 @@ class EndingTests(FlakeTestCase):
             code, stops, _ = self.stopped()
         self.assertEqual((code, stops), (3, [(0, "switch_failed")]))
 
-    def broken(self, name: str) -> Any:
-        """Writing the file `name` fails, as a full disk makes it."""
-        real = pilot_report.write_once
+    @contextmanager
+    def writes(
+        self, write: Callable[[Path, Mapping[str, object]], None]
+    ) -> Iterator[None]:
+        """`write` in the place of `write_once`, for the report's writer too."""
+        with patch("flake.write_once", write), patch("run.write_once", write):
+            yield
+
+    def broken(self, name: str, *, half: bool = False) -> AbstractContextManager[None]:
+        """Writing the file `name` fails, as a full disk makes it: at once, or with
+        `half` of it written."""
 
         def write(path: Path, document: Mapping[str, object]) -> None:
-            if path.name == name:
-                raise OSError(PRIVATE)
-            real(path, document)
+            if path.name != name:
+                return pilot_report.write_once(path, document)
+            if half:
+                path.write_text(json.dumps(document, sort_keys=True)[:-2])
+            raise OSError(PRIVATE)
 
-        return patch("flake.write_once", write)
+        return self.writes(write)
 
     def test_a_receipt_that_cannot_be_written_stops_the_run(self) -> None:
         with self.broken("0002.json"):
@@ -658,6 +843,28 @@ class EndingTests(FlakeTestCase):
             self.replays.ends = {1: End(error=asyncio.CancelledError())}
             code, shown = self.command()
             self.assertEqual((code, shown.endswith(line)), (130, True), shown)
+
+    def test_a_report_that_fails_halfway_leaves_no_file(self) -> None:
+        """Its keys are sorted, so half of one can hold the figures."""
+        cancelled = End(error=asyncio.CancelledError())
+        for name, ends, want in (
+            ("completed", {}, 3),
+            ("interrupted", {3: cancelled}, 130),
+        ):
+            with self.subTest(name):
+                self.fresh(name)
+                self.replays.ends = ends
+                with self.broken("report.json", half=True):
+                    code, shown = self.command()
+                self.assertEqual(
+                    (code, shown.splitlines()[-1]),
+                    (want, "error: report.json couldn't be written"),
+                )
+                self.assertFalse((self.out / "report.json").exists())
+                documents = [self.document("plan.json"), *self.receipts()]
+                self.assertEqual(len(documents), 51 if want == 3 else 3)
+                for each in documents:
+                    self.assertNotIn("figures", set(keys(each)))
 
 
 class RefusalTestCase(FlakeTestCase):

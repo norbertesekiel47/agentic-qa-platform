@@ -16,6 +16,7 @@ import asyncio
 import os
 import shlex
 import shutil
+import signal
 import sys
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
@@ -49,7 +50,7 @@ from pilot_report import write_once
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 from roster import Roster
-from run import StoppedError, _stopping, _typed
+from run import StoppedError, _interrupted, _kept, _stopping, _typed
 from run_inputs import Selection
 from run_report import Json, stamp
 
@@ -215,7 +216,11 @@ class Run:
         self.progress.stop("client_built" if client else why)
 
     def finish(self) -> int:
-        """Read the source again, then write the report, once."""
+        """Read the source again, then write the report, once.
+
+        A Ctrl-C counts until the command stops listening to it, which is just before
+        it looks for one (ADR-0015's #470 amendment). So none can land between that
+        look, the report and the exit code, and the two always agree."""
         if self.code is not None:
             return self.code
         progress = self.progress
@@ -225,15 +230,32 @@ class Run:
                 progress.source_unchanged = self._source() == self.start and not moved
         except StoppedError as stopped:
             progress.interrupted = progress.interrupted or stopped.why == "interrupted"
-        progress.clients_built = self.watch.built
         progress.ended_at = stamp(datetime.now(UTC))
         path = self.out / "report.json"
-        write_once(path, flake_report.report_document(self.plan, progress))
-        self.code = flake_report.exit_code(progress)
+        # This runs the handler of any that is still waiting, and drops each later one.
+        heard = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            progress.interrupted = progress.interrupted or _interrupted()
+            self._count_clients()
+            _kept(path, flake_report.report_document(self.plan, progress))
+            self.code = flake_report.exit_code(progress)
+        finally:
+            # The loop can still hang as it closes, and a Ctrl-C has to end that.
+            signal.signal(signal.SIGINT, heard)
         why = ", ".join(str(stop["why"]) for stop in progress.stops)
         ending = "completed" if progress.completed else f"stopped ({why})"
         print(f"{ending}, exit {self.code}: {path}")
         return self.code
+
+    def _count_clients(self) -> None:
+        """Note the count, and why the command ends here when it is above 0 and no
+        stop says so yet: the last read of the source can ask for a client too."""
+        progress = self.progress
+        progress.clients_built = self.watch.built
+        noted = any(stop["why"] == "client_built" for stop in progress.stops)
+        if progress.clients_built and not noted:
+            progress.completed = False
+            progress.stop("client_built")
 
 
 def _prepare(args: argparse.Namespace, tools: Tools) -> Run:

@@ -240,7 +240,7 @@ class Progress:
 
     - `unfinished`: the replay under way, None between two.
     - `clients_built`: how many model clients anything asked for, over the whole run.
-    - `completed`: every planned replay ended, and none asked for a client.
+    - `completed`: every planned replay ended, and nothing asked for a client.
     - `commands`: the command line, quoted for a shell.
     - `ended_at`: when the run ended (`run_report.stamp`), None until it does.
     """
