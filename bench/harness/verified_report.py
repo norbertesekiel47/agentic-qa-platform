@@ -129,7 +129,7 @@ def spend_fault(
     calls: Sequence[CostRecord],
     stops: Sequence[Stop],
     stated: object,
-    unpriced: int = 0,
+    unpriced: int,
 ) -> Why | None:
     """Why the command can't go on after a run, None when it can. `calls` are the run's
     priced responses, `stops` its verifier's own, `stated` what its document says that

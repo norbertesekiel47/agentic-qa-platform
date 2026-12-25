@@ -135,7 +135,9 @@ class SpendTests(unittest.TestCase):
     ) -> Why | None:
         total = run_report.total(each.cost_usd for each in calls)
         stated = verified_report.exact(total) if stated is None else stated
-        return verified_report.spend_fault(planned or plan(), calls, stops, stated)
+        return verified_report.spend_fault(
+            planned or plan(), calls, stops, stated, unpriced=0
+        )
 
     def test_calls_of_the_planned_verifier_that_add_up_are_no_fault(self) -> None:
         self.assertIsNone(self.fault())
@@ -202,7 +204,7 @@ class SpendTests(unittest.TestCase):
         self.assertIsNone(self.fault(calls, stated=f"1000{tiny[1:]}"))
         for stated in ("1000", "0", "", 1000.0, None):
             with self.subTest(stated):
-                found = verified_report.spend_fault(plan(), calls, (), stated)
+                found = verified_report.spend_fault(plan(), calls, (), stated, 0)
                 self.assertEqual(found, "unexpected")
         self.assertEqual(self.fault((), stated="0.01"), "unexpected")
 
