@@ -1161,7 +1161,7 @@
         "order-history",
         "guest-checkout"
       ],
-      "idea": "Loading an order fails with HTTP 500 in the store API, so its page says it doesn't exist",
+      "idea": "Loading an order paid by card fails with HTTP 500 in the store API, so its page says it doesn't exist",
       "plant": [
         "apps/backend/src/api/middlewares.ts"
       ]
