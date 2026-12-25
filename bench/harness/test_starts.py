@@ -654,33 +654,70 @@ class BrokenRefTests(ElsewhereTestCase):
                     self.repo.git("update-ref", OTHER, last)
                     self.assertEqual(self.said(), UNMERGED)
 
-    def test_a_log_that_lost_its_last_line_too_hides_no_record(self) -> None:
-        """The same bullet's look, typed while the file is still damaged, finds the
-        commit: in HEAD's log, or by `git fsck` when that lost its lines as well."""
+    def keeps(self) -> list[str]:
+        """The commits that the same bullet's look lists, typed while the file is still
+        damaged, each on the new branch that it says to give them."""
         text = (manifest.REPO_ROOT / "bench/README.md").read_text()
         step = text.partition("\n     1. **Look,")[2].partition("\n     2. ")[0]
         (look,) = re.findall(r"```bash\n *(.*)\n *```", step)
-        for name, lost in (("HEAD's log is whole", 0), ("HEAD's log too", 2)):
+        said = "Give each one a branch of its own, so that the guard sees it: `"
+        self.assertIn(said, step)
+        keep = step.partition(said)[2].partition("`")[0]
+        found = [line.split()[0] for line in self.repo.shell(look)]
+        names = [f"found{number}" for number in range(len(found))]
+        for name, commit in zip(names, found, strict=True):
+            named = keep.replace("<new name>", name)
+            self.repo.shell(named.replace("<commit>", commit))
+            # A name that is typed twice keeps its first commit.
+            self.repo.shell(named.replace("<commit>", self.repo.head))
+        kept = (self.repo.git("rev-parse", f"refs/heads/{name}") for name in names)
+        return [each.strip() for each in kept]
+
+    def test_a_log_that_lost_its_last_line_too_hides_no_record(self) -> None:
+        """The look finds the record's commit in a log, the branch's own included, or
+        by `git fsck` when the logs lost it. Nothing is put back from an older line."""
+        cases: dict[str, tuple[int, Callable[[bytes], bytes], int]] = {
+            "no last line": (0, lambda _: b"", 0),
+            "no last line, HEAD's log too": (0, lambda _: b"", 2),
+            "NULs, a later commit on top": (1, lambda line: b"\0" * len(line), 0),
+            "cut short, a later commit on top": (1, lambda line: line[:20], 3),
+        }
+        for name, (later, left, lost) in cases.items():
             with self.subTest(name):
                 file, commit = self.branch()
+                self.repo.git("checkout", "-q", "other")
+                for _ in range(later):
+                    self.repo.commit()
+                self.repo.git("checkout", "-q", "-")
                 file.write_bytes(b"")
-                for ref, count in ((OTHER, 1), ("HEAD", lost)):
-                    path = self.root / ".git/logs" / ref
-                    lines = path.read_text().splitlines(keepends=True)
-                    path.write_text("".join(lines[: len(lines) - count]))
-                (found,) = self.repo.shell(look)
-                kept = "refs/heads/found"
-                self.repo.git("update-ref", kept, found.split()[0])
-                self.assertEqual(self.repo.git("rev-parse", kept).strip(), commit)
-                log = (self.root / ".git/logs" / OTHER).read_text()
-                older = log.splitlines()[-1].split()[1]
-                self.assertNotEqual(older, commit)
+                log, heads = (self.root / ".git/logs" / ref for ref in (OTHER, "HEAD"))
+                *lines, last = log.read_bytes().splitlines(keepends=True)
+                log.write_bytes(b"".join([*lines, left(last)]))
+                lines = heads.read_bytes().splitlines(keepends=True)
+                heads.write_bytes(b"".join(lines[: len(lines) - lost]))
+                self.assertEqual(self.keeps(), [commit])
                 file.unlink()
-                self.repo.git("update-ref", OTHER, older)
+                columns = log.read_bytes().splitlines()[-1].split()
+                self.assertEqual(len(columns) > 1, not later)
+                if not later:
+                    self.repo.git("update-ref", OTHER, columns[1].decode())
+                kept = "refs/heads/found0"
                 self.assertEqual(self.said(), UNMERGED.replace(OTHER, kept))
                 # Without the look, the guard passes, as *What the guard can't see* says.
                 self.repo.git("update-ref", "-d", kept)
                 self.assertEqual(self.said(), NOTHING)
+
+    def test_an_annotated_tag_that_was_never_pushed_hides_no_record(self) -> None:
+        """`git fsck` names the tag then, and not its commit, once no log has that."""
+        self.repo.git("checkout", "-q", "--detach")
+        self.put(self.head())
+        commit = self.repo.commit()
+        self.repo.git("tag", "-a", "-m", "x", "v1")
+        self.repo.git("checkout", "-q", "-")
+        (self.root / ".git/refs/tags/v1").write_bytes(b"")
+        (self.root / ".git/logs/HEAD").unlink()
+        self.assertEqual(self.said(), self.unread("refs/tags/v1"))
+        self.assertEqual(self.keeps(), [commit])
 
     def test_a_damaged_branch_that_is_checked_out_ends_the_command(self) -> None:
         """There is no HEAD then. The way out is the same."""
