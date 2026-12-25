@@ -127,13 +127,15 @@ The storefront lists it as "Credit card" and shows one field, **Card number**, o
 | npm packages | Installed into the backend's and the storefront's images from the lockfile, never committed here | Each package's own |
 
 - **Three proprietary packages are removed.** `@medusajs/medusa` depends on `@medusajs/audit`, `@medusajs/rbac` and `@medusajs/auth-oidc`, which carry the "Medusa Enterprise Edition License". The root `package.json` overrides each with `"-"`, which removes it, and both images' builds fail if one of them, or that license's text, is installed (`docker/no-enterprise-packages.sh`).
-- **What keeps them out.** Both images install only what `pnpm-lock.yaml` holds. CI reads that file (`bench/harness/test_medusa_stack.py`), and each build runs the script on what it installed:
-  - **One of the three, also under an alias:** CI fails, and so do the builds.
+- **What keeps them out.** Each image has one install step, which takes only what `pnpm-lock.yaml` holds. CI reads that file (`bench/harness/test_medusa_stack.py`), and each build runs the script on what it installed:
+  - **One of the three:** CI fails, and so do the builds. CI also fails when one is there under an alias, because the lockfile keeps its real name.
   - **Any other `@medusajs/*` package or version that isn't on the test's list:** CI fails until someone has read its license and added it.
   - **A package from a tarball address, a Git repository or a local folder:** CI fails. Every package comes from the registry.
-  - **A copy under another name, with "Medusa Enterprise Edition License" on one line of its text:** the builds fail.
+  - **A copy under another name, with "Medusa Enterprise Edition License" on one line of a file in plain text:** the builds fail.
 
   **Not found:** a copy published outside `@medusajs/*` whose license text has that name wrapped over two lines, or is missing. It passes CI and the builds.
+
+  **In the Dockerfiles, CI looks for the lines with `install` or the script's name.** They have to be the frozen install, the script's copy and its run, in that order. Another command that fetches a package, such as `pnpm add`, isn't found, and review has to see it.
 - **All but four of the `@medusajs/*` packages left declare MIT.** The backend's image installs 76 of them, two (`icons` and `ui`) in two versions each, which makes 78 package versions: 74 declare MIT. The other four (`admin-bundler`, `admin-sdk`, `admin-shared` and `admin-vite-plugin`) declare no license and ship no license file. Their `package.json` names [medusajs/medusa](https://github.com/medusajs/medusa), Medusa's MIT-licensed monorepo. The storefront's image installs six, all MIT: `eslint-plugin`, `icons`, `instantsearch-adapter`, `js-sdk`, `types` and `ui-preset`. Only `instantsearch-adapter` isn't in the backend's image.
 - **The starter's product photos aren't here.** The seed links to them on a public S3 bucket, with no license stated. Ours replace them under the same file names, drawn by `media/draw.py` and not traced or derived from them (ADR-0020's 2026-12-22 amendment).
 
@@ -202,7 +204,7 @@ Beside it:
 
 ## Verification
 
-`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, its sources and its Medusa packages, that both images install from it and then run the license check, what that check finds, which services the host can reach, each container's user and privileges, the gateway's IP forwarding, the default network's mode and that it has no IPv6, where the flags and the stack's two variables go, what `bench-flags.sh` refuses, and that only the storefront's server loads `steady-clock.cjs`.
+`verify.py` checks a running stack from outside, through the gateway and `docker compose`. It prints a line per check and exits 1 if one fails. It places orders and recreates the containers, so nothing else should be using the stack. `bench/harness/test_medusa_stack.py` holds what CI checks without starting the stack: the lockfile's overrides, its sources and its Medusa packages, that the one line with `install` in each app's Dockerfile is the frozen one and the license check follows it, what that check finds, which services the host can reach, each container's user and privileges, the gateway's IP forwarding, the default network's mode and that it has no IPv6, where the flags and the stack's two variables go, what `bench-flags.sh` refuses, and that only the storefront's server loads `steady-clock.cjs`.
 
 ```bash
 python3 verify.py medusa-bench       # the Compose project's name
