@@ -36,6 +36,7 @@ from aqa_cli.report_record import (
     Log,
     Record,
     Request,
+    Said,
     Screenshot,
     Verdict,
     Withheld,
@@ -918,9 +919,44 @@ def _picture(shot: Screenshot, check: Check, about: str) -> str:
     return f"<figure><figcaption>{_CAPTURED}</figcaption>{shown}</figure>"
 
 
+def _answer(said: Said | Gap) -> str:
+    """What the verifier said, as text in a box that says whose words these are,
+    each of its texts alone in a block; or, outside any box, that the record holds
+    no answer. Only aqa's verdict is drawn as a status, so nothing here is, nor is
+    anything a link."""
+    if isinstance(said, Gap):
+        words = (
+            "No answer from the verifier is recorded for this check."
+            if said is Gap.ABSENT
+            else "What the verifier said couldn't be read."
+        )
+        return f"<p>{_gap(words)}</p>"
+    unread = "a reference that couldn't be read"
+    cited = "".join(f"<li>{_code_or_gap(r, unread)}</li>" for r in said.references)
+    rationale = (
+        _gap("No rationale reported.")
+        if said.rationale is None
+        else f"<blockquote>{_e(said.rationale)}</blockquote>"
+    )
+    fields = (
+        ("Its answer", _code_or_gap(said.answer, "no answer reported")),
+        ("Its rationale, in its own words", rationale),
+        ("Its confidence", _confidence(said.confidence)),
+        (
+            "What it cited, as text",
+            f"<ul>{cited}</ul>" if cited else _gap("none reported"),
+        ),
+    )
+    listed = "".join(f"<dt>{name}</dt><dd>{value}</dd>" for name, value in fields)
+    return (
+        '<figure class="said"><figcaption>The verifier, a model, said</figcaption>'
+        f"<dl>{listed}</dl></figure>"
+    )
+
+
 def _card(record: Record, verdict: Verdict, check: Check) -> str:
-    """One check for the verifier: aqa's verdict and reason first, then the
-    picture."""
+    """One check for the verifier: aqa's verdict and reason first, then the picture
+    beside what the verifier said."""
     title = f"check-{check.number}-title"
     why = "" if verdict.reason is None else f"<p>Why: {_e(verdict.reason)}</p>"
     return (
@@ -929,7 +965,8 @@ def _card(record: Record, verdict: Verdict, check: Check) -> str:
         f'<h3 id="{title}"><code>{_e(verdict.name or "")}</code> '
         f"{_expectation(record, verdict.name or '')}</h3>"
         f"<p>aqa decided: {_chip(_verdict_look(verdict))}</p>{why}"
-        f'<div class="both">{_picture(verdict.screenshot_ref, check, title)}</div>'
+        f'<div class="both">{_picture(verdict.screenshot_ref, check, title)}'
+        f"{_answer(check.said)}</div>"
         f"<p>{_evidence_links(verdict)}</p></div>"
     )
 

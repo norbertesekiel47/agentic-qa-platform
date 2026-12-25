@@ -252,14 +252,33 @@ class Heal:
 
 
 @dataclass(frozen=True)
+class Said:
+    """What the verifier, a model, said of a check, in its own words (DATA_MODEL
+    §7): its answer, what it cited, its confidence and its rationale, each None, or
+    no reference, when it reported none or it can't be read; a reference that can't
+    is None."""
+
+    answer: str | None
+    references: tuple[str | None, ...]
+    confidence: float | None
+    rationale: str | None
+
+
+_NOTHING: Final = Said(None, (), None, None)
+
+
+@dataclass(frozen=True)
 class Check:
     """What a verified replay records of a check for the verifier beside aqa's
-    verdict on it (#395): its place among the run's, from 1, and whether that
-    verdict cites the folder of a look at the page. One stopped before its look
-    cites the last step's evidence, whose screenshot, if any, isn't the check's."""
+    verdict on it (#395): its place among the run's, from 1; whether that verdict
+    cites the folder of a look at the page, since one stopped before its look cites
+    the last step's evidence, whose screenshot, if any, isn't the check's; and what
+    the verifier said, `Gap.ABSENT` when the record holds no answer, whatever the
+    cause, and `Gap.BROKEN` when what it holds isn't one."""
 
     number: int
     looked: bool
+    said: Said | Gap
 
 
 @dataclass(frozen=True)
@@ -324,6 +343,32 @@ def _heal(run: Path, value: object) -> Heal | None:
     )
 
 
+def _words(value: object) -> str | None:
+    """`value` when it is text with something in it a person can read."""
+    if not isinstance(value, str):
+        return None
+    return value if any(c.isprintable() and not c.isspace() for c in value) else None
+
+
+def _said(value: object) -> Said | Gap:
+    """What a verdict's `verifier` holds of the answer, each field type-checked on
+    its own."""
+    if value is None:
+        return Gap.ABSENT
+    if not isinstance(value, dict):
+        return Gap.BROKEN
+    reported = value.get("model_reported")
+    if not isinstance(reported, dict):
+        reported = {}
+    said = Said(
+        _words(value.get("verdict")),
+        tuple(map(_words, _items(value.get("evidence_refs")))),
+        _number(reported.get("confidence")),
+        _words(reported.get("rationale")),
+    )
+    return Gap.ABSENT if said == _NOTHING else said
+
+
 def _verdict(run: Path, entry: object, *, verified: bool = False) -> Verdict:
     """The verdict `entry` gives, each field type-checked on its own, so one that
     is malformed leaves the rest. Only an assertion's in a `verified` replay may
@@ -373,9 +418,10 @@ def _verified(
         verdict = _verdict(run, entry, verified=True)
         if isinstance(entry, dict) and verdict.kind == "assertion":
             looked = _LOOK.fullmatch(str(_cited(entry))) is not None
-            said = entry.get("verifier") is not None
-            if verdict.name in asked or said or looked:
-                verdict = replace(verdict, check=Check(next(numbers), looked))
+            held = entry.get("verifier")
+            if verdict.name in asked or held is not None or looked:
+                check = Check(next(numbers), looked, _said(held))
+                verdict = replace(verdict, check=check)
         yield verdict
 
 
