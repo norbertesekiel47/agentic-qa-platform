@@ -19,10 +19,11 @@ from aqa_runner.admission import Mode, admitted
 from aqa_runner.redaction import Redactor
 from aqa_runner.strict_replay import StrictRun
 from flags import Stack
-from manifest import Case
+from manifest import VIOLATED, Case
 from overlays import Overlay
 from pilot import _sha256
 from pilot_inputs import PilotInput, admit_pilots
+from roster import Roster, Twin
 from scoring import FinishedRun, PairRuns, score
 
 # The splits a command may run: `test` only behind its guard (starts.py).
@@ -141,6 +142,73 @@ def _divided(
         tuple(each for each in every if each in chosen),
         tuple(each for each in every if each not in chosen),
     )
+
+
+def select_twins(root: Path, app: str, listed: Roster) -> Selection:
+    """`app`'s twins, each with the dev cases that `listed` has for it, once they obey the
+    twin rule."""
+    twins = [twin for twin in listed.twin_specs if twin.app == app]
+    if not twins:
+        raise ValueError(f"{app}: no twin in the roster")
+    # The dev split's cases come from here alone.
+    whole = select(root, app, "dev", (), ())
+    specs = whole.model_checked
+    refuse_twins(app, twins, specs, manifest.load(root).cases)
+    rows = {
+        case.id: tuple(row for row in case.expected if row.spec in specs)
+        for case in whole.cases
+    }
+    return replace(
+        whole,
+        cases=tuple(
+            replace(case, expected=rows[case.id])
+            for case in whole.cases
+            if rows[case.id]
+        ),
+        specs=specs,
+        model_checked=(),
+    )
+
+
+def refuse_twins(
+    app: str,
+    twins: Sequence[Twin],
+    modelled: Collection[str],
+    cases: Mapping[str, Case],
+) -> None:
+    """Refuse `app`'s `twins` unless each is a spec that a model checks and runs under
+    its own dev bugs alone, where it finds a violation (ADR-0022's 2026-12-23 amendment).
+    `cases` is the whole manifest, so that a twin under a case of the test split is
+    refused too."""
+    names = {twin.id for twin in twins}
+    rows = [
+        (case, row)
+        for case in cases.values()
+        for row in case.expected
+        if case.app == app and row.spec in names
+    ]
+    listed = {f"{case_id} with {twin.id}" for twin in twins for case_id in twin.cases}
+    found = {f"{case.id} with {row.spec}" for case, row in rows}
+    for differ, what in (
+        (
+            names ^ set(modelled),
+            "the roster's twins have to be its visual: model specs, and these differ",
+        ),
+        (
+            listed ^ found,
+            "a twin's cases in the manifest have to be the roster's, and these differ",
+        ),
+        (
+            {case.id for case, _ in rows if (case.kind, case.split) != ("bug", "dev")},
+            "a twin runs only under a dev bug, and these cases aren't one",
+        ),
+        (
+            {f"{case.id} with {r.spec}" for case, r in rows if r.verdict != VIOLATED},
+            "a twin's row has to be expectation_violated, and these aren't",
+        ),
+    ):
+        if differ:
+            raise ValueError(f"{app}: {what}: {', '.join(sorted(differ))}")
 
 
 def rehearse(selection: Selection) -> None:

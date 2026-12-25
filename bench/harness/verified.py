@@ -19,7 +19,7 @@ import shutil
 import signal
 import sys
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -34,21 +34,27 @@ import run_inputs
 import run_report
 import starts
 import verified_report
+from aqa_core.config import Effort
 from aqa_core.model_costs import CostRecord
+from aqa_core.model_roles import RoutedModel
 from aqa_core.project import SpecError
 from aqa_runner.anthropic_client import AnthropicClient
-from aqa_runner.chat_client import ClientFactory
+from aqa_runner.chat_client import ChatClient, ClientFactory, Reply
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.model_turns import Spending
 from aqa_runner.redaction import Redactor
+from aqa_runner.replay_result import Stop
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from aqa_runner.verification import Verifying
+from langchain_core.messages import BaseMessage
+from langchain_core.tools import BaseTool
 from machine import ReadMachine, read_machine
-from manifest import VIOLATED, Case
+from manifest import Case
 from metrics import CleanRun
 from pilot import FAILURES, ReadSource, Source
 from pilot_inputs import UnusableSecretError
-from roster import Roster, Twin
+from pydantic import BaseModel
+from roster import Roster
 from run import (
     StoppedError,
     _amount,
@@ -66,7 +72,7 @@ from run import (
 from run_inputs import Selection
 from run_report import Json, Money, Record, Start, stamp, usd
 from scoring import FinishedRun, PairRuns, finished_run, score, score_pair
-from verified_report import Progress, Why
+from verified_report import Progress, Unpriced, Why
 
 # What builds one run's verifier, once the run has its record.
 type VerifyFactory = Callable[[Spending, Callable[[], bool]], Verifying]
@@ -109,10 +115,11 @@ class Tools(NamedTuple):
 @dataclass
 class Started:
     """A run that has started. `verifier` is None until the run has its record, without
-    which nothing can be spent."""
+    which nothing can be spent. `sent` counts its calls to the verifier's model."""
 
     start: Start
     verifier: Verifying | None = None
+    sent: int = 0
 
     @property
     def marked(self) -> Json:
@@ -125,10 +132,40 @@ class Started:
         return [] if self.verifier is None else self.verifier.spending.calls
 
     @property
-    def unpriced(self) -> bool:
-        """Whether one of its calls got no response, which the provider may bill."""
-        stops = [] if self.verifier is None else self.verifier.stops
-        return any(stop.outcome == "no_response" for stop in stops)
+    def stops(self) -> list[Stop]:
+        return [] if self.verifier is None else self.verifier.stops
+
+    @property
+    def unpriced(self) -> int:
+        """How many of the calls it sent have no priced response, which the provider may
+        bill. A refusal and its fallback are two calls and two priced responses."""
+        return self.sent - len(self.calls)
+
+    def counting(self, client: ClientFactory) -> ClientFactory:
+        """`client`, each of whose calls counts as sent."""
+
+        def build(model: RoutedModel, effort: Effort | None) -> ChatClient:
+            return Counting(client(model, effort), self)
+
+        return build
+
+
+@dataclass
+class Counting:
+    """`client`, with each call counted in `started` just before it is sent. So it counts
+    however it ends, a Ctrl-C included (#486)."""
+
+    client: ChatClient
+    started: Started
+
+    async def call(
+        self,
+        messages: Sequence[BaseMessage],
+        tools: Sequence[BaseTool],
+        schema: type[BaseModel] | None,
+    ) -> Reply:
+        self.started.sent += 1
+        return await self.client.call(messages, tools, schema)
 
 
 @dataclass
@@ -220,7 +257,8 @@ class Run:
         self.started.append(started)
 
         def verify(spending: Spending, interrupted: Callable[[], bool]) -> Verifying:
-            made = verifier(run, self.tools.client, spending, interrupted)
+            client = started.counting(self.tools.client)
+            made = verifier(run, client, spending, interrupted)
             started.verifier = made
             return made
 
@@ -261,15 +299,24 @@ class Run:
 
     def _fault(self, started: Started, replayed: Replayed) -> Why | None:
         """Why the command can't go on after this run's spending, None when it can."""
-        stops = [] if started.verifier is None else started.verifier.stops
         stated = replayed.document.get("verified_cost_usd")
-        return verified_report.spend_fault(self.plan, started.calls, stops, stated)
+        return verified_report.spend_fault(
+            self.plan, started.calls, started.stops, stated, started.unpriced
+        )
 
     @property
     def _spent(self) -> Decimal:
         """Every priced response, those of the run under way included."""
         calls = (call for started in self.started for call in started.calls)
         return run_report.total(call.cost_usd for call in calls)
+
+    @property
+    def _unpriced(self) -> Unpriced:
+        """The calls that nobody priced, of the run that has any."""
+        for each in self.started:
+            if each.unpriced > 0:
+                return Unpriced(each.unpriced, each.start.number)
+        return Unpriced()
 
     @property
     def _under_way(self) -> Started | None:
@@ -295,8 +342,8 @@ class Run:
         """Note why the command ends here: a call of the run under way that nobody priced
         before any error that the run ended in, but an interrupt first."""
         cut = self._under_way
-        unpriced = cut is not None and cut.unpriced and why != "interrupted"
-        self.progress.stop("no_response" if unpriced else why)
+        lost = cut is not None and verified_report.lost(cut.unpriced, cut.stops)
+        self.progress.stop("no_response" if lost and why != "interrupted" else why)
 
     def finish(self) -> int:
         """Read the source again, then write the report, once.
@@ -316,7 +363,7 @@ class Run:
         if (cut := self._under_way) is not None:
             calls = run_report.costs(cut.calls)
             progress.unfinished = cut.marked | {"calls": calls}
-        progress.spent = self._spent
+        progress.spent, progress.unpriced = self._spent, self._unpriced
         progress.ended_at = stamp(datetime.now(UTC))
         path = self.out / "report.json"
         # This runs the handler of any that is still waiting, and drops each later one.
@@ -336,77 +383,14 @@ class Run:
 
 
 def select(root: Path, app: str, listed: Roster, overlay: str | None) -> Selection:
-    """`app`'s twins, each with the dev cases that `listed` has for it, once they obey the
-    twin rule, and the project with the overlay of that name laid over its config."""
-    twins = [twin for twin in listed.twin_specs if twin.app == app]
-    if not twins:
-        raise ValueError(f"{app}: no twin in the roster")
-    # The dev split's cases come from here alone.
-    whole = run_inputs.select(root, app, "dev", (), ())
-    refuse_twins(app, twins, whole.model_checked, manifest.load(root).cases)
-    specs = whole.model_checked
-    rows = {
-        case.id: tuple(row for row in case.expected if row.spec in specs)
-        for case in whole.cases
-    }
-    project, laid = whole.project, None
-    if overlay is not None:
-        laid = overlays.read(root, overlay)
-        config = overlays.laid(project.config, laid, whole.split, "verified")
-        project = replace(project, config=config)
-    return replace(
-        whole,
-        project=project,
-        cases=tuple(
-            replace(case, expected=rows[case.id])
-            for case in whole.cases
-            if rows[case.id]
-        ),
-        specs=specs,
-        model_checked=(),
-        overlay=laid,
-    )
-
-
-def refuse_twins(
-    app: str,
-    twins: Sequence[Twin],
-    modelled: Collection[str],
-    cases: Mapping[str, Case],
-) -> None:
-    """Refuse `app`'s `twins` unless each is a spec that a model checks and runs under
-    its own dev bugs alone, where it finds a violation (ADR-0022's 2026-12-23 amendment).
-    `cases` is the whole manifest, so that a twin under a case of the test split is
-    refused too."""
-    names = {twin.id for twin in twins}
-    rows = [
-        (case, row)
-        for case in cases.values()
-        for row in case.expected
-        if case.app == app and row.spec in names
-    ]
-    listed = {f"{case_id} with {twin.id}" for twin in twins for case_id in twin.cases}
-    found = {f"{case.id} with {row.spec}" for case, row in rows}
-    for differ, what in (
-        (
-            names ^ set(modelled),
-            "the roster's twins have to be its visual: model specs, and these differ",
-        ),
-        (
-            listed ^ found,
-            "a twin's cases in the manifest have to be the roster's, and these differ",
-        ),
-        (
-            {case.id for case, _ in rows if (case.kind, case.split) != ("bug", "dev")},
-            "a twin runs only under a dev bug, and these cases aren't one",
-        ),
-        (
-            {f"{case.id} with {r.spec}" for case, r in rows if r.verdict != VIOLATED},
-            "a twin's row has to be expectation_violated, and these aren't",
-        ),
-    ):
-        if differ:
-            raise ValueError(f"{app}: {what}: {', '.join(sorted(differ))}")
+    """`app`'s twins with their cases (`run_inputs.select_twins`), and the project with
+    the overlay of that name laid over its config."""
+    chosen = run_inputs.select_twins(root, app, listed)
+    if overlay is None:
+        return chosen
+    laid, project = overlays.read(root, overlay), chosen.project
+    config = overlays.laid(project.config, laid, chosen.split, "verified")
+    return replace(chosen, project=replace(project, config=config), overlay=laid)
 
 
 def _prepare(args: argparse.Namespace, tools: Tools, key: str) -> Run:
