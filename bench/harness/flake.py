@@ -212,7 +212,7 @@ class Run:
 
         A Ctrl-C counts until the command stops listening to it, which is just before
         it looks for one (ADR-0015's #470 amendment). So none can land between that
-        look, the report and the exit code, and the two always agree."""
+        look, the report and the exit code, or make the last two differ."""
         if self.code is not None:
             return self.code
         progress = self.progress

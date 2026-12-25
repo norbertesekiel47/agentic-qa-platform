@@ -686,8 +686,12 @@ class EndingTests(FlakeTestCase):
     ) -> Iterator[None]:
         """`before` runs just before the command stops listening to Ctrl-C, and
         `after` Ctrl-Cs land just after. No Python code runs between `before` and the
-        real `signal.signal`, so a signal that `before` leaves waiting still waits as
-        that one starts."""
+        call of the real `signal.signal`, so a signal that `before` leaves waiting
+        still waits as that call starts.
+
+        That one is a Python function around a C one, so the handler can run as it is
+        entered. A test then shows that a Ctrl-C which still waits at the call isn't
+        lost, and not that the C function itself would run its handler."""
         real = signal.signal
 
         def wrapped(number: int, handler: Any) -> Any:
@@ -1111,6 +1115,9 @@ class SourceTests(RefusalTestCase):
                     f"{config}: Git was told not to show its changes (skip-worktree or "
                     "assume-unchanged)"
                 )
+                # It comes before an `--out` that exists.
+                self.out.mkdir(parents=True)
+                self.assertIn(f"{config}: Git was told", self.refused())
                 del self.bench.config["budgets"]
                 self.repo.git("update-index", f"--no-{told}", "--", config)
         self.runs()
