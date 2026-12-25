@@ -970,7 +970,7 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   6. *A bare tag may be a scope when it holds the words.* The generator leaves bare tags out because they name every element of their kind. The words remove that reason, and a plain table row has nothing else.
   7. *Heal never rebinds a row target, even if another locator finds the pick alone.* Once a row has gone, the last look-alike button is found alone by its class, so a wrong pick would press another row's control.
   8. *Heal also stops on a covered row target.* An `uncover` turn wouldn't change the target, but its request would carry the row's words. **The cost, a limit: a dialog over a row's control ends the run `inconclusive`, where the same dialog over any other target can be closed.**
-  9. *The rule holds for `fill`, `select` and `fill_secret` too.* A scope changes none of their own checks.
+  9. *The rule holds for `fill`, `select` and `fill_secret` too.* A scope changes none of their own checks. So a field in a table's row, whose label covers its center, is found by the row's words and filled by the #458 amendment's rule (`test_a_covered_field_is_found_by_its_rows_words`).
   10. *A run is at most 100 characters*, the longest string a heal already accepts in a locator, *and a list at most 64 runs.* A spec of 182 words shares 60 runs with a page of 17,205 words, so the second bound is there to have one, not to be met.
   11. *`holds_text` is a list of plain strings,* also for one run, so that a script has one form of it. A run names no step, unlike `holds_value`, so an object would add nothing.
 - **Which row: every ancestor that holds more of the spec's words.** The spec let one scope hold one run, the longest first, from whichever ancestor held it. Strict replays on later pages of the same app showed that this can press another row's button, and so can its opposite, the nearest ancestor first. Each cell says whose button a real strict replay pressed on the later page, or that it drifted, with the locator the generator wrote on the first page (`test_a_later_page_ends_in_the_named_row_or_in_drift`; each other rule was planted in a scratch copy of the second build, `1bc80e01`):
@@ -1080,10 +1080,10 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | `1bc80e01`, with only `_TRIES` read when a look starts, so that a test can lower it | the same | 30 failed, 109 passed. On nine of the 12 later pages added after it, another row's button was pressed, two were refused at explore, and the other 19 tests' locators lacked the outer scopes |
   | | `pytest packages/runner/tests/test_row_text_shapes.py` | 18 failed, 21 passed: nine lists with names beside their rows got a locator, with 11 tries left of the budget the row's own scope was missing, and a control 25 boxes deep was refused |
   | `332a5d14`, before the second and third kind of name | the same, whose lists are strict replays now | 14 failed, 47 passed: on 14 lists explore wrote a locator, and the replay pressed another row's button in a run that passed |
-  | | `pytest packages/runner/tests/test_row_text.py` | 1 failed, 139 passed: the `ValueError` |
+  | | `pytest packages/runner/tests/test_row_text.py` | 1 failed, 139 passed: the `ValueError`. The covered field's test came after, with #458 |
   | | `pytest packages/core/tests/test_compiled_row_text.py` | 8 failed, 62 passed: a row's css that names no row loaded |
-- **Green.** With the change, the same commands pass: 70 of the core file, 140, 61 and 7.
-- **Planted faults.** 103, each planted alone on a copy of the branch, with its tests run before and after. Without a fault they pass.
+- **Green.** With the change, the same commands pass: 70 of the core file, 141, 61 and 7.
+- **Planted faults.** 106, each planted alone on a copy of the branch, with its tests run before and after. Without a fault they pass.
 
   | Fault | What turned red |
   |---|---|
@@ -1157,6 +1157,7 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | The loader lets a check read a row target; or `model_verify` alone (2 faults) | `test_no_check_reads_a_target_found_by_its_rows_text`: all 18 cases, and its three of `model_verify` |
   | Row text comes before a typed value | `test_a_value_the_run_typed_comes_before_the_specs_words` |
   | A scope `drop` names is tried | `test_no_run_is_left_out_for_a_dropped_scope`; `test_explore_never_scopes_a_row_by_a_bound_value` |
+  | Only a click's target is found by its row; a covered field takes no fill, or only with all eight points free (3 faults) | `test_a_covered_field_is_found_by_its_rows_words` |
   | *Whose words* | |
   | Admission: no word check; the entries read as one text; `expect` counts (3 faults) | `test_a_script_holds_only_the_specs_own_words`: its seven refusals, the two `across` cases, and `in expect alone` |
   | The generator takes words from `expect`; it takes none from `goal` (2 faults) | `test_explore_refuses_a_look_alike_the_spec_doesnt_tell_apart`, on `named in expect alone`; `test_a_look_alike_is_explored_by_the_specs_words_then_replays`, both cases |
