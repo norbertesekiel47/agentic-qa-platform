@@ -832,6 +832,105 @@ This extends "Locator grammar" and the 2026-10-02 amendment's "What counts as st
   | A heal's cap of 100 characters gone | `test_a_locator_string_over_100_characters_is_never_written`, on "a_dotted_name" and the older cases |
 - **Consequences.** No change to the compiled format, its reader, the loader, the heal-patch validator, an error's words, a prompt, a tool or a cassette, and none under `packages/core/src`. A part's description shows the model only stable classes, so a class in this form is no longer shown there. No dependency, request, model call, paid resource or tenant surface.
 
+## Amendment (2026-12-24): a field takes a fill when half of eight points in it are free, though its center is covered (#458)
+
+This changes one sentence of the 2026-10-02 amendment, "resolving a target per use", which stays as written there: "The rule is the same for every targeted step, `fill` and `select` included." A `fill`, a `select` or a `fill_secret` on a field whose center is covered is now made when enough of the rest of the field is free. The reason given there still holds, that a person can't fill a field under an overlay either: such a field has no free point, so it is still drift. A click keeps its rule, a committed one's label (#409) included, and so does a click a heal inserts. DATA_MODEL §7, *Resolution per use*, holds the conditions.
+
+The choices below are #458's spec writer's and the factory orchestrator's, accepted by the orchestrator on 2026-12-24 under the maintainer's general go-ahead of 2026-12-22 for M3; **the maintainer is told of them and hasn't reviewed them.**
+
+- **What failed.** A floating label is drawn over its field until the field holds text. On Medusa's unchanged storefront it is 90 by 20 px, 12 px in from the top and the left of a field 144 by 44 px, so it covers the field's center. Its `for` names no element, but its own `onClick` focuses the field, so a person fills it by clicking anywhere in it. The hit test asked only about the center. Explore generated no locator ("no locator of the grammar finds the input element alone for an action"), and a replay's locators all missed `not actionable`. Nothing behind the test needs the center: `BrowserSession.fill` sets the value in one script, and `select` uses Playwright's `select_option`, neither with the pointer.
+- **Choices.**
+  1. *What the rule lets through.* (A) Test a small, fixed set of other points in the field's first box, and take the field when enough of them are free. (B) Accept a cover at the center when it is a small element, not a control, inside the field's own wrapper. (C) Both. (D) No hit test for these steps, as in Playwright's own fill. **Chosen: A.** It is the issue's own outcome, that a person can click somewhere in the field, and it guesses nothing about whose element the cover is. Under B, "its own wrapper" is a guess from a DOM the page shapes: libraries nest the label differently, so it misses real floating labels and accepts a loading veil in the wrapper. C carries the same guess. D fills a field under any overlay. The cost of A: a cover that isn't the field's own counts the same, so a tooltip, or a dialog with no backdrop, that leaves enough of the field free is let through on purpose. A person fills such a field too.
+  2. *Which points.* (1) The centers of the other cells when the box is cut three by three: 1/6, 1/2 and 5/6 of its width and height, less the center. (2) Quarter points, eight again. (3) The centers of five by five cells, 24. (4) The centers of the four side cells alone. **Chosen: 1.** Quarter points fail as soon as the label is more than half the field's height, such as 24 px in a field of 44. Five by five refuses a one-line label as wide as the field. The four side cells nearly tie, with a limit of two: for one straight-edged cover they always give the eight's answer. They never look at a corner, though. With a label across the field and a badge of 40 by 11 px in each corner, 23% of the box is free, and the four say fill where the eight refuse. The eight cost four more hit tests in one script, asked only once the center has missed. They lie inside a rounded box whatever its `border-radius`, and are the same mirrored, so a right-to-left page gets the same answer.
+  3. *How many of them.* Three, four, five or six. **Chosen: four**, half of them, and the lowest limit that refuses every cover coming in from one side past the center. The table of limits below says what each lets through and refuses.
+  4. *Which steps.* (a) `fill`, `select` and `fill_secret`. (b) `fill` and `select` alone. **Chosen: a.** A password field under a floating label is the same pattern, and under b a sign-in form that has one can't be explored. What `fill_secret` checks, the secret's origin and its field, runs apart from the hit test and is unchanged.
+  5. *One use for these steps or two.* (1) One. (2) `"fill"`, for `fill` and `fill_secret`, and `"select"`. **Chosen: 2**, since the element must be one the step can act on: of a kind `BrowserSession.fill` fills, and editable now, or a `<select>`. Under 1, a `fill` whose locator finds a partly covered `<select>` or checkbox would go from drift to a failed step with its intent unresolved. The kinds are read by one script that the fill itself runs (`page_scripts._FILLED_BY`), so the two can't come to differ. Playwright's `is_editable` alone isn't enough: it is true for a checkbox and a file input. A read-only field stays drift.
+  6. *Where the test runs.* (a) In the page's world, beside the test of the center. (b) In the binding engine, in Playwright's utility world. **Chosen: a.** The hit test is already the page's word, not a control: a page that forges it could make the center pass today, and gains nothing new here. It still can't choose the element. Moving every hit test to the utility world would be a change of its own. The script holds the limit, compares the count with it, and answers yes or no, as the center's test does. The first version compared the count in the runner, and there a page did gain something: it can make a number arrive as `None` (LAB_NOTES, 2026-12-24), so the comparison raised `TypeError`, and `aqa replay` exited 1 with no `replay.json` and never ran the command's next spec.
+- **What was measured.** Each page was drawn in real Chromium through the runner's own session (Playwright 1.63.0, Chromium 153.0.8010.12, macOS). *Free area* counts a grid of about 1 px. *Center* is the old answer. The next three columns say how many of each set's points were free. *Answer* is what this branch's own code said. The field is 144 by 44 px where a row doesn't say.
+
+  | Page | Free area | Center | 3 by 3, of 8 | Answer | Quarter points, of 8 | 5 by 5, of 24 |
+  |---|---|---|---|---|---|---|
+  | Medusa: a label 90 by 20 from 12 px in | 70% | covered | 7 | fill | 7 | 13 |
+  | The same label at the exact center | 70% | covered | 8 | fill | 6 | 16 |
+  | The same label, 24 px high | 64% | covered | 7 | fill | 3 | 13 |
+  | Medusa's password: that label and a 52 by 20 eye button | 56% | covered | 6 | fill | 6 | 10 |
+  | A label as wide as the field, 20 px high | 52% | covered | 6 | fill | 6 | 10 |
+  | A `<select>` under a 90 by 20 label | 70% | covered | 8 | fill | 6 | 16 |
+  | A field 56 px high, a label 100 by 24 from 16 px in | 69% | covered | 7 | fill | 6 | 16 |
+  | A label with `pointer-events: none`, or behind the field | 100% | free | 8 | as before | 8 | 24 |
+  | An icon 24 by 24 at the center of 40 by 40 | 61% | covered | 8 | fill | 0 | 16 |
+  | An icon 20 by 20 at the right | 93% | free | 7 | as before | 8 | 21 |
+  | A label across, and a 40 by 44 button at the right | 37% | covered | 4 | fill | 4 | 8 |
+  | A low field, 24 px high, a label 90 by 20 at its center | 45% | covered | 6 | fill | 0 | 10 |
+  | A low field, 24 px high, a label 90 by 20 from 12 px in | 45% | covered | 3 | refuse | 3 | 5 |
+  | The same, 200 px wide | 60% | covered | 3 | refuse | 3 | 10 |
+  | A low field, 24 px high, a label 110 by 20 at its center | 33% | covered | 0 | refuse | 0 | 10 |
+  | A textarea 400 by 200, a label 120 by 24 at its center | 96% | covered | 8 | fill | 8 | 24 |
+  | A textarea 400 by 200, a card 280 by 140 at its center | 51% | covered | 0 | refuse | 0 | 16 |
+  | A tooltip over a corner, 60% by 60% | 63% | covered | 5 | fill | 5 | 16 |
+  | A bar over the top 45% | 55% | free | 5 | as before | 5 | 14 |
+  | A bar over the top 52% | 48% | covered | 3 | refuse | 3 | 10 |
+  | A bar over the top 80% | 20% | covered | 3 | refuse | 0 | 5 |
+  | A sticky header over the top 70%, on a page that can't scroll | 30% | covered | 3 | refuse | 3 | 5 |
+  | A sticky header over field and label, on a page that scrolls | 70% | covered | 8 | fill | 6 | 16 |
+  | Scrolled out of its container, under its label | 70% | covered | 8 | fill | 6 | 16 |
+  | Clipped to its left 40% (`overflow: clip`) | 40% | covered | 3 | refuse | 3 | 10 |
+  | A dialog with no backdrop over the middle 380 of 600 px | 36% | covered | 6 | fill | 0 | 10 |
+  | A full overlay, a transparent cover, a `showModal` backdrop, a cookie banner, drawn or in a frame | 0% | covered | 0 | refuse | 0 | 0 |
+  | Its own label over the whole field | 0% | covered | 0 | refuse | 0 | 0 |
+
+- **Why four.** For one straight-edged cover over the center, by arithmetic:
+
+  | Limit | What it lets through | What it refuses |
+  |---|---|---|
+  | 3 of 8 | also every bar, panel or header that covers up to five sixths of the field, so as little as 17% free | |
+  | **4 of 8** | at worst a cover of a corner that leaves 31% of the box free, or a band across the middle that leaves 33% | every cover from one side past the center; at worst one that leaves 78% free |
+  | 5 of 8 | the same: no single such cover leaves exactly 4 | two covers that leave 4, such as the label across with a button at the right |
+  | 6 of 8 | | also a tooltip over a corner (63% free), and a 90 by 20 label from the left in a field 32 px high (59% free) |
+
+- **The share is of points, not of area.** So a cover that leaves 31% of the box free can pass, and one that leaves 78% can fail.
+- **What stays drift, though a person could fill it.**
+  - A field wholly under its own label. A click on that label may focus the field, but no point finds the field itself. Bootstrap's and Material's labels take no pointer events, so they cover nothing.
+  - A low field, under about 30 px high, whose label runs from its left edge past its center, with up to 60% of it free. None of the sets takes it at half without also taking a panel from one side.
+- **Edges.**
+  - *A field in a scrolled container, or under a sticky header.* The scroll into view comes first, as before, and the points are read where it left the field.
+  - *A field clipped by `overflow: clip`, or wider than about one and a half viewports.* The points out of sight aren't free.
+  - *A field drawn in several boxes*, such as an inline `contenteditable` that wraps: its first non-empty box, as for the center.
+  - *An open shadow root:* through the field's own root, as before. An overlay in the page's own tree still covers it.
+  - *A field in a frame* is never reached: a page locator doesn't enter a frame, so it is `no match` before and after. A cookie banner that is a frame is a cover like any other.
+  - *Chromium's `elementFromPoint`* gives the cover for a point less than 1 px above its top edge or left of its left edge. So a test page keeps its covers 2 px or more away from a point they leave free.
+- **One table for the uses.** `locators.USES` maps an action's name to its use. Explore reads it for each call, and `use_of` reads it for replay and heal, so the three can't disagree. `use_of` still gives `"action"` for a click a repair inserted. A `fill` or a `select` a repair inserted, which only a person's patch can hold, gets the field's own use. `acts` now says "neither an assertion nor a negative check": a list of the uses that act would let a later one skip the hit test altogether.
+- **What an older script does.**
+  - *With every locator* (`aqa replay`, `aqa run` and explore's confirmation), a target that resolved resolves the same way. A target that was drift, because each of its locators found the same partly covered field, now resolves, and a heal is no longer asked to uncover it.
+  - *In the default order* (`executor.replay` without `every_locator`, which in this repository is `bench/harness/pilot_replay.py`), one more thing can change. When the first locator finds a partly covered field and a later one finds another field, the first now wins, where the later one did. That is what "in order" means. With every locator it is drift before and after, and only the first miss's word changes, from `not actionable` to `not unanimous`.
+  - The five scripts Conduit has committed resolve as they did, all 14 of their `fill` and `fill_secret` steps.
+- **Red.** With the fixture page and the tests alone (this branch's first commit, on `6d3788a3`), `test_covered_fields.py` failed 21 of its 50 tests and `test_covered_field_runs.py` failed 6 of its 8. The other 31 pin what must not change. The explore tests failed on "fill did not run: the address's postal code: no locator of the grammar finds the input element alone for an action", for the `select` on the same of its "select element", and for the `fill_secret` on "no locator could be generated for this element (withheld: the run has a test secret)". The heals had missed `not actionable` where `not unanimous` is expected, and the strict replay ended `inconclusive`.
+- **Red, for a page that lies about numbers.** With their tests alone, on the code that compared the count in the runner, seven tests failed on that `TypeError`: `test_a_page_that_lies_about_numbers_gets_the_same_answer` for resolution in order and with every locator, explore's generator and a repair's gate; the explore and the heal case `on-a-page-that-lies`; and `test_aqa_replay_on_a_page_that_lies_keeps_its_record_and_runs_the_next_spec`.
+- **Green.** With the change, the same two files passed 50 of 50 and 8 of 8, and again once `main` at `be7388d9` was merged. With the count compared in the script, and `main` at `dd24b00a` merged, they passed 54 of 54 and 11 of 11.
+- **Planted faults.** Each was planted alone on a copy of the branch, and both files were run on it. Without a fault, the copy passes. The last two rows came with the tests for a page that lies. The others were planted before those tests, on the first 58, so they don't name them. *The layout test* is `test_explore_resolution_and_a_repair_agree_on_a_covered_field`.
+
+  | Fault | What turned red |
+  |---|---|
+  | Explore: the navigator passes `"action"` | `test_a_field_under_its_label_is_explored_by_its_ref_then_replays`, all three steps |
+  | Heal: the generator is given `"action"` | `test_a_heal_rebinds_a_field_under_its_label_and_fills_it`, with a side effect and without |
+  | Heal: the side-effect anchor asks for `"action"` | that test, with a side effect; the layout test on each of the twelve layouts a step acts on |
+  | `fill_secret` keeps `"action"` | the layout test on the same twelve; `test_a_secret_goes_only_into_its_covered_field_on_its_origin`; the explore test for `fill_secret` |
+  | `acts` lists the old uses alone | 31 of the 58 tests, among them the layout test on every cover that must be refused, and on the field scrolled out of its container; every refused kind and state; and both drift tests of `test_covered_field_runs.py` |
+  | A limit of 3, and any one point | the same eight tests for each: the layout test on its seven layouts with three free points, and `test_any_four_free_points_are_enough_and_any_three_are_not` |
+  | A limit of 5 | the layout test on its three layouts with four free points, and the same test of any four |
+  | Quarter points | the layout test on the low field with a label at its center, the badge and both sets of five dots, and the same test of any four |
+  | One point asked twice, another never | the layout test on the badge, one set of five dots, the clipped field and the right-to-left panel, and the same test of any four |
+  | The page's document, not the field's own root | the layout test, on the field in an open shadow root |
+  | The bounding box, not the first box | `test_a_wrapped_field_is_judged_by_its_first_line`, on its first line's middle |
+  | The kind not asked, for a `fill` | `test_a_covered_element_the_step_cant_act_on_is_not_actionable` on a checkbox, a file input, a `<select>` and a `role="textbox"`; `test_a_covered_field_the_step_cant_fill_is_drift_with_no_intent` on a `<select>` |
+  | The kind not asked, for a `select` | the first of those, on a text field |
+  | Read-only not asked | the same, on a read-only field |
+  | Enabled not asked | the same, on a disabled `<select>` |
+  | The rule asked for a click step, for an inserted click, or in `UNOCCLUDED` | `test_a_click_and_what_a_person_sees_still_go_by_the_center`, for each of the three |
+  | The count of free points compared in the runner | the seven tests above, on `TypeError` |
+  | The limit given to the script as an argument | the four cases of `test_a_page_that_lies_about_numbers_gets_the_same_answer`, and the explore and the heal case `on-a-page-that-lies`: the argument is lost too, so a field with enough free points drifts |
+- **Consequences.** No change to the compiled format, the heal-patch validator, the record, a miss's word, a prompt, a tool, the binding engine or a cassette. No dependency, model call, paid resource or tenant surface. A covered field costs one or two more reads and one script per locator, asked only once the center has missed twice. Tests: `packages/runner/tests/test_covered_fields.py` (the points, the limit, the kinds and the agreement) and `test_covered_field_runs.py` (explore, replay and heal), on `tests/fixtures/pages/fields/address.html`.
+
 ## Amendment (2026-12-24): a row by the spec's own words (#434)
 
 A `css` locator may carry `holds_text`: a list of runs of words of the spec's `goal` or `steps`, each of which the element holds. As a scope it finds the one row, of several alike, that the spec names. Explore writes it last and for a step's target alone, and leaves out none of the spec's words that the row and what is around it hold, out to `<body>`. Nothing changes for a script without it. DATA_MODEL §7 holds the rules (*Row text*, *Row by its text*, *A row's text*, and what the loader, admission and the heal-patch validator refuse).

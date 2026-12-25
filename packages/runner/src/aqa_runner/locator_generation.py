@@ -54,6 +54,7 @@ from aqa_runner.browser_session import BrowserSession
 from aqa_runner.locators import (
     Absent,
     Resolved,
+    StepUse,
     Use,
     acts,
     css_query,
@@ -130,7 +131,7 @@ _IDENTITY_ENGINE = """(() => {
 })()"""
 
 # What a use puts a target to (aqa_runner.locators.Use).
-type GeneratedUse = Literal["click", "action", "assertion"]
+type GeneratedUse = StepUse | Literal["assertion"]
 
 # For each of the grammar's kinds, in its order, locators of that kind.
 type _ByKind = list[list[Locator]]

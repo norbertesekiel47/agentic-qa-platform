@@ -7,9 +7,9 @@ which the executor and the assertions' evaluation share."""
 
 import re
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, overload
+from typing import Final, Literal, overload
 
 from aqa_core.compiled import (
     ByCss,
@@ -18,8 +18,10 @@ from aqa_core.compiled import (
     ByRole,
     ByTestId,
     Click,
+    Fill,
+    FillSecret,
     Locator,
-    Step,
+    Select,
     Target,
 )
 from aqa_core.schema import Contract
@@ -37,15 +39,25 @@ from aqa_runner.binding import (
     nearest,
     same_element,
 )
+from aqa_runner.page_scripts import FILLABLE
 
-# What a step does to its target's element: click it, or anything that needs
-# the element itself, such as a fill, or a click a heal inserted. Only a
-# "click" may go through a control's label.
-type StepUse = Literal["click", "action"]
+# What a step does to its target's element: click it, fill it or select in it,
+# or, for a click a heal inserted, act on the element itself. Only a "click"
+# may go through a control's label, and only a "fill" or a "select" may act on
+# an element whose center is covered (`_free_enough`).
+type StepUse = Literal["click", "fill", "select", "action"]
 # What the target is for: an element a step acts on, an element an
 # assertion checks, or an element a negative check (not_visible) expects
 # not to see.
 type Use = StepUse | Literal["assertion", "negative_check"]
+# The use of each action that has a target, by the action's name. Replay and heal
+# read it through `use_of`, and explore for each call.
+USES: Final[Mapping[str, StepUse]] = {
+    "click": "click",
+    "fill": "fill",
+    "fill_secret": "fill",
+    "select": "select",
+}
 
 # Why one locator didn't give the match its use needs: the page's misses,
 # then a contracted target's region misses (`aqa_runner.binding`). Under
@@ -101,14 +113,14 @@ class Unresolved:
 
 def acts(use: Use) -> bool:
     """Whether `use` is a step's, whatever the step does to the element."""
-    return use in ("click", "action")
+    return use not in ("assertion", "negative_check")
 
 
-def use_of(step: Step, *, inserted: bool) -> StepUse:
-    """What `step` puts its target to. A click a repair `inserted` needs the
-    element itself: only a committed one goes through a label (ADR-0025's #409
+def use_of(step: Click | Fill | FillSecret | Select, *, inserted: bool) -> StepUse:
+    """What `step` puts its target to (`USES`). A click a repair `inserted` needs
+    the element itself: only a committed one goes through a label (ADR-0025's #409
     amendment)."""
-    return "click" if isinstance(step, Click) and not inserted else "action"
+    return "action" if inserted and isinstance(step, Click) else USES[step.action]
 
 
 # A private-use glyph that Chromium puts into an accessible name, from an
@@ -329,6 +341,34 @@ _RECEIVES_POINTER = (
 }"""
 )
 
+# How many free points a field whose center is covered needs, of eight (ADR-0025's
+# #458 amendment).
+_ENOUGH_FREE: Final = 4
+# Whether that many points find `element`, each as the center does: the centers of
+# the other cells when its first non-empty rect is cut three by three. The script
+# holds the limit and answers yes or no, as the center's test does: a page can make a
+# number that goes into a script or comes out of it arrive as nothing.
+_POINTS_FREE = (
+    f"(element) => {{ const enough = {_ENOUGH_FREE};"
+    """
+    const piece = [...element.getClientRects()].find(
+        (rect) => rect.width > 0 && rect.height > 0
+    );
+    if (piece === undefined) return false;
+    const root = element.getRootNode();
+    let free = 0;
+    for (const column of [1, 3, 5]) for (const row of [1, 3, 5]) {
+        if (column === 3 && row === 3) continue;
+        const hit = root.elementFromPoint(
+            piece.left + piece.width * column / 6, piece.top + piece.height * row / 6
+        );
+        if (hit !== null && element.contains(hit)) free += 1;
+    }
+    return free >= enough;
+}"""
+)
+_IS_SELECT = "(element) => element instanceof HTMLSelectElement"
+
 UNOCCLUDED = (
     "(element, [minSize, inViewport]) => {"
     + _HITS
@@ -346,15 +386,16 @@ async def _actionable(page: Page, element: ElementHandle, use: Use) -> bool:
     """Visible, enabled and receiving pointer events, judged now (ADR-0025,
     "resolving a target per use"): the same for every step that targets an
     element, but for a click on a radio or checkbox, which its own label may
-    receive for it (`binding.label_for_click`)."""
+    receive for it (`binding.label_for_click`), and a fill or a select, which a
+    field whose center is covered takes while enough of it is free
+    (`_free_enough`)."""
     try:
-        if (
-            await element.is_visible()
-            and await element.is_enabled()
-            and await element.evaluate(_RECEIVES_POINTER)
-        ):
+        shown = await element.is_visible() and await element.is_enabled()
+        if shown and await element.evaluate(_RECEIVES_POINTER):
             return True
-        return use == "click" and await _received_by_its_label(element)
+        if use == "click":
+            return await _received_by_its_label(element)
+        return shown and await _free_enough(element, use)
     except Error:
         # Playwright's general error type: here the element left the page
         # between two checks, a navigation replaced the document, or the
@@ -363,6 +404,19 @@ async def _actionable(page: Page, element: ElementHandle, use: Use) -> bool:
         if page.is_closed():
             raise
         return False
+
+
+async def _free_enough(element: ElementHandle, use: Use) -> bool:
+    """Whether the step can fill `element`, or select in it, and enough of the
+    points around its covered center are free, where the scroll into view left it
+    (ADR-0025's #458 amendment). Any other step needs the center."""
+    if use == "fill":
+        fits = await element.evaluate(FILLABLE) and await element.is_editable()
+    elif use == "select":
+        fits = await element.evaluate(_IS_SELECT)
+    else:
+        return False
+    return bool(fits and await element.evaluate(_POINTS_FREE))
 
 
 async def _received_by_its_label(control: ElementHandle) -> bool:
@@ -420,7 +474,7 @@ async def _match(
 
 @overload
 async def resolve(
-    page: Page, target: Target, use: Literal["click", "action", "assertion"]
+    page: Page, target: Target, use: StepUse | Literal["assertion"]
 ) -> Resolved | Unresolved: ...
 
 
@@ -439,6 +493,8 @@ async def resolve(
     - An action needs the first unique match that is actionable. A click on
       a radio or checkbox that is hidden under its own label is, when that
       label takes the click for it; the element found is still the control.
+      A field whose center is covered is, for a step that fills it or selects
+      in it, when enough of it is free.
     - An assertion needs the first unique match; being attached is enough.
     - A negative check counts visible matches only, judged by the binding
       engine's own check (the engines must be registered,
@@ -470,7 +526,7 @@ async def resolve(
 
 @overload
 async def resolve_every(
-    page: Page, target: Target, use: Literal["click", "action", "assertion"]
+    page: Page, target: Target, use: StepUse | Literal["assertion"]
 ) -> Resolved | Unresolved: ...
 
 
