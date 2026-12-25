@@ -399,10 +399,11 @@ class BindingRefusedError(LocatorError):
 
 
 def _name_as_written(name: str | None) -> str | None:
-    """A snapshot name, decoded from JSON, or None for one that can't be written
-    (`_writable`). (Playwright 1.63's snapshot leaves out a name of thousands of
-    characters itself.)"""
-    return None if name is None else _writable(json.loads(name))
+    """A snapshot name, decoded from JSON, or None for one that can't be read
+    (`_unquoted`) or written (`_writable`). (Playwright 1.63's snapshot leaves out
+    a name of thousands of characters itself.)"""
+    said = None if name is None else _unquoted(name)
+    return None if said is None else _writable(said)
 
 
 def _writable(name: str) -> str | None:
@@ -442,7 +443,8 @@ def snapshot_elements(snapshot: str) -> dict[str, tuple[str, str | None]]:
 def _unquoted(text: str) -> str | None:
     """A `text` of a snapshot's line, as the page has it. Playwright quotes one
     that YAML would misread as JSON does, but for a control character, and one
-    with such a character reads as None."""
+    with such a character reads as None. So does one with an escape that the scan
+    for bound values cut."""
     if not text.startswith('"'):
         return text
     try:

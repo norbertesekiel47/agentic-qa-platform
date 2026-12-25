@@ -21,10 +21,12 @@ from aqa_runner.locator_generation import (
     TargetUses,
     name_under,
     seen_element,
+    snapshot_elements,
 )
 from aqa_runner.locators import name_pattern
 from aqa_runner.navigator import AssertCheck, Click, Finish
 from aqa_runner.navigator_tools import ActionResult, Attempt, Finished
+from aqa_runner.redaction import Redactor
 from aqa_runner.snapshot_refs import LEFT_OUT
 from playwright.async_api import ElementHandle, Error
 from playwright.async_api import Locator as PlaywrightLocator
@@ -163,6 +165,16 @@ def test_lines_that_dont_spell_a_name_give_none(lines: list[str]) -> None:
 )
 def test_nothing_is_read_under_any_other_line(control: str) -> None:
     assert name_under(under("- paragraph: x", control=control), "e21") is None
+
+
+def test_a_name_that_the_scan_cut_an_escape_of_is_none() -> None:
+    # Playwright writes a backspace as `\b`, whose `b` the value takes.
+    scan = Redactor([bound("http://127.0.0.1", "bfake-value-49")])
+    snapshot = scan.redact(under(r'- img "\bfake-value-49" [ref=e22]'))
+
+    assert r'img "\[SECRET:TEST_PASSWORD]"' in snapshot
+    assert snapshot_elements(snapshot)["e22"] == ("img", None)
+    assert name_under(snapshot, "e21") is None
 
 
 _FILE = Path(__file__).resolve().parents[3] / "tests/fixtures/pages/labels/paying.html"
