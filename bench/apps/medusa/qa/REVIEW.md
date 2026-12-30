@@ -36,12 +36,12 @@ This file holds no ground truth: which case breaks which expectation lives only 
 ### `product-details`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The sweatpants' own page is shown, at the address /dk/products/sweatpants | `url_matches` `/dk/products/sweatpants(\?\|$)` (path) | `text_visible` "Medusa Sweatpants": the store's list shows it too |
+| 0 | The sweatpants' own page is shown, at the path /dk/products/sweatpants, with any query or none | `url_matches` `/dk/products/sweatpants(\?\|$)` (path) | `text_visible` "Medusa Sweatpants": the store's list shows it too |
 | 1 | The page's heading reads "Medusa Sweatpants" | `text_in_target` on the product's heading, `div#product-info h1` | "sweatpants" alone: the description says it |
 | 2 | The page shows the description "Reimagine the feeling of classic sweatpants. […]" | `text_visible`, the whole text: nothing else on the page says it | Part of the sentence: another product's description shares most of its words |
 | 3 | The product's price is €10.00 | `text_in_target` "€10.00" on the price in the form that adds the product to the cart | `text_visible` "€10.00": each related product's card shows it |
 | 4 | The sizes S, M, L and XL are offered | `text_in_target` on the form's group of sizes, one per size | "XL" alone: it says nothing of the other three |
-| 5 | *(visual: deterministic)* The product's first photo fills its frame from top to bottom, with the sweatpants in their natural proportions | `pixel_diff` on the first photo's frame, which holds nothing else | `visible_unoccluded` on the photo: it passes however the photo is drawn. The invariant for broken images: a photo that loads can still be drawn wrong |
+| 5 | *(visual: deterministic)* The frame of the product's first photo is filled from top to bottom, with the sweatpants in their natural proportions | `pixel_diff` on the first photo's frame, which holds nothing else | `visible_unoccluded` on the photo: it passes however the photo is drawn. The invariant for broken images: a photo that loads can still be drawn wrong |
 
 ### `choose-variant`
 | # | Expectation | Establishing check(s) | Not acceptable |
@@ -73,7 +73,7 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 ### `update-cart`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The cart's summary shows a discount of €6.00 | `text_in_target` "Discount - €6.00" on the cart's summary | "BENCH20 (20%)": it says that the code was taken, not what it takes off |
+| 0 | The cart's summary shows "Discount - €6.00" | `text_in_target` "Discount - €6.00" on the cart's summary | "BENCH20 (20%)": it says that the code was taken, not what it takes off |
 | 1 | The cart's total is €24.00 | `text_in_target` "€24.00" on the total in the cart's summary | `text_visible` "€24.00": the sweatshirt's own line shows it too. Expectation 0 again: a discount can show and not be taken off |
 | 2 | The header's cart link reads "Cart (3)" | `text_in_target` "Cart (3)" on the header's cart link. It is what establishes the quantity: the cart holds nothing but the sweatshirts | The picker's text: it holds 3 whatever is chosen |
 | 3 | *(visual: deterministic)* The "Go to checkout" button is in view and not covered by anything | `visible_unoccluded` on the button. Nothing scrolls first, and all of it fits the viewport | `text_visible` "Go to checkout": it passes wherever the button is |
@@ -111,7 +111,7 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
 | 0 | The payment step is open, at the address /dk/checkout?step=payment | `url_matches` `/dk/checkout\?step=payment(&\|$)` (path and query) | `text_visible` "Payment": the heading shows on every step |
-| 1 | The delivery step shows Express Shipping as the chosen method | `text_in_target` "Express Shipping" on the closed delivery step's method | An amount: both options cost €10.00. `text_visible` "Express Shipping": the open step lists it as a choice |
+| 1 | The delivery step shows the chosen method as "Method Express Shipping" | `text_in_target` "Express Shipping" on the closed delivery step's method | An amount: both options cost €10.00. `text_visible` "Express Shipping": the open step lists it as a choice |
 
 ### `guest-checkout`
 | # | Expectation | Establishing check(s) | Not acceptable |
@@ -166,8 +166,8 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
 | 0 | The page says "Order number: 1" | `text_visible` "Order number: 1" | The page's address: it holds the order's ID even when the page says that the order doesn't exist |
-| 1 | The order lists the Medusa Sweatshirt as "Medusa Sweatshirt Variant: M 2x" | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
-| 2 | *(visual: deterministic)* The order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
+| 1 | The order's table of items shows "Medusa Sweatshirt Variant: M 2x" | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
+| 2 | *(visual: deterministic)* The line that shows the order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
 
 ### Evidence for the account
 On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this section.
@@ -189,7 +189,7 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 ### `switch-region`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The sweatshirt's page in Germany's store is shown, at the address /de/products/sweatshirt | `url_matches` `/de/products/sweatshirt(\?\|$)` (path) | Expectation 1 again: the heading is the same in every country. The menu's "Shipping to: Germany": the flow doesn't open the menu again |
+| 0 | The sweatshirt's page in Germany's store is shown, at the path /de/products/sweatshirt, with any query or none | `url_matches` `/de/products/sweatshirt(\?\|$)` (path) | Expectation 1 again: the heading is the same in every country. The menu's "Shipping to: Germany": the flow doesn't open the menu again |
 | 1 | The page's heading reads "Medusa Sweatshirt" | `text_in_target` "Medusa Sweatshirt" on the product's heading, `div#product-info h1` | Expectation 0 again: a page can fail at the right address |
 
 ### `search-products`
@@ -204,7 +204,7 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 | 0 | The page's heading reads "Sweatshirts" | `text_in_target` "Sweatshirts" on the page's main heading, `h1`. Every page has one there, so the text is what names the category | `text_visible` "Sweatshirts": the footer says it on every page |
 | 1 | The category's list of products shows "Medusa Sweatshirt" | `text_in_target` "Medusa Sweatshirt" on the category's list of products | The address: it names the category, not what is in it |
 | 2 | The sweatshirt's price is €10.00 | `text_visible` "€10.00": the page shows one price | Expectation 1 again: a card shows its name whatever it costs |
-| 3 | *(visual: deterministic)* The category's heading is drawn in full, with no letter cut off | `pixel_diff` on the block that holds the heading, `div.flex-row.mb-8.text-2xl-semi`. That is the block on any category's page, and not the heading itself: its size doesn't depend on the heading's | Expectation 0 again: text that is cut off is still in the page. `visible_unoccluded`: the center of a cut heading is in view |
+| 3 | *(visual: deterministic)* The block that holds the category's heading shows it in full, with no letter cut off | `pixel_diff` on the block that holds the heading, `div.flex-row.mb-8.text-2xl-semi`. That is the block on any category's page, and not the heading itself: its size doesn't depend on the heading's | Expectation 0 again: text that is cut off is still in the page. `visible_unoccluded`: the center of a cut heading is in view |
 
 ### Evidence for countries, search and categories
 On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **40 of 40 checks held**, 16 expectation checks and 24 invariant checks. The SHA, the date and the script are in the pull request that added this section.
