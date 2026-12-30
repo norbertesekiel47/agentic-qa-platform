@@ -80,8 +80,10 @@ class RefusedWriteError(ValueError):
 
 
 class LinkedPlaceError(ValueError):
-    """A place in a record that is a link, or is below one: a record writes
-    only in itself, so nothing is written."""
+    """A place in a record that is a symbolic link, or is below one: a record
+    writes only in itself, so nothing is written. A part, `attempt-<n>` or
+    `confirmation`, is checked from its own folder down, not from the run's
+    folder above it (#541)."""
 
 
 class BrokenJournalError(OSError):
