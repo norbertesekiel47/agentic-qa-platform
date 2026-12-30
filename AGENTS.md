@@ -51,6 +51,7 @@ Run every command from the repository root. You need uv, which installs the Pyth
 
 ```bash
 uv sync --locked                     # install the workspace from uv.lock, as CI does
+sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }   # CI's Ubuntu runners only: drop a slow package mirror (ADR-0029)
 uv run playwright install --with-deps --only-shell chromium                     # the headless shell the browser tests launch
 # Chromium's sandbox can't start where AppArmor restricts unprivileged user namespaces
 # (Ubuntu 23.10 and later, CI's runners included), so the browser tests fail there. CI logs
@@ -77,7 +78,7 @@ uv run mypy --platform linux                                                   #
 uv run mypy --strict --no-explicit-package-bases .claude/hooks bench/harness .github/scripts conftest.py   # types: scripts
 uv run pytest --cov                                                            # every test, and the coverage floor
 # CI runs the tests in shards and holds the floor on their combined data (ci.yml's tests and python
-# jobs). One shard as CI runs it, with SHARD set to its K/N, such as SHARD=2/6:
+# jobs). One shard as CI runs it, with SHARD set to its K/N, such as SHARD=2/8:
 uv run pytest --cov --cov-report= --cov-fail-under=0 --shard "$SHARD" --shard-record shard-record.json   # part of the suite: the floor waits for the combined data
 # The python job's steps, on a run's shards: gh run download RUN --pattern 'shard-*' --dir shards
 python3 .github/scripts/check_shards.py shards                                 # every collected test ran in exactly one shard
