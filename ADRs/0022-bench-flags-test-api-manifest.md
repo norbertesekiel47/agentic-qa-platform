@@ -458,3 +458,52 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 The 2026-12-23 amendment on twins (#381) lists who applies its rule, and ends with "#393 when it builds the verified table". Read #485 there: #393 became three tickets, and #485 has the verified run of the twins.
 
 Its command, `bench/harness/verified.py`, now enforces the rule. It refuses to start, and names the IDs, unless the roster's twins are exactly the app's `visual: model` specs, the manifest and the roster pair the same cases and twins, and each of those cases is a dev bug whose row on the twin is `expectation_violated`. A test holds the committed manifest and roster to the same check.
+
+## Amendment (2026-12-29): a test run states the content hash (#540)
+
+The test split runs once for each app, and a run counts from its start record, which is written before anything runs. So a start by accident counts too.
+
+Two missing files stop one today: the content hash, which #389 commits, and the compiled scripts, which #390 and #391 commit. After those, a full dev command with `dev` changed to `test` would pass the guard on an app's first run, because no refusal asks for anything that such a command doesn't have.
+
+**Chosen:** `run.py --split test` needs `--content-hash`, the first 12 to 64 characters of the hash in `bench/manifest.v1.content.sha256`. A resume needs it too, and `--split dev` refuses it. The value names what is run, nobody types it by habit, and it changes when a test case does. It guards against a slip. It is no secret, and it is published with the command line.
+
+**Turned down:**
+- a plain flag, such as `--yes`: it is typed by habit and names nothing;
+- a question at the terminal: a command without a terminal can't answer it, and the published line wouldn't show the answer;
+- an environment variable: it stays set for the next command, and it isn't in the published line;
+- the split hash: it stays the same when a test case's spec or check changes.
+
+### Where it stands in the guard's order
+
+- **Its form comes last among the options of refusal 3,** before the tree is read. So whoever slipped reads what the option is for, and not that the tree is dirty.
+- **Its value comes right after refusal 8.** Only then is the committed hash known to be there, unhidden and right.
+  - Turned down: comparing it with the file before refusals 6 and 8. The file can still be missing, uncommitted or stale then, so a match would say nothing.
+- **Both have one message.** It says what the option is for and where the value stands. It shows neither the hash nor what was typed, and no command that could be pasted.
+- **`starts.guard` takes the value as a required argument,** so no caller can leave it out.
+
+**It isn't in the plan.** The plan has the whole hash already (`freeze`), and a resume that typed another length would look like another run. It shows only in the command line, which is kept as typed.
+
+### The other commands
+
+None of these can reach a test case, so none has the option. Each test in the table failed on a fault planted in a copy on 2026-12-29: a flag switched on in the flake run, and for the others the check in the second column taken out.
+
+| Command | Why it can't reach a test case | The test |
+|---|---|---|
+| `pilot.py` | It keeps the app's dev cases only, no option names a case, and a patch has to be for one of those cases | `test_pilot.py`, `test_runs_clean_repeats_then_each_dev_flag_serially` |
+| `flake.py` | It switches to the clean app only | `test_flake.py`, `test_no_flag_is_switched_on_and_no_file_names_a_split_or_a_case` |
+| `verified.py` | Its cases come from the dev split, and a twin under a test case is refused | `test_verified.py`, `test_a_test_split_case_and_a_benign_one_are_refused_though_both_agree` |
+| An overlay | `overlays.laid` refuses any split but dev | `test_overlays.py`, `test_the_function_that_lays_one_refuses_any_split_but_dev` |
+
+`toggle.py` does switch test cases on, for its checks. No agent runs there and no start record is written, so that isn't a run of the test split.
+
+### What it doesn't stop
+
+- A test command that is copied whole, from the shell's history or from a published file. There the start record stops a second run.
+- A script that reads the file and fills the value in.
+- `flags.py set` with a test case, followed by an `aqa run` that is typed by hand.
+
+**State on 2026-12-29:** the hash file isn't committed yet (#389), so no value can pass. One that looks right gets refusal 6.
+
+**Who chose:** the factory, on 2026-12-29. The maintainer hasn't reviewed it.
+
+**Consequences.** The refusals keep their numbers. The plan, the start record, the reports and the exit codes don't change. *Cost impact:* none.
