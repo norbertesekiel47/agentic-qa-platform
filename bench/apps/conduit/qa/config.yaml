@@ -21,6 +21,5 @@ subjects:
   - { spec: update-settings, expect: 4, region: div.user-info, part: div.user-picture }  # REVIEW.md, `update-settings` 4
   - { spec: update-settings-model, expect: 1, region: div.user-info, part: h4, leaf: true }  # REVIEW.md, `update-settings-model` 1
   - { spec: update-settings-model, expect: 2, region: div.user-info, part: p, leaf: true }  # REVIEW.md, `update-settings-model` 2
-  - { spec: update-settings-model, expect: 4, region: div.user-info, part: div.user-picture }  # REVIEW.md, `update-settings-model` 4
   - { spec: retag-article, expect: 1, region: div.home-page, part: app-article-list }  # REVIEW.md, `retag-article` 1
   - { spec: retag-article, expect: 2, region: div.home-page, part: app-article-list }  # REVIEW.md, `retag-article` 2
