@@ -57,6 +57,12 @@ from test_starts import Repo
 
 REASON = "Power cut at 14:00"
 RECORD = STARTS / "v1.conduit.1.json"
+# What is said of every fault in the content hash that a command states.
+UNSTATED = (
+    "--split test: --content-hash: must be the first 12 to 64 characters of the hash "
+    "in bench/manifest.v1.content.sha256, to say which frozen benchmark you mean, so "
+    "that a dev command with one word changed can't start the test split"
+)
 
 
 class GuardedBench(Bench):
@@ -88,7 +94,8 @@ class GuardedBench(Bench):
         self.save()
         data = json.loads((self.root / manifest.MANIFEST).read_text())
         self.write(manifest.SPLIT_HASH, manifest.split_hash(data) + "\n")
-        self.write(freeze.CONTENT_HASH, freeze.content_hash(self.root) + "\n")
+        self.content_hash = freeze.content_hash(self.root)
+        self.write(freeze.CONTENT_HASH, self.content_hash + "\n")
         self.repo.commit()
 
     def write(self, name: Path, text: str) -> None:
@@ -98,6 +105,9 @@ class GuardedBench(Bench):
 class GuardTestCase(unittest.TestCase):
     """Commands typed at the root of `bench`'s repository. `code` stands in for where
     their code was loaded from, which here is really this repository."""
+
+    # Whether each `--split test` command states the content hash (#540).
+    states_the_hash = True
 
     def setUp(self) -> None:
         self.bench = GuardedBench(self)
@@ -123,7 +133,10 @@ class GuardTestCase(unittest.TestCase):
         self, *extra: str, app: str = "conduit", split: str = "test"
     ) -> tuple[int, str]:
         argv = ["--root", ".", app, "--split", split, "--max-usd", "5"]
-        argv += ["--out", str(self.out.relative_to(self.root)), *extra]
+        argv += ["--out", str(self.out.relative_to(self.root))]
+        if split == "test" and self.states_the_hash:
+            argv += ["--content-hash", self.bench.content_hash[:12]]
+        argv += extra
         shown = StringIO()
         with redirect_stdout(shown), redirect_stderr(shown):
             code = run.main(
@@ -681,6 +694,108 @@ class RefusalTests(GuardTestCase):
         self.assertIn(".scratch/first: exists", shown)
         self.fresh("cheap")
         self.assertIn("--max-usd", self.refused("--max-usd", "0.1"))
+
+
+class ContentHashTests(GuardTestCase):
+    """A test-split command says which frozen benchmark it means (#540)."""
+
+    def test_a_dev_command_with_one_word_changed(self) -> None:
+        """Whether or not the tree is clean, it says what the option is for."""
+        with patch.object(self, "states_the_hash", False):
+            self.assertEqual(self.refused(), UNSTATED)
+            self.assertRegex(self.refused("--spec", "alpha"), ": --case and --spec: ")
+            self.assertRegex(self.refused("--overlay", ""), ": --overlay: ")
+            notes = self.root / "notes.txt"
+            notes.write_text("fake-notes")
+            self.assertEqual(self.refused(), UNSTATED)
+            notes.unlink()
+        self.ran()
+
+    def test_a_value_of_another_form(self) -> None:
+        """It is found before the tree is read, so a dirty one changes nothing."""
+        right = self.bench.content_hash
+        values = {
+            "empty": "",
+            "11 characters": right[:11],
+            "upper case": "ABCDEF" + right[:12],
+            "65 characters": right + "0",
+            "a newline at the end": right[:12] + "\n",
+        }
+        for tree in ("clean", "dirty"):
+            for name, value in values.items():
+                with self.subTest(name, tree=tree):
+                    self.assertEqual(self.refused("--content-hash", value), UNSTATED)
+            (self.root / "notes.txt").write_text("fake-notes")
+
+    def test_a_value_that_is_not_the_start_of_the_hash(self) -> None:
+        right = self.bench.content_hash
+        split = (self.root / manifest.SPLIT_HASH).read_text()
+        other = "1" if right.endswith("0") else "0"
+        values = {
+            "zeros": "0" * 12,
+            "the split hash's": split[:12],
+            "the middle of it": right[26:38],
+            "its last character changed": right[:63] + other,
+        }
+        for name, value in values.items():
+            for app in ("conduit", "shop", "nosuchapp"):
+                with self.subTest(name, app=app):
+                    said = self.refused("--content-hash", value, app=app)
+                    self.assertEqual(said, UNSTATED)
+                    self.assertNotIn(value, said)
+                    self.assertNotIn(right[:12], said)
+
+    def test_a_wrong_value_passes_over_no_fault_of_the_file(self) -> None:
+        name = freeze.CONTENT_HASH
+        path, exclude = self.root / name, self.root / ".git/info/exclude"
+        exclude.parent.mkdir(exist_ok=True)
+
+        def missing() -> None:
+            path.unlink()
+
+        def ignored() -> None:
+            exclude.write_text(f"/{name}\n")
+            self.repo.git("rm", "-q", "--cached", "--", str(name))
+
+        def stale() -> None:
+            path.write_text("0" * 64 + "\n")
+
+        faults: dict[Callable[[], None], str] = {
+            missing: "not committed",
+            ignored: "not committed",
+            stale: "missing, or not the hash of the test cases, their specs and the "
+            "toggle checks (freeze.py prints it)",
+        }
+        for fault, says in faults.items():
+            with self.subTest(fault.__name__):
+                fault()
+                self.repo.commit()
+                said = self.refused("--content-hash", "0" * 12)
+                self.assertEqual(said, f"--split test: {name}: {says}")
+                exclude.write_text("")
+                self.bench.freeze()
+        self.ran()
+
+    def test_the_right_value_at_its_least_and_its_full_length(self) -> None:
+        for app, length in (("conduit", 12), ("shop", 64)):
+            with self.subTest(app, length=length):
+                self.fresh(app)
+                value = self.bench.content_hash[:length]
+                report = self.ran("--content-hash", value, app=app)
+                self.assertTrue(report["completed"])
+                self.assertIn(f"v1.{app}.1.json", self.records())
+                (typed,) = report["commands"]
+                self.assertIn(f" --content-hash {value}", typed)
+                plan = (self.out / "plan.json").read_text()
+                self.assertNotRegex(plan, "content.hash")
+
+    def test_a_dev_run_refuses_it(self) -> None:
+        for value in (self.bench.content_hash[:12], ""):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self.refused("--content-hash", value, split="dev"),
+                    "--content-hash: only with --split test",
+                )
 
 
 class ElsewhereTestCase(GuardTestCase):
@@ -1264,6 +1379,17 @@ class ResumeTests(StoppedTestCase):
         self.assertEqual(found["runs"]["conduit"]["start"], 1)
         rows = [line for line in text.splitlines() if line.startswith("| conduit | ")]
         self.assertEqual(len([line for line in rows if "Z | `" in line]), 1)
+
+    def test_a_resume_states_the_content_hash_too(self) -> None:
+        """At any length: the run is the same one (#540)."""
+        with patch.object(self, "states_the_hash", False):
+            self.assertEqual(self.not_resumed(), UNSTATED)
+        self.assertEqual(self.not_resumed("--content-hash", "0" * 12), UNSTATED)
+        before = self.records()
+        value = self.bench.content_hash[:20]
+        report = self.ran("--resume", "--content-hash", value)
+        self.assertTrue(report["completed"])
+        self.assertEqual((self.records(), before), ([RECORD.name], [RECORD.name]))
 
     def test_a_run_with_a_reason_goes_on_under_its_own_record(self) -> None:
         self.fresh("second")
