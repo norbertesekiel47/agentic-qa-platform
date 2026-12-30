@@ -229,3 +229,33 @@ They answered all three with "Yes to all of these three please".
 
   ADR-0007's 2026-12-24 amendment records the renewal and its check. No threshold changes.
 - **What this supersedes.** Four statements of the 2026-12-10 amendment, whose text is left as it was: the Planned table's date, as its first paragraph quotes it; the order chosen under "When", "mutation testing is due before #397, and the 100%-per-module coverage gate (#376) lands before #392"; the reason under "Why", "the per-module gate is cheap, so it comes before #392"; and the bullet "CONSTRAINTS.md's Planned rows, read under D9". Its tool, scope, threshold and where the job runs stand.
+
+## Amendment (2026-12-24): the linear-time tests read each child's thread clock (#447)
+
+`test_policy_linear.py`'s growth check failed in CI ten times in three days, three of them on `main` (#447). Each time a case that grows 4 times read about 1 ms at 25,000 repetitions and 8 ms at 100,000, against the limit of 8.
+
+- **The cause is a side effect of #414's `ulimit -t`.** Linux answers `time.process_time()` for a process with a CPU limit from a running total, which it brings up to date about once per scheduler tick. Without a limit it adds up the threads' exact times (`cpu_clock_sample_group` in `kernel/time/posix-cpu-timers.c`, v7.0). So a call of about 2 ms can read as one tick and one of about 8 ms as eight, and rounding decides the ratio.
+- **Where it was measured.** On 2026-12-24 a child read each clock in a loop for 0.3 s. These are the median steps between readings that differ:
+
+  | Clock | Limit | CI's runner (Linux 7.0.0-1024-azure, x86_64, `CONFIG_HZ=1000`) | A container on a Mac (Linux 7.0.14, arm64) | macOS 27.2 |
+  |---|---|---|---|---|
+  | `time.process_time()` | none | 1.1 µs | 0.37 µs | 1 µs |
+  | `time.process_time()` | `ulimit -S -t 6` | **1,000 µs** | **1,000 µs** | 1 µs |
+  | `time.thread_time()` | none | 1.1 µs | 0.37 µs | 0.21 µs |
+  | `time.thread_time()` | `ulimit -S -t 6` | 1.1 µs | 0.37 µs | 0.25 µs |
+
+- **Options.** (a) Read `time.thread_time()` in place of `time.process_time()`, twice. (b) Keep the clock, repeat each call until it has used 50 ms and take the mean. (c) Repeat each call a fixed number of times. (d) Lengthen the inputs. The counts are wrong verdicts from the file's own `growth()` on real children in the container, where the longer call takes about 8 ms of CPU time, or 20 ms for the growth of 9.2x. The time is for the five timed tests there:
+
+  | Option | Lines | Time | `variable`, lengthened to CI's 8 ms: failed | Growth of 5.5x: failed | Growth of 9.2x: passed |
+  |---|---|---|---|---|---|
+  | As it was | | 9.8 s | 12 of 2,000 | 38 of 100 | 32 of 100 |
+  | **(a) The thread's clock** | +4 −2 | 9.8 s | 0 of 2,000 | 0 of 100 | 0 of 100 |
+  | (b) A span of 50 ms | +12 −6 | 17.6 s | 0 of 2,000 | 0 of 100 | 0 of 100 |
+
+- **Chosen: (a).** It removes the cause and not only its effect, since the limit makes only the process's clock coarse. It adds no time to CI's test jobs, and it changes the fewest lines of a protected file. (b) would hold on a coarse clock too, for about 8 s more. (c) and (d) take at least 34 s for the same tests, and (d) moves `LENGTHS`. The factory's orchestrator chose (a) on 2026-12-24, and the maintainer hadn't reviewed the choice when this was written. #447's pull request has the commands, the commits and the output.
+- **What doesn't move:** `GROWTH_LIMIT`, `LENGTHS`, `NOISE_FLOOR`, `SAMPLES`, every CPU limit, `run_limited()` and its `ulimit`, and every case and expected result.
+
+Consequences:
+- **The check now rests on Linux's per-thread clock staying exact under a CPU limit,** as it was on CI's runner on that day. No test watches for that. If a later kernel or runner makes it coarse too, linear cases fail again with readings of whole ticks, some super-linear growth passes, and (b) is the way out.
+- `time.thread_time()` counts only the thread that reads it, and every timed call does its work in that thread. Work moved to another thread or process would escape the growth check, though not the child's CPU limit, which counts both.
+- This supersedes one statement of the #356 amendment, whose text is left as it was: "The check" bullet's "times each call with `time.process_time()`".

@@ -51,6 +51,8 @@ from aqa_runner.locators import (
 )
 from aqa_runner.locators import resolve as resolve_target
 from aqa_runner.page_scripts import (
+    CELLS,
+    CELLS_FREE,
     CLICK_HEARD,
     CONTAINS,
     FILL,
@@ -471,10 +473,14 @@ class BrowserSession:
 
     async def select(self, element: ElementHandle, option: str) -> Window:
         """Select the option of `element` whose value or label is `option`,
-        once the page and the element's frame are checked."""
+        once the page and the element's frame are checked. The pointer moves
+        onto the list first, as a person's would, so what an earlier click
+        opened under it closes (ADR-0025's #448 amendment). Where it can't move
+        (`_move_onto`), the option is selected without that."""
         async with self._turn:
-            await self._require_actionable(element)
+            frame = await self._require_actionable(element)
             window = self._next_window()
+            await self._move_onto(element, frame)
             # A string matches an option's value or its label:
             # https://playwright.dev/python/docs/api/class-elementhandle#element-handle-select-option
             await element.select_option(option)
@@ -860,6 +866,30 @@ class BrowserSession:
             heard.cancel()
             await listening.dispose()
         raise Error("click: the click on the control's label didn't reach the control")
+
+    async def _move_onto(self, element: ElementHandle, frame: Frame) -> None:
+        """Move the pointer, with no button pressed, onto the first of nine
+        points of `element` where the page's hit test finds it (`CELLS_FREE`).
+        It stays where it is when none does, when `element` has no box, when
+        Playwright's `Error` says that the page broke or went, and when `frame`,
+        `element`'s own, isn't the page's: that frame's hit test can't see what
+        the page draws over it. Nothing is scrolled or tried again.
+
+        The page's script says only which points are free. Where they are comes
+        from DevTools, as `box` reads it."""
+        if frame is not self.page.main_frame:
+            return
+        with suppress(Error):
+            free = str(await element.evaluate(CELLS_FREE))
+            box = await element.bounding_box()
+            if box is None or "1" not in free[: len(CELLS)]:
+                return
+            column, row = CELLS[free.index("1")]
+            # https://playwright.dev/python/docs/api/class-mouse#mouse-move
+            await self.page.mouse.move(
+                box["x"] + box["width"] * column / 6,
+                box["y"] + box["height"] * row / 6,
+            )
 
     async def _fill_where_bound(
         self, element: ElementHandle, secret: BoundSecret
