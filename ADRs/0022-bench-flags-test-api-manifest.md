@@ -85,7 +85,7 @@ The 2026-09-28 amendment's spec-file checks now read each spec through `aqa_core
 
 ## Amendment (2026-12-10): a roster first, a content hash over the test split's cases, and a `--split test` guard (#366, D2)
 
-This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). #378 has since committed the roster with its seeded splits (`bench/roster.v1.json`; bench/README.md, *The split draw*). #374 has since built the `--split test` guard. Only the freeze is still to be built: today the split hash covers split and family only, and until #389 commits the content hash the guard refuses every test-split run.
+This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). #378 has since committed the roster with its seeded splits (`bench/roster.v1.json`; bench/README.md, *The split draw*). #374 has since built the `--split test` guard. #389 has since frozen the benchmark and committed the content hash (the 2026-12-29 amendment on the freeze).
 
 - **Assignment options** (#366):
   - (a) Roadmap-literal: authors set each case's split as they plant, and one freeze PR checks the counts.
@@ -101,7 +101,7 @@ This settles who assigns the new cases' splits, what the freeze covers, and how 
   - #374's runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version; a rerun needs a stated reason, which the results file records.
   - The leakage note above is part of the choice.
 - **Why** (#366): it removes the author's choice of which cases land in the test split, and makes any edit after the freeze visible.
-- **Consequences.** Once #389 commits the content hash, it widens, without editing it, this ADR's 2026-09-28 Decision "Split freeze: the split assignment only": the split hash stays as it is, and the content hash sits beside it. Until then that Decision describes the freeze as it is. TESTING.md §5 says how M3 assigns and freezes the split.
+- **Consequences.** The content hash, which #389 committed on 2026-12-29, widens, without editing it, this ADR's 2026-09-28 Decision "Split freeze: the split assignment only": the split hash stays as it is, and the content hash sits beside it. TESTING.md §5 says how M3 assigns and freezes the split.
 
 ## Amendment (2026-12-10): factory builders may run the bench stacks once #368 lands (#366, D11)
 
@@ -458,3 +458,50 @@ The guard refuses a stash list that Git can't read whole (the #449 amendment). I
 The 2026-12-23 amendment on twins (#381) lists who applies its rule, and ends with "#393 when it builds the verified table". Read #485 there: #393 became three tickets, and #485 has the verified run of the twins.
 
 Its command, `bench/harness/verified.py`, now enforces the rule. It refuses to start, and names the IDs, unless the roster's twins are exactly the app's `visual: model` specs, the manifest and the roster pair the same cases and twins, and each of those cases is a dev bug whose row on the twin is `expectation_violated`. A test holds the committed manifest and roster to the same check.
+
+## Amendment (2026-12-29): the benchmark is frozen at a commit on `main`, and what a later change needs (#389)
+
+The 2026-12-10 amendment (D2) asks #389 for the freeze and leaves two questions open: which commit the record names, and what someone has to do who changes a frozen file afterwards. The benchmark is frozen at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`. TESTING.md §5 has the record, and bench/README.md's *The freeze* has the two checks that `main` still has the frozen files.
+
+### Which commit is named
+
+A commit can't hold its own SHA. A pull request lands by rebase or squash here, which gives its commits new ones.
+
+- **Chosen: a commit that is already on `main`,** with the content hash's file, its tests and the record committed after it by #389. Its SHA stays the same however that pull request lands. The commit itself doesn't have the hash file, and the record says so.
+- Turned down:
+  - a second pull request that only records the first one's SHA. It gains nothing, and in between there would be a hash with no record;
+  - the head of #389's own pull request. `main` has no such commit afterwards.
+
+### What a later change needs
+
+A change to a file that *The freeze* compares gets a pull request of its own, which:
+
+1. gives a reason that would hold whichever split the case is in, as bench/README.md's *Planting a case* asks of an idea;
+2. runs `toggle.py <app> --cycles 5` from its own clean commit, for each app that the file decides. For a file of the checks, that is both;
+3. renews `bench/manifest.v1.content.sha256` if the hash moved;
+4. adds a line to the record's list in TESTING.md §5: the date, the pull request, the files, the reason and the toggle runs' last lines;
+5. has the maintainer's approval in so many words before it merges.
+
+The freeze commit stays the one above, so that one comparison always shows every change since. This ADR already asked for new toggle runs and a new hash (the #374 amendment). The approval and the list are new.
+
+- **What can't change under manifest version 1:** a case's split or family, which cases there are, the draw, and, once the test split has run, anything that decides a test case. Each of these needs a new manifest version (TESTING.md §5, *burned*).
+- **What needs none of this:** the compiled scripts and their baselines, the harness's other files, and the apps' README and REVIEW.
+
+### What still stops `--split test`
+
+This is the state on 2026-12-29. The content hash was the last thing that `starts.py` refused for, and it is committed now. Two things still stop a run before any record is written:
+
+- **The missing scripts,** until #390 and #391 commit them. 8 of Conduit's 13 specs and all 17 of Medusa's have none, and `run.py` reads every script of the app before it writes the start record.
+- **`--content-hash`** (#540), before and after that. `--split test` needs it, a resume too: at least the first 12 characters of the hash in `bench/manifest.v1.content.sha256`. No dev command takes it, so a dev command with `dev` changed to `test` is refused.
+
+What is left beyond these is what a person types for a dev run too: the key, `--max-usd`, a new `--out` and a clean tree.
+
+### Who chose
+
+- **The maintainer** was asked about the 80 cases and 24 counting rules of the one-page review, and answered on 2026-12-29: "I read it, freeze" ([the comment on #389](https://github.com/norbertesekiel47/agentic-qa-platform/issues/389#issuecomment-8211926307)). With this answer the page's counting rules were read and accepted, which are how a figure is counted in ADR-0015's amendments up to 2026-12-24. Later rules, and everything else in ADR-0015, weren't on the page.
+- **The factory** chose everything in this amendment on 2026-12-29. Its spec writer proposed it and its orchestrator accepted it. The maintainer is told of the rule for later changes, and hasn't reviewed any of this, nor #389's pull request, its toggle runs or its search for receipts.
+
+**Consequences.**
+- An update of the checks image's packages, a security fix included, fails the content hash's test until the five steps are done. So does a spec that #390 or #391 has to reword, if a test case names it.
+- A new `subjects` row in a `qa/config.yaml` fails no test. Only the comparison shows it, and so it is with an app's code, `toggle.py` and `flags.py`.
+- *Cost impact:* none in money. A later change costs the hours that the toggle runs take.
