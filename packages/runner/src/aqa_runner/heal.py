@@ -91,6 +91,7 @@ from aqa_runner.locator_generation import (
     Seen,
     TargetUses,
     label_meant,
+    name_in_pieces,
     seen_element,
 )
 from aqa_runner.locators import use_of
@@ -954,14 +955,16 @@ def _dropping(
     redactor: Redactor, claims: list[TextInTarget]
 ) -> Callable[[Locator], bool]:
     """What a heal's generation never tries: a locator that spells a bound
-    value, or a literal text claim on the target's meaning, which the validator
-    refuses (a pattern claim stays with its bounded search, in `heal_patch`), or
-    one holding a string past `_LONGEST_STRING`."""
+    value, in pieces too for a role locator's name (`name_in_pieces`), or a
+    literal text claim on the target's meaning, which the validator refuses (a
+    pattern claim stays with its bounded search, in `heal_patch`), or one holding
+    a string past `_LONGEST_STRING`."""
 
     def dropped(locator: Locator) -> bool:
         written = locator.model_dump(mode="json", exclude_none=True)
         return (
             redactor.finds(json.dumps(written, ensure_ascii=False))
+            or name_in_pieces(redactor, locator)
             or literal_claim_spelled(locator, claims)
             or any(len(text) > _LONGEST_STRING for text in _texts(written))
         )
