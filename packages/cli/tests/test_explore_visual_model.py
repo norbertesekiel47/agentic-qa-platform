@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -25,9 +26,11 @@ from aqa_core.coverage_plan import CoveragePlan
 from aqa_core.project import load_compiled
 from aqa_runner import explore as runner_explore
 from aqa_runner.anthropic_client import AnthropicClient
+from aqa_runner.chat_client import Reply
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.publication import PublishWriteError
 from langchain_anthropic import ChatAnthropic
+from langchain_core.messages import BaseMessage
 from playwright._impl._browser_type import BrowserType
 
 from packages.cli.tests.test_explore_runs import SECONDS, explore
@@ -42,12 +45,13 @@ from packages.runner.tests.explore_graph_fixtures import (
     tool,
 )
 from packages.runner.tests.test_explore_confirm import RESET
-from packages.runner.tests.test_explore_graph import configured
+from packages.runner.tests.test_explore_graph import UNWRITTEN, configured
 from packages.runner.tests.test_explore_model_verify import (
     ASSERT,
     FINISH,
     MEANING,
     exploring,
+    verifier_requests,
 )
 from packages.runner.tests.verified_fixtures import (
     BADGE,
@@ -229,6 +233,57 @@ def keyed(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     langsmith.configure(enabled=None, client=None)
 
 
+@dataclass(frozen=True)
+class BadgeRun:
+    """One `aqa explore` of the badge spec: the command's result, the spec, the
+    run's record, its model and what the app served."""
+
+    result: typer.testing.Result
+    spec: Path
+    record: Path
+    client: Scripted
+    seen: list[tuple[str, str]]
+
+    @property
+    def document(self) -> dict[str, Any]:
+        """The run's `explore.json`."""
+        document: dict[str, Any] = json.loads(
+            (self.record / "explore.json").read_text()
+        )
+        return document
+
+    @property
+    def published(self) -> Path:
+        return self.spec.parent / ".compiled" / "badge.json"
+
+
+def badge_run(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    html: str,
+    *moves: Move,
+    expect: Sequence[str] = (MARKED,),
+    config: ProjectConfig = CONFIG,
+    account: str = "",
+) -> BadgeRun:
+    """`aqa explore` of the badge spec with the expectations `expect`, the
+    precondition `account` and a reset hook, under `config`, on `html`, with a
+    model that makes `moves`."""
+    configured(root, config)
+    spec = root / "badge.spec.md"
+    listed = "".join(f"  - {each}\n" for each in expect)
+    spec.write_text(
+        "---\nid: badge\ngoal: A customer sees their order's status.\n"
+        f"preconditions:\n  start_url: '/page/badge'\n{account}{RESET}"
+        f"expect:\n{listed}---\n"
+    )
+    client = Scripted(*moves)
+    with serving(html) as app:
+        result = explore(monkeypatch, [str(spec), "--url", app.origin], client)
+    [record] = runs(root)
+    return BadgeRun(result, spec, record, client, list(app.seen))
+
+
 def explored_by(
     monkeypatch: pytest.MonkeyPatch,
     root: Path,
@@ -239,18 +294,8 @@ def explored_by(
     """`aqa explore` of the badge spec with the expectations `expect` and a
     reset hook, on `html`, with a model that makes `moves`; and the run's
     `explore.json`."""
-    configured(root, CONFIG)
-    spec = root / "badge.spec.md"
-    listed = "".join(f"  - {each}\n" for each in expect)
-    spec.write_text(
-        "---\nid: badge\ngoal: A customer sees their order's status.\n"
-        f"preconditions:\n  start_url: '/page/badge'\n{RESET}expect:\n{listed}---\n"
-    )
-    with serving(html) as app:
-        args = [str(spec), "--url", app.origin]
-        result = explore(monkeypatch, args, Scripted(*moves))
-    [record] = runs(root)
-    return result, json.loads((record / "explore.json").read_text())
+    run = badge_run(monkeypatch, root, html, *moves, expect=expect)
+    return run.result, run.document
 
 
 def plan(*checks: str) -> Move:
@@ -371,6 +416,46 @@ def test_a_run_warns_of_the_script_only_once_it_is_published(
     assert result.exit_code == 15, result.output
     assert document["published"] == ("confirmed" if installed else None)
     assert document["reasons"] == [str(failed), *([WARNING] if installed else [])]
+
+
+@pytest.mark.usefixtures("keyed")
+@pytest.mark.parametrize("place", ["attempt-1/verified", "turns"])
+def test_a_link_planted_in_the_record_ends_the_run_record_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    # Planted in the run's folder by the move that binds the badge, so before the
+    # turn's file is written and before the verifier's look.
+    root, elsewhere = tmp_path / "qa", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    passes = replying("pass")
+
+    def linking(messages: Sequence[BaseMessage]) -> Reply:
+        [record] = runs(root)
+        (record / place).symlink_to(elsewhere)
+        return ASSERT(messages)
+
+    run = badge_run(
+        monkeypatch,
+        root,
+        page("green"),
+        plan("model_verify"),
+        linking,
+        passes,
+        FINISH,
+        passes,
+    )
+
+    assert run.result.exit_code == 15, run.result.output
+    assert isinstance(run.result.exception, SystemExit)
+    assert run.result.stderr.startswith("record_error badge: ")
+    assert UNWRITTEN in run.result.stderr
+    assert run.document["outcome"] == "record_error"
+    assert run.document["published"] is None
+    assert not run.published.exists()
+    # The plan and the binding, and never the verifier.
+    assert len(run.client.requests) == 2
+    assert verifier_requests(run.client) == []
+    assert list(elsewhere.iterdir()) == []
 
 
 def test_a_second_explore_warns_again_of_a_kept_scripts_checks_the_model_judges(

@@ -68,6 +68,7 @@ from aqa_runner.navigator_tools import TOOL_NAMES, Action, Attempt
 from aqa_runner.reasons import UnansweredError
 from aqa_runner.redaction import Redacted, Redactor
 from aqa_runner.run_record import (
+    LinkedPlaceError,
     RefusedWriteError,
     UnrecordedCostError,
     require_clean,
@@ -213,9 +214,10 @@ async def _taken(context: Turning, state: Turns) -> Turns | Stop | None:
             return reply.stop
         results, logged, parts = await _ran(context, chosen)
         await attempt.parts.turned()
-    except OSError, RefusedWriteError:
+    except OSError, RefusedWriteError, LinkedPlaceError:
         # A journal or a document the record couldn't take, a broken
-        # journal's refusal included: nothing more may be dispatched.
+        # journal's refusal and a link in its path included: nothing more
+        # may be dispatched.
         return Stop("record_error", context.said(UNWRITTEN))
     refused = _refusal(context, reply, results[0])
     repeats = 0
