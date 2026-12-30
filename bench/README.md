@@ -2,7 +2,7 @@
 
 Planted bugs and benign UI changes in vendored open-source apps, used to measure the agent (TESTING.md §5, ADR-0015). The design is in ADR-0022.
 
-The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa's specs and cases came in five batches: the store's catalog (#384), the cart (#385), the checkout (#386), the account (#387), and countries, search and categories (#388). None of its specs has a compiled script until #390, so `run.py` and `pilot.py` refuse Medusa before any Docker call: they name the first script they can't read, `bench/apps/medusa/qa/.compiled/add-to-cart.json`.
+The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.md) (ADR-0020). Medusa's specs and cases came in five batches: the store's catalog (#384), the cart (#385), the checkout (#386), the account (#387), and countries, search and categories (#388). None of its specs has a compiled script until #391, so `run.py` and `pilot.py` refuse Medusa before any Docker call: they name the first script they can't read, `bench/apps/medusa/qa/.compiled/add-to-cart.json`.
 
 | Path | What | Policed by our gates |
 |---|---|---|
@@ -14,7 +14,7 @@ The apps are [Conduit](apps/conduit/README.md) and [Medusa](apps/medusa/README.m
 | `manifest.v1.split.sha256` | The split freeze (TESTING.md §5) | Yes |
 | `roster.v1.json` | Every case and spec of Release 0.1's benchmark, planted or not: IDs, categories, families, splits and plant ideas (*Roster*, below) | Yes |
 | `roster.v1.split.sha256` | The roster's split assignment, hashed as the manifest's is; `--assign` writes it with the draw | Yes |
-| `manifest.v1.content.sha256` | The content hash over the test split's cases, their specs and the toggle checks (DATA_MODEL.md §8). `freeze.py` prints it and #389 commits it. Until then there is no such file, and `run.py` refuses `--split test` | Yes |
+| `manifest.v1.content.sha256` | The content hash over the test split's cases, their specs and the toggle checks (DATA_MODEL.md §8), committed with the freeze (*The freeze*, below). `freeze.py` prints it, and `test_freeze.py` recomputes it on every pull request | Yes |
 | `results/` | The results files: a JSON file and its Markdown table (*Results files*, below). Also the comparison of a dev baseline with its ablations, a Markdown file alone (*The comparison table*, below) | Yes |
 | `results/starts/` | The start record of each run of the test split, and nothing else (*The test split*, below) | Yes |
 
@@ -195,6 +195,30 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 - **Medusa's collections, labels and store pagination.** The seeded store has no collections or tags, and its four products fit on one page.
 - **Medusa's order transfer, email verification and contact pages.** They need email or a second account, or are fixed text.
 - **Other forms of a kind already covered**, left out to keep to 17 Medusa and 13 Conduit specs: Medusa's registration, profile edits, address removal, option filter and language choice; and Conduit's unfavorite, unfollow, Favorited Articles tab and errors on the sign-up and article forms.
+
+## The freeze
+
+The benchmark was frozen on 2026-12-29 at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`, a commit on `main` (#389). TESTING.md §5 has the record: both hashes, the toggle runs, the approval and the later changes. Two checks say whether `main` still has the frozen files:
+
+```bash
+uv run pytest bench/harness/test_freeze.py     # the counts, the specs and both hashes
+git fetch origin
+git diff --stat cc2687f85125bd62f6de4663a8eb71e257b59fb6 origin/main -- \
+  bench/manifest.v1.json bench/manifest.v1.split.sha256 bench/roster.v1.json bench/roster.v1.split.sha256 \
+  bench/apps ':(exclude)bench/apps/*/qa/.compiled/*' \
+  ':(exclude)bench/apps/*/README.md' ':(exclude)bench/apps/*/qa/REVIEW.md' \
+  bench/harness/toggle.py bench/harness/flags.py bench/harness/toggle_checks.py \
+  bench/harness/medusa_session.py bench/harness/polling.py bench/harness/checks.Dockerfile \
+  bench/harness/checks-requirements.txt bench/harness/chromium-seccomp.json
+```
+
+The second command prints nothing while everything is as it was frozen. Any file that it prints must be named in the record's list of later changes.
+
+- **The tests** cover the test split's rows, the specs they name and the toggle checks, and for both splits the counts, the families and which specs there are. CI runs them on every pull request.
+- **Only the comparison** shows a change to the rest of a dev row, a spec that only dev cases name, an app, a `qa/config.yaml`, `toggle.py` or `flags.py`. No test makes it, because CI's test jobs fetch no history.
+- **Neither looks at** what may change: the compiled scripts with their baselines, the harness's other files, and the apps' README and REVIEW.
+
+A later change to a frozen file is a pull request of its own, with new toggle runs, a line in the record and the maintainer's approval. ADR-0022's 2026-12-29 amendment on the freeze (#389) has the steps, and what can't change under this manifest version.
 
 ## Benchmark run
 
@@ -475,10 +499,10 @@ From then on, give `git stash apply` a commit from that first list, and never us
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
 
 **Steps.**
-1. Run `git fetch`, so that the guard sees the records on GitHub. In the checkout of the frozen commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
+1. Make both checks of *The freeze*, above, the second with the commit that the runs start from in place of `origin/main`. Stop when it prints a file that the record doesn't name. That commit is a later one than the freeze commit, which `run.py` refuses: it has no content hash file, and most specs have no script there. The fetch also lets the guard see the records on GitHub. In the checkout of the commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
 2. Until step 4 has committed the records, commit nothing, stash nothing, and let nothing into the tree but what these steps write. That holds during the flake runs of step 3 too. Resume a run that stopped (*Resuming a stopped run*, above) first, before anything is committed or stashed: after a commit, even of the start records alone, it can't go on. A new commit makes an uncommitted record one of another commit, which makes the tree dirty. `git stash -u` takes the first app's record off the disk, which stops the second app.
 3. Make each app's flake run at the same commit first, one after the other (*Flake and replay time*, below). Then run `results.py write` with both folders and both `--flake` folders.
-4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the frozen commit can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
+4. Commit the start records, the JSON and the Markdown together, on a branch. The checkout of the commit that the runs start from can be on a detached `HEAD`, and the guard doesn't find a commit that no branch or tag has.
 
 **What the guard can't see:**
 - a run in another clone, until its record is pushed and fetched here. Two first runs of one app have records of the same name, so Git reports a conflict when they meet. It reports none when both clones hold the same record, as after a copy of the whole checkout;
