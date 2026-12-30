@@ -97,7 +97,7 @@ The rules above hold for these too. The page patterns are on the path, with its 
 ### `follow-author`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | Your Feed is the feed shown | `url_matches` `^/\?feed=following$` (path and query) | `text_visible` "Your Feed": the tab is there whichever feed is shown |
+| 0 | Your Feed is the feed shown, at the address /?feed=following | `url_matches` `^/\?feed=following$` (path and query) | `text_visible` "Your Feed": the tab is there whichever feed is shown |
 | 1 | Your Feed lists anna's articles "Flaky tests are bugs" and "Welcome to Conduit" | `text_in_target` on the article list, one per title, with Your Feed shown (expectation 0) | The same titles in the Global Feed: it lists them whoever the reader follows. A button that reads "Unfollow": it shows the answer to the click, not what was saved |
 
 ### `login-model`
@@ -116,7 +116,7 @@ The rules above hold for these too. The page patterns are on the path, with its 
 | 1 | The profile shows the username "bookworm" | `text_in_target` on the profile's heading, above the bio | `text_visible` "bookworm" anywhere on the page: the header shows it too |
 | 2 | The profile shows the bio "Reads a lot, writes a little." | `text_in_target` on the profile's bio, which the page reads back from the server | The text still in the settings form: it proves the bio was typed, not that it was saved |
 | 3 | The header has a "bookworm" link | `text_in_target` on the header nav | `text_visible` "bookworm" anywhere on the page: the profile's heading shows it too |
-| 4 | *(visual: model)* The user's picture at the top of the profile page is round and centered | `model_verify` on the picture's block, `div.user-picture` | `visible_unoccluded` on the picture: it passes however the picture is drawn |
+| 4 | *(visual: model)* The user's picture at the top of the profile page is round and centered | `model_verify` on the picture's block | `visible_unoccluded` on the picture: it passes however the picture is drawn |
 
 ### Evidence for the account flows
 On the clean app, a Playwright 1.63.0 walk through `register`, `update-settings` and `follow-author` (a throwaway script, not committed) evaluated each expectation above with its listed check, and all four invariants. It ran twice: **46 of 46 checks held**, 22 expectation checks and 24 invariant checks. For `update-settings` expectation 4, the picture's block was wholly inside the viewport, showed a round picture in its center, and had identical pixels in both walks. That check has no baseline image yet. The SHA, the date and the script are in the pull request that added these sections.
@@ -129,14 +129,14 @@ The rules above hold for these too, and the page patterns are on the path, with 
 ### `page-through-articles`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | Page 2 of the Global Feed is shown | `url_matches` `^/\?page=2$` (path and query) | `text_visible` "2": the page number is there on page 1 too |
+| 0 | Page 2 of the Global Feed is shown, at the address /?page=2 | `url_matches` `^/\?page=2$` (path and query) | `text_visible` "2": the page number is there on page 1 too |
 | 1 | The feed lists the two oldest articles, "How to train your dragon" and "How to train your dragon 2" | `text_in_target` on the article list, twice: the text "How to train your dragon 2", and the pattern `How to train your dragon(?! 2)` | The text "How to train your dragon" alone: the other title starts with it, so one article passes for both |
 | 2 | *(visual: deterministic)* The page numbers "1" and "2" are visible and not covered | `visible_unoccluded` for each page number (its whole box in view without scrolling, hit test at its center) | Expectation 0 again: the address says nothing about what covers the numbers. The Favorite button that also reads "1": the target is the page number |
 
 ### `retag-article`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The "reliability" tag's feed is the feed shown | `url_matches` `^/tag/reliability$` (path) | `text_visible` "reliability": Popular Tags and the article's card show it in the Global Feed too |
+| 0 | The "reliability" tag's feed is the feed shown, at the address /tag/reliability | `url_matches` `^/tag/reliability$` (path) | `text_visible` "reliability": Popular Tags and the article's card show it in the Global Feed too |
 | 1 | The feed lists "Flaky tests are bugs" with the description "Find the race before it finds you." | `text_in_target` on the article list, one for the title and one for the description, with the tag's feed shown (expectation 0) | The description on the article's own page: it isn't the feed. The same text in the Global Feed, which lists the article whatever its tags |
 | 2 | The article is listed with both its old tag "testing" and its new tag "reliability" | `text_in_target` on the article list, one per tag, with the tag's feed shown (expectation 0) | `text_visible` for either: Popular Tags lists both words. The same tags in the Global Feed, where another article has "testing" too |
 

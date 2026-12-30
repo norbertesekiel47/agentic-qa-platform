@@ -7,7 +7,7 @@ preconditions:
 steps:
   - Turn to page 2 of the global feed
 expect:
-  - Page 2 of the Global Feed is shown
+  - Page 2 of the Global Feed is shown, at the address /?page=2
   - The feed lists the two oldest articles, "How to train your dragon" and "How to train your dragon 2"
   - text: The page numbers "1" and "2" are visible and not covered by any other element
     visual: deterministic

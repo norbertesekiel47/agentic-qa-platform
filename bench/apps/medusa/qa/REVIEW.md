@@ -104,8 +104,8 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 ### `checkout-address`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The address summary shows the shipping address, Greta Guest, Testvej 1, 2100, Copenhagen, DK | `text_in_target` "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" on the address summary. The column's label comes first, because the subject is the whole summary | "Copenhagen" or the name alone: it doesn't say whose address it is in. Expectation 1 again: it is the other address |
-| 1 | The address summary shows the billing address, Bruno Buyer, Musterweg 5, 10115, Berlin, DE | `text_in_target` "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" on the address summary, with the label first for the same reason | The absence of "Billing and delivery address are the same.": the wrong address could show instead. Expectation 0 again: it is the other address |
+| 0 | The address summary shows "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" | `text_in_target` "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" on the address summary. The column's label comes first, because the subject is the whole summary | "Copenhagen" or the name alone: it doesn't say whose address it is in. Expectation 1 again: it is the other address |
+| 1 | The address summary shows "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" | `text_in_target` "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" on the address summary, with the label first for the same reason | The absence of "Billing and delivery address are the same.": the wrong address could show instead. Expectation 0 again: it is the other address |
 
 ### `checkout-shipping`
 | # | Expectation | Establishing check(s) | Not acceptable |
@@ -118,14 +118,14 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 |---|---|---|---|
 | 0 | The order's confirmation page is shown, at an address of the form /dk/order/&lt;order ID&gt;/confirmed | `url_matches` `/dk/order/[^/?#]+/confirmed(\?\|$)` (path) | Expectation 1 again: the words don't say where the shopper is |
 | 1 | The page says "Your order was placed successfully." | `text_visible`, the whole sentence | Expectation 0 again: a page can fail at the right address |
-| 2 | Exactly one order exists for guest@medusa.test | `probe_equals` 1 on `orders_count` | The confirmation page: it shows one order, not how many were made |
+| 2 | Exactly one order exists for guest@medusa.test | `probe_equals` 1 on `guest_orders_count` | The confirmation page: it shows one order, not how many were made |
 
 ### `declined-card`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
 | 0 | The page says "Your payment was declined. Please try again or use a different payment method." | `text_visible`, the whole sentence | "declined" alone. Any error message: another failure shows one too |
 | 1 | The review step is still open, at the address /dk/checkout?step=review | `url_matches` `/dk/checkout\?step=review(&\|$)` (path and query) | `text_visible` "Review": the heading shows on every step |
-| 2 | No order exists for guest@medusa.test | `probe_equals` 0 on `orders_count` | No confirmation page: an order can exist without it |
+| 2 | No order exists for guest@medusa.test | `probe_equals` 0 on `guest_orders_count` | No confirmation page: an order can exist without it |
 | 3 | *(visual: deterministic)* The button that places the order is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the button. Nothing scrolls or moves the pointer first | `visible_unoccluded` on the button, or `text_visible` on its label: both pass whatever its color |
 
 ### Evidence for the checkout
@@ -158,15 +158,15 @@ On the clean app, a Playwright 1.63.0 walk through the four specs (a throwaway s
 ### `manage-addresses`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The address book shows the saved address with its new city, Astrid Holm, Testvej 12, 2100, Aarhus, DK | `text_in_target` "Astrid Holm Testvej 12 2100, Aarhus DK" on the address book | "Aarhus" alone: it doesn't say whose address changed. The dialog having closed: it says that a save ended, not what was saved |
-| 1 | The address book no longer shows an address in Copenhagen | `text_in_target` on the address book, with the pattern `\A(?![\s\S]*Copenhagen)` | Expectation 0 again: a copy could show the new city beside the old address. `not_visible`: the address's card stays, and only its text changes |
-| 2 | The address book shows the second address, Maja Lindgren, Storgatan 5, 11455, Stockholm, SE | `text_in_target` "Maja Lindgren Storgatan 5 11455, Stockholm SE" on the address book | "Stockholm" alone: it says nothing of the rest. The dialog having closed, as above |
+| 0 | The address book shows the saved address with its new city, "Astrid Holm Testvej 12 2100, Aarhus DK" | `text_in_target` "Astrid Holm Testvej 12 2100, Aarhus DK" on the address book | "Aarhus" alone: it doesn't say whose address changed. The dialog having closed: it says that a save ended, not what was saved |
+| 1 | The address book's text matches the pattern `\A(?![\s\S]*Copenhagen)`, so no address in it is in Copenhagen any more | `text_in_target` on the address book, with the pattern `\A(?![\s\S]*Copenhagen)` | Expectation 0 again: a copy could show the new city beside the old address. `not_visible`: the address's card stays, and only its text changes |
+| 2 | The address book shows the second address, "Maja Lindgren Storgatan 5 11455, Stockholm SE" | `text_in_target` "Maja Lindgren Storgatan 5 11455, Stockholm SE" on the address book | "Stockholm" alone: it says nothing of the rest. The dialog having closed, as above |
 
 ### `order-history`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
 | 0 | The page says "Order number: 1" | `text_visible` "Order number: 1" | The page's address: it holds the order's ID even when the page says that the order doesn't exist |
-| 1 | The order lists the Medusa Sweatshirt in size M, with a quantity of 2 | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
+| 1 | The order lists the Medusa Sweatshirt as "Medusa Sweatshirt Variant: M 2x" | `text_in_target` "Medusa Sweatshirt Variant: M 2x" on the table of the order's items | The order list's "2 items", or the count beside its photo: they are on another page. The amount, €20.00: it doesn't say how many |
 | 2 | *(visual: deterministic)* The order's status is readable, with a contrast ratio of at least 4.5:1 | `contrast_min` 4.5 on the line that shows the order's status. It takes the lower contrast of the two statuses there, so a payment status that is too faint would fail it too | `text_visible` "Not fulfilled", or `visible_unoccluded` on it: both pass whatever its color |
 
 ### Evidence for the account

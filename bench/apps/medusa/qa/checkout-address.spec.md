@@ -24,8 +24,8 @@ steps:
   - Type guest@medusa.test as the email
   - Continue to the delivery step
 expect:
-  - The address summary shows the shipping address, Greta Guest, Testvej 1, 2100, Copenhagen, DK
-  - The address summary shows the billing address, Bruno Buyer, Musterweg 5, 10115, Berlin, DE
+  - The address summary shows "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK"
+  - The address summary shows "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE"
 invariants: { inherit: true }
 tags: [checkout]
 ---
