@@ -280,6 +280,12 @@ def _query(
             return css_query(root, locator)
 
 
+def role_query(page: Page, locator: ByRole) -> PlaywrightLocator:
+    """The elements that a role locator with no scope finds on the page, as
+    resolving an action's or an assertion's target asks for them."""
+    return _query(page, locator, hidden=False)
+
+
 async def _scoped(
     root: Page | PlaywrightLocator,
     locator: Locator,

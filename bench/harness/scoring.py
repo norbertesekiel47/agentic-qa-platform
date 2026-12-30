@@ -49,6 +49,8 @@ UNANSWERED: frozenset[Outcome] = frozenset(
 # counts as a run that gave no answer.
 STOPPED: Final = "stopped_while_running"
 type Ending = Outcome | Literal["stopped_while_running"]
+# What the document of a scored run calls it: `aqa run`'s, or a verified replay's.
+type Mode = Literal["run", "verified"]
 
 
 # What the score reads of a run document and of a step journal (DATA_MODEL.md §7),
@@ -77,6 +79,9 @@ class _Document(BaseModel):
     spec_id: str
     outcome: str
     verdicts: list[_Judged]
+
+
+class _Healing(_Document):
     heal_proposal: object
 
 
@@ -145,18 +150,22 @@ def finished_run(
     document: Mapping[str, object],
     script: CompiledScript,
     journal: Sequence[Mapping[str, object]],
+    *,
+    mode: Mode = "run",
 ) -> FinishedRun:
     """What one run of `script` showed: `document` is its `replay.json`, and
     `journal` each line of its `steps.jsonl`, parsed, in order. The journal is
-    empty for a run that wrote none."""
-    read = _read(_Document, dict(document), f"{script.spec_id}: the document's")
+    empty for a run that wrote none. The document has to be `mode`'s, and a verified
+    replay repairs nothing, so no proposal is asked of it."""
+    shape = _Healing if mode == "run" else _Document
+    read = _read(shape, dict(document), f"{script.spec_id}: the document's")
     lines = _read(
         _Journal, {"lines": list(journal)}, f"{script.spec_id}: the journal's"
     ).lines
     # A strict replay can't end `drift_consistent`, so every benign change
     # would be a miss.
-    if read.mode != "run":
-        raise ValueError(f"{script.spec_id}: the document's mode isn't run")
+    if read.mode != mode:
+        raise ValueError(f"{script.spec_id}: the document's mode isn't {mode}")
     if read.spec_id != script.spec_id:
         raise ValueError(f"{script.spec_id}: the document's spec_id is another spec's")
     outcome = next(
@@ -190,7 +199,7 @@ def finished_run(
         complete={check for check, _ in checks} == set(expectations)
         and all(verdict != "inconclusive" for _, verdict in checks),
         settled=_settled(read.verdicts, lines, script.spec_id),
-        proposed=read.heal_proposal is not None,
+        proposed=isinstance(read, _Healing) and read.heal_proposal is not None,
     )
 
 

@@ -260,3 +260,85 @@ A spec that reads such a page ends `inconclusive`. TESTING.md §5 counts that as
 **Who chose:** the factory's orchestrator, on 2026-12-24. The maintainer hasn't reviewed this choice.
 
 **Evidence:** `measure_old_cart.py` saves a street in checkout and reads the page that follows, with the storefront's system clock shifted below JavaScript by libfaketime. Without the script, at 4105d49b, `--shifts=5:30,20:10,200:10,0:10,-5:10,-20:10,-200:10` gave 15 of 30, 10 of 10 and 10 of 10 old pages at 5, 20 and 200 ms ahead, and none at 0 or back. With it, at bfc160bd, `--shifts=5:30,20:30,200:30,0:10,-5:10,-20:10,-200:10` gave none in 130, and `--tries 200` on the app's own image none in 200. The app's README (*Verification*) has every count with its load, and pull request #471 the outputs.
+
+## Amendment (2026-12-25): The backend, Postgres and the gateway get only the rights they need (#424)
+
+The storefront has run without root and without a capability since #417, and the other three containers ran as root with Docker's default capabilities. They now have what it has. The 2026-12-22 amendment also left open whether code running as root in the backend can route through the gateway container. This one has the answer.
+
+| Container | User | Capabilities kept | Why it needs none |
+|---|---|---|---|
+| `postgres` | `postgres` | None | It starts as the user that its image would have changed to. Its `tmpfs` belongs to that user |
+| `backend` | `node` | None | It listens on port 9000 and writes no file of the app |
+| `gateway` | `nginx` | None | Docker lets any user open port 80. The image gives `nginx` the two folders it writes |
+
+All four containers also have `no-new-privileges`. The user is set in `compose.yaml` and not in a Dockerfile, because `docker/shifted-clock.Dockerfile` installs a package as root on top of the backend's image. No service needed one of the fallbacks that #424's spec had ready.
+
+### The route through the gateway
+
+A helper container on the internal network, as root and with `NET_ADMIN`, made the gateway its router and asked for `http://1.1.1.1/`. No container of the stack has `NET_ADMIN`, before #424 either, so this tries more than their code could.
+
+- **On this Docker, there was no way out before #424 either,** with the gateway's forwarding on: the gateway's kernel sent no packet on, and none of the probe's even reached it. The network alone makes the difference. On the same stack with a default network that isn't internal, the gateway sent the packets on and `1.1.1.1` answered. So Docker's rules for an internal network drop them on the way to the gateway. In the source of 29.8.2 that is a rule of the chain `DOCKER-INTERNAL` (`setupInternalNetworkRules`); on the machine only its effect was seen.
+- **Forwarding is now off all the same** (`net.ipv4.ip_forward: 0`). nginx only proxies, so nothing needs it, and whether Docker's rules see what two containers of one network send each other depends on the host's kernel (`bridge-nf-call-iptables`). On the network that isn't internal, turning it off closed the route.
+- **`verify.py` makes the same try on every run.** It fails when an answer comes back, and also when the gateway's kernel sends a packet on without one. On this Docker it can't tell whether forwarding is on, so `bench/harness/test_medusa_stack.py` holds the setting.
+
+### The `isolated` mode
+
+An internal network still gives Docker's own machine an address on it, and that machine answered a ping from inside the stack.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) `com.docker.network.bridge.gateway_mode_ipv4: isolated` on the default network. Chosen** | The machine has no IPv4 address there and no longer answers. The port on loopback, the harness and its checks container work as before | It needs Docker Engine 28.0, and 27 refuses it. A stack that is already up has to be taken down once (LAB_NOTES, 2026-12-25) |
+| (b) Leave the address | It works on older Engines | Code in the backend, Postgres or the storefront can reach what Docker's machine listens on there |
+
+The gateway container still reaches that machine through `edge`, which it needs to publish the port. No CI job starts this stack, so the Engine's version matters only to whoever runs the benchmark.
+
+**Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed these choices.
+
+**Evidence:** at 09cb86ab, with Docker Engine 29.8.2 and Compose 5.5.1 on macOS. `python3 bench/apps/medusa/verify.py medusa-088` passes. Its two new checks were each seen failing on planted faults: the route's on a default network that isn't internal with the gateway's forwarding on (either one alone leaves it passing), and the one on Docker's own machine on a network without `isolated`. The app's README (*Verification*) has the route's four results, and #424's pull request the commands and outputs.
+
+## Amendment (2026-12-25): The internal network has no IPv6, whatever Docker's default is (#522)
+
+`isolated` (#424's amendment, above) is for IPv4 only, and `compose.yaml` didn't say whether the default network has IPv6, so Docker's own default decided. On the Docker used here that is off. With IPv6 planted, #424's security review connected from the backend, as `node` without a capability, to port 111 on Docker's own machine, and no check noticed.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) `enable_ipv6: false` on the default network. Chosen** | One line. Nothing in the stack needs IPv6, and the services get none there, so they can't reach the link-local address that Docker's machine keeps | A stack that is already up has to be taken down once (LAB_NOTES, 2026-12-25) |
+| (b) `com.docker.network.bridge.gateway_mode_ipv6: isolated`, the IPv6 twin of #424's option | By Docker's documentation, the network's bridge is then assigned no IPv6 address either | Docker's default would still decide whether the containers have IPv6 among themselves, which nothing needs |
+| (c) Leave it to Docker's default | No change | On a Docker whose default is on, the backend, Postgres and the storefront can reach Docker's own machine |
+
+**The line wins over a default.** In the source of Docker 29.8.2 (`daemon/network.go`), a network's own setting is used and the option that a default sets is dropped. The trial saw the same with that option set on this network alone. Docker's own settings weren't changed, so a real default wasn't tried. For that case `verify.py` also fails when Docker reports IPv6 on the running network.
+
+**In `verify.py`, only a probe itself can now say "no answer",** with an exit code that Docker's client doesn't use. A probe that was killed, a service that isn't running and a Docker that is out of reach were read as "no answer" too, and are now unproven.
+
+#424's amendment is corrected in place, twice: its Evidence line names the faults that each check failed on, and its table says that `isolated` takes away the machine's IPv4 address, not every address.
+
+**Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
+
+**Evidence:** with Docker Engine 29.8.2 and Compose 5.5.1 on macOS, the IPv6 trial before and after at 1aa24629, and `verify.py` with each of those faults at 5625e2a6. #522's security review asked for IPv6 on both networks: with `main`'s file all three inner services reached Docker's own machine, and with this one none did. It also saw the link-local address. The app's README (*Verification*) has the trial before and after, and #522's pull request the commands and outputs.
+
+## Amendment (2026-12-25): CI guards Medusa's lockfile, and the license script stays as it is (#513)
+
+`docker/no-enterprise-packages.sh` finds the three Enterprise Edition packages by their names, and any other copy by its license's name on one line of a file in plain text. #379's security review pointed out what it misses: a copy under another name whose license text is wrapped or missing. Nothing in an installed tree identifies such a copy. Each image has one install step, which takes only what the lockfile holds, so the guard is on that file. pnpm's `configDependencies` would go around it: pnpm installs them from `package.json` or `pnpm-workspace.yaml` without the lockfile, so the test refuses them there.
+
+| Option | For | Against |
+|---|---|---|
+| **(a) A CI test on the lockfile: every package comes from the registry, and the `@medusajs/*` packages are a list by name and version. Chosen** | A new Medusa package or version stops CI until someone has read its license, whatever its text says. No image changes | It doesn't see a copy published outside `@medusajs/*` |
+| (b) Looser text matching in the script | It finds a wrapped name | Not a missing one. Both images have to be built again |
+| (c) The license field of every installed `package.json` | It finds a copy that declares its license there | Not one that doesn't. Both images have to be built again |
+| (d) Fingerprints of the three packages' files | They find an exact copy | Only of the version they were made from, and making them means downloading the packages |
+| (e) A license allowlist over every installed package | It finds the most | A long list of exceptions, and a job of its own |
+| (f) A list of all 1,691 entries | It sees every change | It fails on every update, so it would be made again unread |
+
+**The limit:** a copy published outside `@medusajs/*` whose license text has the license's name wrapped over two lines, or is missing, still passes the test and the script.
+
+**A pnpm patch passes too.** It leaves the package's entry as it was. Its text would be committed to this repository, where review sees it, and neither Dockerfile copies a patch in.
+
+**In the Dockerfiles, the test looks for the lines with `install` or the script's name.** They have to be the frozen install, the script's copy and its run, in that order. Another command that fetches a package, such as `pnpm add`, isn't found, and review has to see it. A list of every allowed `RUN` line would find it, but would also fail on each harmless change to an image.
+
+**The test fails on a layout that it can't read.** It reads the lockfile's text, so it expects one document with one `packages:` block, whose lines are names with a version, fields, and what a field holds. It doesn't check that every field is one that pnpm writes. This is against a change in pnpm's layout that would blind the test. It isn't made to stop someone who forges a lockfile.
+
+The list is the lockfile as it stands. No license was read again for it: the README's counts are from #379 and #417.
+
+**Who chose:** the factory, on 2026-12-25. The maintainer hasn't reviewed the choice.
+
+**Evidence:** at 511d2d93, `.venv/bin/pytest bench/harness/test_medusa_stack.py` gives 24 passed, eight more than on `main`. Of 18 forms planted as pnpm writes them, 14 fail. The other four are the patch and three packages from outside `@medusajs/*`. The 10 planted layouts that pnpm doesn't write fail too. How pnpm writes each form, and that it installs `configDependencies` without the lockfile, is from its source at 10.11.1, the version both images pin; pnpm itself wasn't run. #513's pull request has the planted copies and their results.

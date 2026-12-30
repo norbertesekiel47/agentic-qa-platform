@@ -341,7 +341,7 @@ The key is now also taken out of the environment when an interrupt lands just af
 
 4. **An interrupt is too late once the command has stopped listening to Ctrl-C.** It does that after it has read the source for the last time and noted the time, and just before it looks for an interrupt (`signal.signal(SIGINT, SIG_IGN)`). Then it writes the report and sets its exit code, and only then does it listen again.
    - Until now, one that landed after the last read gave exit 0 and figures. Inside `asyncio.run` the first Ctrl-C only asks the task to cancel, and `Run.finish` awaits nothing, so it never noticed.
-   - Before that moment, a Ctrl-C has asked the task to cancel, which the look sees, or has raised `KeyboardInterrupt` with nothing written. Python runs a handler that is still waiting before it changes the handler. After it, the signal is dropped, and one that lands within that one call but after Python's own look is dropped too. So no Ctrl-C can come between the look, the report and the exit code, or make the report's `exit` and the command's differ, up to the moment when Python itself shuts down. A last line that can't be printed still can make them differ (#491).
+   - Before that moment, a Ctrl-C has asked the task to cancel, which the look sees, or has raised `KeyboardInterrupt` with nothing written. Python runs a handler that is still waiting before it changes the handler. After it, the signal is dropped, and one that lands within that one call but after Python's own look is dropped too. So no Ctrl-C can come between the look, the report and the exit code, or make the report's `exit` and the command's differ, until the event loop has closed. One that lands later, as the command returns, gives exit 130 beside a finished report that says 0. A last line that can't be printed can make them differ too: the shell then sees 120 (#491).
    - It listens again because the event loop can still hang as it closes, and a Ctrl-C has to end that.
    - Turned down: a temporary file and a rename. That makes the file whole. It doesn't answer whether there was a Ctrl-C, and one between the look and the rename still gives figures and exit 0.
    - Turned down: the look alone, which has the same gap.
@@ -363,3 +363,112 @@ The key is now also taken out of the environment when an interrupt lands just af
 **Acceptance.** The factory chose all of this on 2026-12-24: its intake and its spec writer proposed it, and its orchestrator accepted it. The maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes, covers the work. The maintainer hasn't reviewed these choices.
 
 **Consequences.** A diagnostic run needs a checkout with nothing hidden too. `run.py`'s own last moments have the gap of choice 4, and its dev split still takes a hidden change. #491 has both. *Cost impact:* none.
+
+## Amendment (2026-12-25): how the twins are run in verified mode and counted (#485)
+
+D3, in the 2026-12-10 amendment on scoring above, gives a twin's row to a verified table with a cost of its own. This says which runs that table counts, what its cost is, and when there is none. `bench/harness/verified.py` makes the runs and `verified_report.py` the table; bench/README.md, *The twins, in verified mode*, has the refusals, the files and the exit codes.
+
+**#485 has the command and its report, and #486 the results file's part.** Where the 2026-12-23 amendment on results files (#374) gives the verified table to #393, read both. Until #486, a results file says that the checks a model makes aren't measured yet, and `results.py write` takes no report of this command.
+
+**The six counting rules**
+
+1. **The table counts each twin once on the clean app and once under each of its roster cases,** and under no other case. ADR-0022's 2026-12-23 amendment (#381) gives a twin entries under its roster cases alone, and the strict figures already score every other case in the spec that the twin copies. So there is no off-target figure, and the report says so.
+   - The command refuses to start unless the manifest and the roster agree on the twins, each of their cases is a dev bug, and each of their rows is `expectation_violated`. It reads the test split's cases for this check, and runs none.
+   - Turned down: every twin under every dev case. That is 45 runs for each model in place of 6, most of them with no row to score.
+2. **The #259 rules hold as they are written.** A run that gave no answer is repeated once, and the repeat is scored. Two of them are a miss under a case, and stop the command on the clean app. `inconclusive` is an answer: a miss under a case, and no finding on the clean app. With one set of rules, the strict and the verified figures can be read side by side.
+   - Turned down: the best of several runs for each pair. Whoever runs it would then choose the result.
+3. **A verifier call that got no response is the exception.** It stops the command (`no_response`, exit 3), and the run isn't repeated. The provider may bill such a call and nothing prices it, so a table made after one would state a cost that leaves it out.
+   - It is read from the verifier's own stop, and not from the run's outcome. A more decisive ending, such as `non_resumable` or `egress_blocked`, hides it there, and `non_resumable` even counts as an answer.
+   - A response that was priced and whose cost line couldn't be written to disk is no such case. Its cost is known and counted, so the rules of point 2 hold.
+   - Turned down: going on, with the run's whole budget counted towards the limit and the cost shown as not measured. A miss that comes from a provider's outage would then sit in a comparison of models.
+   - Turned down: estimating what the call cost, or counting it as 0.
+4. **The table's cost is the exact sum of every priced verifier response of the command:** clean runs, repeats and runs that gave no answer included. Each run's cost is listed beside it. It is never added to another mode's. It has no median and no interval, since D4 asks for the table's cost alone and six runs carry no interval.
+   - A priced response of another role, another mode, or a model that the plan doesn't name stops the command (`unplanned_call`). A run whose own document gives another cost than the responses that the command counted stops it too (`unexpected`).
+   - What the provider's SDK retries by itself is priced nowhere (`aqa_runner.anthropic_client`), so the cost doesn't have it, and the report says so. Not done here: switching those retries off. The run would then use another client than `aqa replay` does.
+5. **Only a full run that exits 0 has a table:** every planned run ended and was scored, the source didn't change, and the app is back to clean. A run that stopped or was interrupted has none and never resumes. Nothing counts verified runs, so one can be made again, and every report says so.
+   - Turned down: `--resume`. Six runs don't need it, and a table that can be stopped and gone on with is one more thing to choose the moment of.
+   - A stopped report still says what was spent (`spent_usd`), because whoever starts again needs it. It isn't called the cost.
+6. **There are three configurations, one change each, and each is run once** (D4): the committed verifier's model, and the overlays `verifier-haiku` and `verifier-opus` (ADR-0007's 2026-12-25 amendment). So few cases give wide intervals, and every report says that a difference between two such tables can be chance.
+
+**The limit.** `--max-usd` is required and is this command's alone. No run starts, a repeat included, unless every priced response so far plus one whole `verified_model_usd` fits in it. It is checked before a case is switched on too. The worst case, the planned runs times that budget, is printed and recorded, and refuses nothing. For Conduit that is 6 × 0.30 = 1.80 USD. The last moments of a run are `flake.py`'s (point 4 of the #470 amendment above), so no Ctrl-C can leave a table beside another exit code.
+
+**Acceptance.** The factory's orchestrator accepted the rules on 2026-12-24 under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The maintainer is told of them and hasn't reviewed them.
+
+**Consequences.** No twin has a compiled script until #391, so the command is refused until then. The committed manifest and roster are held to the twin rule by a test, so a change that breaks it fails in CI and not at the first paid run. *Cost impact:* none for this change, whose tests call no provider. #394 runs the command.
+
+## Amendment (2026-12-25): every verifier call is priced or stops the run, and a results file takes verified reports (#486)
+
+The reviews of #485 and #393 left three things to settle before a paid verified or overlay run is recorded. `verified.py` could lose a paid call without a word, a results file had no place for its report, and `results.py write` believed what a report said of its overlay and its models. bench/README.md has the options, the keys and the refusals (*Results files*; *The twins, in verified mode*). This amendment has the choices behind them.
+
+**The comparison table is #509's.** Where the #393 and #485 amendments of ADR-0007, or the #485 amendment above, name #486 for the table that compares the configurations, read #509. Where they or the #374 amendment say that something waits "until #486", or that the checks a model makes aren't measured yet, read this amendment.
+
+**What counts, and how**
+
+1. **Any verifier call that was sent and has no priced response stops the command** (`no_response`, exit 3), however its run ended: with an answer, without one, with an error, or with a document that the scorer refuses. The run isn't repeated and there is no table. This widens rule 3 of the #485 amendment, which covers only a call that the verifier itself saw fail.
+   - The verifier doesn't see each one fail. `strict_replay` turns an `OSError`, such as a reset connection, into `record_error`. So the run counted as one without an answer, it was repeated, and the command ended with exit 0 and a table whose cost left the call out. A response without usage counts stopped the command as `unexpected`, with no word on billing.
+   - The harness counts each call just before it sends it, around the client that the verifier is given, and compares that with the responses that were priced. A refusal and its fallback are two calls and two priced responses. A call that failed before it left the machine counts too. That errs towards stopping, and never towards a table with a cost missing.
+   - One reason covers a call that was lost and a response that can't be priced. The harness can't always tell them apart, and whoever runs it does the same thing after both: look at the provider's usage page. Turned down: a reason for each.
+   - Every report says how many such calls there were, in which run, and that the provider may have billed them. An interrupted command says so too, and an interrupt still decides the exit code.
+   - What the provider's SDK retries by itself is still seen by nobody.
+2. **Only a dev baseline's results file takes verified reports.** A heal's overlay changes nothing in a verified replay, so the same table in seven files would read as seven measurements. The test split has no case of a twin. Turned down: an ablation's file with them.
+3. **A file has none, or at most one for each app and verifier's model:** the committed one, `verifier-haiku` and `verifier-opus`. Not all three are needed, and nothing is pooled over apps or models. An app with a verified report needs a split run in the file, as with a flake report. Turned down: all three or none, which would hold back a finished run for one that stopped.
+4. **A verified report is of the split run's source:** its `commit`, `tree` and manifest hash are the split run's. Its figures, its pairs and its cost are computed again from its receipts and compared with its own, and none is copied.
+5. **The verified cost stays apart from strict's.** It is added to no other amount. A verified table needs no flake report, and strict's cost then says "not measured". It is never an amount other than 0 USD beside one: `write` and `table` both refuse such a file.
+
+**What `write` believes**
+
+6. **An overlay is read from Git, at the report's commit,** for a split run's report and a verified one. Its name has to be one of the eight, and its values and its hash those of the committed file. Only that sees a file that Git was told not to show, and it also refuses a name typed over another overlay's values. `write` now runs `git` to read, and refuses the commit of such a report when the repository doesn't have it. A baseline's report reads nothing from Git. Turned down: the working tree's file, which can be the hidden one.
+   - Each priced call in a receipt also has to be one that the report's `models` make: the mode, a role that is there, that role's provider, and that role's own model. A call by the role's fallback passes only right after a refusal by the role's own model in the same receipt, which is the only way that the router makes one. The digests cover the calls. So a report whose model for a role was edited is refused once a run called that role, even when the edit names the real model as the fallback.
+     - What still passes: an edited model of a role that no run called, an edited fallback that no run called, an edited `effort`, which no call holds, and any edit whose digests were computed again to match.
+   - `starts.record_of` refuses a verified run's plan. So none can get a start record of the test split, or find one.
+7. **A results file whose name would have another shape is refused** when its Markdown is made. The Markdown prints the name in a code span, where nothing can be escaped. Only the shape is checked, so a file stays readable if an overlay is ever renamed. Turned down: escaping it.
+
+The spec settled the names: `--verified`, the keys of `verified`, `unpriced`, and the sentence `No verified report was given`.
+
+**What it can't see** is in bench/README.md, *Results files*. Nothing there proves that a report wasn't edited by hand.
+
+**Acceptance.** The factory's orchestrator accepted these choices on 2026-12-25: 1 to 5 under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted, and the rest under the general go-ahead of 2026-12-22 for M3. The maintainer is told of them and hasn't reviewed them. The same go-ahead covers #485's spending limit and its refusals, which the #485 amendment above doesn't say: the factory chose them, and the maintainer hasn't reviewed them.
+
+**Consequences.** No results file is committed yet, so `schema_version` stays 1 and no reader has to know an older `verified` key. A file written without a verified report differs from an earlier one in the reason alone. `run.py`'s heals don't have the count of point 1, and bench/README.md already says what that leaves open. *Cost impact:* none. No model call is added, and the tests call no provider.
+
+## Amendment (2026-12-25): one Markdown document compares the dev baseline with its ablations (#509)
+
+D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and each has a results file of its own. `bench/harness/comparison.py` puts the dev baseline and its ablations into one Markdown document, as two tables with the same rows: what each overlay sets and the seven figures, and below them the perception, the models and the file of each. It prints what the committed files hold and works out nothing. bench/README.md, *The comparison table*, has the command and every refusal.
+
+**The five counting rules**
+
+1. **One commit, not a range.** Every file has the baseline's `commit`, in full, and none has a run whose source changed. One commit fixes the tool, the harness, the price list, the specs, the scripts and the overlays, so a row differs from the baseline by its overlay alone.
+   - What it rests on: on the dev split, `commit`, `tree`, `source_unchanged` and the hashes of the specs and the scripts are the report's own word. `write` asks Git only for an overlay's file at an ablation's commit.
+   - Turned down: a range that is checked for changes to the files that a run reads. It needs a list of those files, which would be a rule of its own.
+   - Turned down: any commits, each shown in its row. A difference could then come from the code, and nothing would say so.
+   - What it costs: when the tool changes after a baseline's runs, the ablations need a baseline of their own commit. That is one more paid run of the dev split, and the verified runs again if the table is to show them.
+2. **A row's cost is the median model cost of a repair attempt, with its interval,** as `figures.total.median_heal_cost` holds it. The #374 and #430 amendments say which runs it counts.
+   - Turned down: what the runs spent in all. That grows with every stop and repeat, and no file holds one amount for all of its apps, so the table would have to add them up.
+3. **A row has the file's totals over its apps:** the seven figures of `figures.total`, and nothing by app or by category. Flake, the replay times and the strict replay cost aren't in it, because no overlay can change a strict replay.
+   - Turned down: a row for each app too. The table would be three times as long, and each file's own Markdown has those figures.
+4. **The same cases, specs, scripts and apps in every file:** the same `manifest`, the same `apps`, and for each app the same `hashes`. Totals over other apps or other scripts aren't one comparison.
+   - Turned down: a table for each app, from `by_app`. It would allow an ablation that was run on one app alone.
+5. **One file for each configuration, and exactly one baseline,** which is the file without an overlay. Not every configuration has to be there.
+   - Turned down: taking the newer of two files, or pooling them. Whoever makes the table could then choose the result by running again.
+
+**The verified tables stand apart,** below the rows: one line for each table in the baseline's `verified` key, with its own cost, which is added to nothing. That follows the #485 and #486 amendments and needs no new rule.
+
+**Two tables and not one.** #509 asks for a row with all of it. That is 12 columns, of which the figures alone fit a page, so the perception, the models and the file stand in a second table with the same rows in the same order. Turned down: one table that has to be scrolled.
+
+**Committed means as Git has the file at `HEAD`.** So a table can't cite a file that was never committed.
+- Turned down: reading the disk.
+- Turned down: printing `HEAD`'s ID. The commit that adds the table changes it, and a rebase merge replaces it, so the command in the table could never make the same table again.
+
+**A string has to be one.** `results_table.escaped` escapes a string's characters. Given a JSON list or an object, it returns the strings inside as they are. So the command refuses a file that holds either where it prints a string by itself. `write` can't give such a file, so it takes an edit by hand. #509 changes nothing in `results_table.py`, and #524 has what that leaves open:
+- `results.py table` prints most strings of a file as they are, and a list's strings too.
+- GitHub makes a link of a bare address, such as `https://…`, though it was escaped. That holds for `comparison.py` too.
+- Both commands write through a symbolic link that has the output's name.
+
+**What `write` believes, beside point 6 of the #486 amendment.** A split run's `models` has to name exactly the roles that its `perception` calls (`overlays.ROLES`). Before, a `hybrid` report whose `perception` and `overlay` were edited to `tree-only` or `vision-only` was written under that name, even with a call that such a run can't make, and a row of the table would have had the wrong name.
+- What still passes, beside the #486 amendment's list: a dev report under another `perception`, once `models` was edited to have exactly its roles and `overlay` to match, unless a run called a role that `models` then lacks. It works both ways:
+  - A `hybrid` report passes as `tree-only` or `vision-only` only when no run called the role that was deleted.
+  - A `tree-only` or `vision-only` report passes as a `hybrid` configuration whatever its runs called, since only a role was added: as the baseline, or as an ablation that changes the added role's model. Its *Command* line in the results file still names the real overlay, and the comparison doesn't print that line.
+
+**Acceptance.** The factory's orchestrator accepted the five rules on 2026-12-25, under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The other choices come from #509's spec and its builder, under the general go-ahead of 2026-12-22 for M3. The maintainer is told of the rules and hasn't reviewed any of this.
+
+**Consequences.** All of #394's runs are made at one commit and on the same apps, the baseline included. The results file and its `schema_version` don't change. *Cost impact:* none. The command and its tests call no provider.

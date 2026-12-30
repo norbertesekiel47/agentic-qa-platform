@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from aqa_core.compiled import CompiledScript
 from aqa_core.config import ProjectConfig
@@ -17,7 +18,7 @@ from aqa_core.project import (
 )
 from aqa_core.schema import parse_origin
 from aqa_core.spec import Spec
-from aqa_runner.admission import admitted
+from aqa_runner.admission import Mode, admitted
 from aqa_runner.bound_secrets import MissingSecretError, SecretLoggedError
 
 
@@ -35,6 +36,13 @@ class PilotInput:
     config: ProjectConfig
     script: CompiledScript
     start: str
+
+
+class _Origins(NamedTuple):
+    """The origin a run may reach, and the one its config's base_url must be."""
+
+    start: str
+    base: str
 
 
 def load_pilots(
@@ -63,10 +71,12 @@ def admit_pilots(
     *,
     origin: str,
     base_origin: str | None = None,
+    mode: Mode = "strict",
 ) -> tuple[PilotInput, ...]:
     """Every selected pilot of `project`, or every pilot by ID when none is
     selected, each from `<compiled_dir>/<id>.json` and admitted to run on
-    `origin` alone from a base_url that is `base_origin` (`validate_pilot`).
+    `origin` alone from a base_url that is `base_origin` (`validate_pilot`),
+    under `mode`'s admission.
     The project isn't read again: each pilot has `project`'s own config.
     Unless all are admitted, raises ValueError naming the project's root or
     the script's path and a fixed category, never the problem's text; an
@@ -76,6 +86,7 @@ def admit_pilots(
     if not ids or len(set(ids)) < len(ids) or not set(ids) <= project.specs.keys():
         raise ValueError(f"{project.root}: invalid selection")
     root = compiled_dir.resolve()
+    origins = _Origins(origin, origin if base_origin is None else base_origin)
     pilots: list[PilotInput] = []
     unusable: UnusableSecretError | None = None
     for spec_id in ids:
@@ -89,11 +100,9 @@ def admit_pilots(
         )
         if script is None:
             raise ValueError(f"{source}: invalid compiled input")
-        admit = partial(
-            validate_pilot, source=source, origin=origin, base_origin=base_origin
-        )
+        spec, config = project.specs[spec_id], project.config
         try:
-            pilots.append(admit(project.specs[spec_id], project.config, script))
+            pilots.append(_validated(spec, config, script, source, origins, mode=mode))
         except UnusableSecretError as error:
             unusable = unusable or error
     if unusable is not None:
@@ -122,11 +131,26 @@ def validate_pilot(
     spec nor the config may add another.
     Otherwise raises ValueError naming `source` and a fixed category,
     checking the test secrets last (UnusableSecretError, the environment's)."""
-    prepared = _quietly(partial(_prepare, spec, config, script, origin), SpecError)
+    origins = _Origins(origin, origin if base_origin is None else base_origin)
+    return _validated(spec, config, script, source, origins, mode="strict")
+
+
+def _validated(
+    spec: Spec,
+    config: ProjectConfig,
+    script: CompiledScript,
+    source: Path,
+    origins: _Origins,
+    *,
+    mode: Mode,
+) -> PilotInput:
+    """`validate_pilot`, under `mode`'s admission."""
+    prepare = partial(_prepare, spec, config, script, origins.start, mode=mode)
+    prepared = _quietly(prepare, SpecError)
     if prepared is None or not _covered(spec, script):
         raise ValueError(f"{source}: invalid pilot input")
     base, start, usable = prepared
-    if base != parse_origin(origin if base_origin is None else base_origin):
+    if base != parse_origin(origins.base):
         raise ValueError(f"{source}: base_url is not the stack's origin")
     if (
         spec.frontmatter.allowed_origins
@@ -150,27 +174,34 @@ def _quietly[T](read: Callable[[], T], *errors: type[Exception]) -> T | None:
 
 
 def _prepare(
-    spec: Spec, config: ProjectConfig, script: CompiledScript, origin: str
+    spec: Spec,
+    config: ProjectConfig,
+    script: CompiledScript,
+    origin: str,
+    *,
+    mode: Mode,
 ) -> tuple[str, str, bool]:
     """The project's base_url, the run's start origin, `origin` as replay's
     `--url` gives it, and whether each test secret the spec references binds
     for that start once replay admits `script` (`_secrets_bind`)."""
     base, start = start_origin(None, config), start_origin(origin, config)
-    return base, start, _secrets_bind(spec, config, script, start)
+    return base, start, _secrets_bind(spec, config, script, start, mode=mode)
 
 
 def _secrets_bind(
-    spec: Spec, config: ProjectConfig, script: CompiledScript, start: str
+    spec: Spec, config: ProjectConfig, script: CompiledScript, start: str, *, mode: Mode
 ) -> bool:
     """Whether each test secret `spec` references binds for a run from
-    `start`, once the executor admits `script` as replay does, before
+    `start`, once the executor admits `script` as `mode`'s replay does, before
     anything is opened (`aqa_runner.admission.admitted`, #239). Anything else
     it refuses is a SpecError, a binding the run doesn't allow included. A
     value with surrogates fails to encode with a UnicodeEncodeError holding
     it, so the binding's errors are dropped; any other ValueError is a
     defect and propagates."""
     environment = (MissingSecretError, SecretLoggedError, UnicodeEncodeError)
-    bound = _quietly(partial(admitted, script, spec, config, start), *environment)
+    bound = _quietly(
+        partial(admitted, script, spec, config, start, mode=mode), *environment
+    )
     return bound is not None
 
 

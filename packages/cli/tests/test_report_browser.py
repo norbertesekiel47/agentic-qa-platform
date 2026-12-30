@@ -1,10 +1,10 @@
 """What a browser does with the page `aqa report` writes (UX_SPEC §3.5 and §7;
-#249, #313): it loads nothing but itself and the screenshots it cites in the
+#249, #313, #395): it loads nothing but itself and the screenshots it cites in the
 record, refuses an image from anywhere else, a hostile record stays text, axe-core
-finds no WCAG 2.2 AA violation, and the timeline, the tabs and the swipe work by
-keyboard at 390 and 1440 px. Real Chromium, launched as every run's is
-(`aqa_runner.sandbox.launch`), against the reports of real runs on #240's drift
-pages."""
+finds no WCAG 2.2 AA violation, and the timeline, the tabs, the swipe and a check's
+link to its card work by keyboard at 390 and 1440 px. Real Chromium, launched as
+every run's is (`aqa_runner.sandbox.launch`), against the reports of real runs on
+#240's drift pages, and of a verified replay on #256's red badge page."""
 
 import asyncio
 import json
@@ -25,6 +25,7 @@ from packages.cli.tests.report_fixtures import (
     copied,
     having,
     healed,
+    looked_at,
     replayed,
     reported,
     tagged,
@@ -47,7 +48,9 @@ type Scheme = Literal["dark", "light"]
 SCHEMES: Final[tuple[Scheme, ...]] = ("dark", "light")
 TABS: Final = ("screenshot", "a11y", "network", "console", "reasoning")
 # The paths a screenshot may have in a record (DATA_MODEL §7).
-SCREENSHOT: Final = re.compile(r"(evidence/|heals/(assertion-)?)[0-9]+/screenshot\.png")
+SCREENSHOT: Final = re.compile(
+    r"(evidence/|heals/(assertion-)?|verified/assertion-)[0-9]+/screenshot\.png"
+)
 # What a hostile record puts in each text the report shows.
 HOSTILE: Final = (
     "</script><script>alert(1)</script>",
@@ -76,9 +79,16 @@ def report_file(ran: Ran, to: Path) -> Path:
 
 
 @pytest.fixture(scope="module")
-def reports(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
-    """The report of each outcome the report pins, and of a run whose heal gave
-    up, from a real run."""
+def verified_run(tmp_path_factory: pytest.TempPathFactory) -> Ran:
+    return looked_at(tmp_path_factory.mktemp("verified") / "qa")
+
+
+@pytest.fixture(scope="module")
+def reports(
+    tmp_path_factory: pytest.TempPathFactory, verified_run: Ran
+) -> dict[str, Path]:
+    """The report of each outcome the report pins, of a run whose heal gave up, and
+    of a verified replay, from a real run."""
     runs = {
         "passed": lambda root: replayed(root, page("order"), DETAILS, SHIPPING),
         "inconclusive": lambda root: replayed(root, page("moved"), DETAILS, SHIPPING),
@@ -93,6 +103,9 @@ def reports(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     for outcome, run in runs.items():
         ran = run(tmp_path_factory.mktemp(outcome) / "qa")
         made[outcome] = report_file(ran, tmp_path_factory.mktemp(f"{outcome}-copy"))
+    made["verified"] = report_file(
+        verified_run, tmp_path_factory.mktemp("verified-copy")
+    )
     return made
 
 
@@ -140,8 +153,11 @@ def cited_screenshots(report: Path) -> list[str]:
     return [(record / src).as_uri() for src in shown]
 
 
-def test_the_page_loads_nothing_but_itself(reports: dict[str, Path]) -> None:
-    report = reports["drift_consistent"]
+@pytest.mark.parametrize("outcome", ["drift_consistent", "verified"])
+def test_the_page_loads_nothing_but_itself(
+    reports: dict[str, Path], outcome: str
+) -> None:
+    report = reports[outcome]
     asked: list[str] = []
 
     async def scenario() -> None:
@@ -171,13 +187,11 @@ SHOWN: Final = {
     "expectation_violated": [],
     "drift_consistent": ["heals/1/screenshot.png"],
     "gave_up": ["heals/1/screenshot.png", "evidence/1/screenshot.png"],
+    "verified": [f"verified/assertion-{index}/screenshot.png" for index in range(3)],
 }
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    ["passed", "inconclusive", "expectation_violated", "drift_consistent", "gave_up"],
-)
+@pytest.mark.parametrize("outcome", SHOWN)
 def test_the_page_holds_one_script_one_style_and_no_way_out(
     reports: dict[str, Path], outcome: str
 ) -> None:
@@ -340,10 +354,7 @@ async def axe_violations(viewer: Page) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("scheme", SCHEMES)
 @pytest.mark.parametrize("width", SIZES)
-@pytest.mark.parametrize(
-    "outcome",
-    ["passed", "inconclusive", "expectation_violated", "drift_consistent", "gave_up"],
-)
+@pytest.mark.parametrize("outcome", SHOWN)
 def test_axe_finds_no_wcag_22_aa_violation(
     reports: dict[str, Path], outcome: str, width: int, scheme: Scheme
 ) -> None:
@@ -701,3 +712,227 @@ def test_the_split_holds_still_without_input(reports: dict[str, Path]) -> None:
     first, then = seen
     assert first == then
     assert (first["value"], first["split"]) == ("50", "50%")
+
+
+# A verified replay's checks for the verifier (#395).
+
+
+async def walked(viewer: Page) -> dict[str, Any]:
+    """How the first check's card stands once its row's link was followed: each
+    part's box as [left, top, right, bottom] to the pixel, and what is focused."""
+    state: dict[str, Any] = await viewer.evaluate(
+        """() => {
+            const edges = (e) => {
+                const box = e.getBoundingClientRect();
+                return [box.left, box.top, box.right, box.bottom].map(Math.round);
+            };
+            const card = document.querySelector("#check-1");
+            const [picture, said] = card.querySelector(".both").children;
+            const image = picture.querySelector("img");
+            const outline = getComputedStyle(card);
+            return {
+                focused: document.activeElement.id,
+                outline: outline.outlineStyle,
+                around: parseFloat(outline.outlineWidth)
+                    + parseFloat(outline.outlineOffset),
+                card: edges(card),
+                heading: edges(card.querySelector("h3")),
+                chip: edges(card.querySelector(".chip")),
+                image: edges(image),
+                loaded: image.complete && image.naturalWidth > 0,
+                said: edges(said),
+                // The box, and each field in it.
+                clips: [said, ...said.querySelectorAll("dd")].map(
+                    (e) => getComputedStyle(e).overflow),
+                dashed: [...document.querySelectorAll("body *")]
+                    .filter((e) => getComputedStyle(e).borderStyle === "dashed")
+                    .map((e) => e.className),
+                tabs: [...document.querySelectorAll('[role="tab"]')].map(
+                    (tab) => tab.getBoundingClientRect().top),
+                width: document.documentElement.scrollWidth,
+            };
+        }"""
+    )
+    return state
+
+
+# How a card stands once its row's link was followed, at every width and scheme.
+STANDS: Final = {
+    "focused": "check-1",
+    "outline": "solid",
+    "its outline and heading are in view": True,
+    "it fits one screen, to the end of the box": True,
+    "the picture is loaded": True,
+    "the picture is inside it": True,
+    "aqa's verdict comes first": True,
+    "the model's words come last": True,
+    "the box and each field clip what is painted in them": ["hidden"] * 5,
+    "what is dashed": ["said"] * 3,
+    "nothing scrolls sideways": True,
+    "the tabs are in one row": True,
+}
+
+
+def stands(at: dict[str, Any], width: int) -> dict[str, Any]:
+    """What `walked` found `width` wide, as `STANDS` names it."""
+    left, top, right, _ = at["card"]
+    picture, said = at["image"], at["said"]
+    beside = picture[2] <= said[0] and said[1] < picture[3]
+    below = picture[3] <= said[1] and said[0] <= picture[0]
+    return {
+        "focused": at["focused"],
+        "outline": at["outline"],
+        "its outline and heading are in view": top - at["around"] >= 0
+        and at["heading"][1] >= 0,
+        "it fits one screen, to the end of the box": said[3] <= SIZES[width],
+        "the picture is loaded": at["loaded"],
+        "the picture is inside it": left <= picture[0] and picture[2] <= right,
+        "aqa's verdict comes first": at["chip"][3] <= min(picture[1], said[1]),
+        "the model's words come last": below if width == 390 else beside,
+        "the box and each field clip what is painted in them": at["clips"],
+        "what is dashed": at["dashed"],
+        "nothing scrolls sideways": at["width"] <= width,
+        "the tabs are in one row": len(set(at["tabs"])) == 1,
+    }
+
+
+def test_a_checks_row_leads_to_its_card_by_keyboard(reports: dict[str, Path]) -> None:
+    moved: list[tuple[int, str]] = []
+    seen: dict[tuple[int, Scheme], dict[str, Any]] = {}
+
+    async def scenario() -> None:
+        async with opened() as first:
+            browser = first.context.browser
+            assert browser is not None
+            for width, height in SIZES.items():
+                for scheme in SCHEMES:
+                    context = await browser.new_context(
+                        viewport={"width": width, "height": height},
+                        color_scheme=scheme,
+                    )
+                    viewer = await context.new_page()
+                    await viewer.goto(reports["verified"].as_uri())
+                    await viewer.focus("#step-0")
+                    await viewer.keyboard.press("ArrowRight")
+                    now = await selected(viewer)
+                    moved.append((now["step"], now["focused"]))
+                    await viewer.focus('a[href="#check-1"]')
+                    await viewer.keyboard.press("Enter")
+                    seen[width, scheme] = await walked(viewer)
+                    await context.close()
+
+    asyncio.run(scenario())
+
+    assert moved == [(1, "step-1")] * 4
+    assert {at: stands(card, at[0]) for at, card in seen.items()} == dict.fromkeys(
+        seen, STANDS
+    )
+
+
+def hostile_reply(ran: Ran) -> None:
+    """`ran`'s record, with hostile text in all its verifier said of `a1` and in why
+    that check's picture was withheld, and each other picture at a path that isn't
+    its check's own: a script URL, one that holds `..`, and another check's."""
+    said = " ".join(HOSTILE)
+    another = "verified/assertion-0/screenshot.png"
+
+    def edited(document: dict[str, Any]) -> None:
+        a1, a2, a3 = (
+            next(v for v in document["verdicts"] if v.get("assertion") == name)
+            for name in ("a1", "a2", "a3")
+        )
+        a1["verifier"] = {
+            "verdict": said,
+            "evidence_refs": [*HOSTILE, said],
+            "model_reported": {
+                "confidence": 0.9,
+                "rationale": f"{said} \u202e reversed {'W' * 400}",
+            },
+        }
+        a1["evidence"]["screenshot"] = {"path": None, "withheld": said}
+        a2["evidence"]["screenshot"]["path"] = "javascript:alert(1)"
+        a3["evidence"]["screenshot"]["path"] = f"verified/assertion-2/../../{another}"
+        again = json.loads(json.dumps(a2))
+        again["evidence"]["screenshot"]["path"] = another
+        document["verdicts"].append(again)
+
+    ran.edit_replay_json(edited)
+
+
+def test_a_hostile_reply_stays_text(verified_run: Ran, tmp_path: Path) -> None:
+    copy = copied(verified_run, tmp_path)
+    hostile_reply(copy)
+    with pytest.MonkeyPatch.context() as patch:
+        result = reported(copy, patch)
+    assert result.exit_code == 0, result.output
+    dialogs: list[str] = []
+    found: dict[str, Any] = {}
+
+    async def scenario() -> None:
+        async with opened(width=390) as viewer:
+
+            async def dismissed(dialog: Dialog) -> None:
+                dialogs.append(dialog.message)
+                await dialog.dismiss()
+
+            viewer.on("dialog", dismissed)
+            await viewer.goto((copy.record / "report.html").as_uri())
+            for part in ("dd code", "blockquote", "li"):
+                await viewer.locator(f".said {part}").first.hover()
+            found["counts"] = await viewer.evaluate(
+                """() => Object.fromEntries(
+                    ["script", "img", "iframe", "object", "form"].map(
+                        (tag) => [tag, document.getElementsByTagName(tag).length]))"""
+            )
+            found["hrefs"] = await viewer.evaluate(
+                """() => [...document.querySelectorAll("[href], [src]")].map(
+                    (e) => e.getAttribute("href") ?? e.getAttribute("src"))"""
+            )
+            found["said"] = await viewer.evaluate(
+                """() => {
+                    const box = document.querySelector(".said");
+                    return {
+                        cited: [...box.querySelectorAll("li")].map((e) => e.textContent),
+                        card: box.closest(".check").textContent,
+                        marked: box.querySelectorAll("[onmouseover], [onerror]").length,
+                    };
+                }"""
+            )
+            # The long word wraps inside its box, at either width.
+            for width, height in SIZES.items():
+                await viewer.set_viewport_size({"width": width, "height": height})
+                found[str(width)] = await viewer.evaluate(
+                    """() => {
+                        const box = document.querySelector(".said");
+                        const word = box.querySelector("blockquote");
+                        return [
+                            document.documentElement.scrollWidth <= innerWidth,
+                            word.scrollWidth <= word.clientWidth,
+                            word.getBoundingClientRect().right
+                                <= box.getBoundingClientRect().right,
+                        ];
+                    }"""
+                )
+
+    asyncio.run(scenario())
+
+    assert dialogs == []
+    assert found["counts"] == {
+        "script": 1,
+        "img": 0,
+        "iframe": 0,
+        "object": 0,
+        "form": 0,
+    }
+    # Each link is one of the page's own, or a file of a folder of the record's.
+    own = r"#verifier|#check-[1-5]|(evidence/1|verified/assertion-[0-2])/[a-z0-9_]+\.(yaml|json)"
+    assert [href for href in found["hrefs"] if re.fullmatch(own, href) is None] == []
+    said = " ".join(HOSTILE)
+    assert found["said"]["cited"] == [*HOSTILE, said]
+    # The reason, the answer, the rationale and the last reference.
+    assert found["said"]["card"].count(said) == 4
+    assert f"Withheld: {said}." in found["said"]["card"]
+    assert f"{said} \\u202e reversed {'W' * 400}" in found["said"]["card"]
+    assert "\u202e" not in found["said"]["card"]
+    assert found["said"]["marked"] == 0
+    assert (found["390"], found["1440"]) == ([True] * 3, [True] * 3)

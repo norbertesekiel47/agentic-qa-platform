@@ -22,14 +22,14 @@ from aqa_core.compiled import Target
 from aqa_core.config import ProjectConfig
 from aqa_core.project import load_config
 from aqa_core.spec import Spec
-from aqa_runner import evaluation
+from aqa_runner import evaluation, screenshots
 from aqa_runner.browser_session import BrowserSession, launched_browser
 from aqa_runner.evidence import Held, held_screenshot
 from aqa_runner.executor import RunSetup
 from aqa_runner.locators import Resolved, Use
 from aqa_runner.pixel_diff import Box
 from PIL import Image
-from playwright.async_api import ElementHandle, async_playwright
+from playwright.async_api import ElementHandle, Page, async_playwright
 
 from packages.runner.tests.executor_fixtures import (
     PAGES,
@@ -40,7 +40,14 @@ from packages.runner.tests.executor_fixtures import (
     run,
     serving_app,
 )
-from packages.runner.tests.screenshot_pages import FIELD, RED, RED_VALUE, red_pixels
+from packages.runner.tests.screenshot_pages import (
+    FIELD,
+    RED,
+    RED_VALUE,
+    red_pixels,
+    refresh_after,
+    refreshed,
+)
 from packages.runner.tests.secret_fixtures import secret_spec
 
 # The order's badge, a solid blue block 40 by 24 CSS pixels at (10, 20);
@@ -519,6 +526,40 @@ def into_the_field(step: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"seq": 1, "target": "field", "side_effect": False} | step]
 
 
+def replayed_with_the_red_secret(
+    app: App,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: dict[str, Any],
+    refresh: str = "",
+) -> Run:
+    """A strict replay in the project `root`, of a script that takes `step`
+    into the secret field of `SECRET_PAGE`, with `refresh` in its markup, and
+    then checks the block around it, with no baseline there."""
+    monkeypatch.setenv("AQA_SECRET_RED", RED_VALUE)
+    monkeypatch.setitem(PAGES, "secret-field", refresh + SECRET_PAGE)
+    spec: Spec = secret_spec(
+        root,
+        RED_BINDING,
+        account="{ email: reader@example.test, password: { secret: RED } }",
+        start_url="/page/secret-field",
+    )
+    monkeypatch.setattr(
+        "packages.runner.tests.executor_fixtures.RunSetup",
+        partial(RunSetup, screenshots=True, spec_root=root),
+    )
+    targets = TARGETS | {
+        "field": {"semantic": "the secret field", "locators": [{"css": "#f"}]}
+    }
+    return run(
+        app,
+        root,
+        compiled(into_the_field(step), targets=targets, assertions=[check(), AFTER]),
+        config=load_config(root / "qa" / "config.yaml"),
+        spec=spec,
+    )
+
+
 @pytest.mark.parametrize(
     ("step", "red"),
     [
@@ -534,30 +575,7 @@ def test_a_crop_in_a_run_that_fills_a_secret_is_the_masked_render(
     step: dict[str, Any],
     red: bool,
 ) -> None:
-    monkeypatch.setenv("AQA_SECRET_RED", RED_VALUE)
-    monkeypatch.setitem(PAGES, "secret-field", SECRET_PAGE)
-    spec: Spec = secret_spec(
-        tmp_path,
-        RED_BINDING,
-        account="{ email: reader@example.test, password: { secret: RED } }",
-        start_url="/page/secret-field",
-    )
-    config = load_config(tmp_path / "qa" / "config.yaml")
-    monkeypatch.setattr(
-        "packages.runner.tests.executor_fixtures.RunSetup",
-        partial(RunSetup, screenshots=True, spec_root=tmp_path),
-    )
-    targets = TARGETS | {
-        "field": {"semantic": "the secret field", "locators": [{"css": "#f"}]}
-    }
-
-    done = run(
-        app,
-        tmp_path,
-        compiled(into_the_field(step), targets=targets, assertions=[check(), AFTER]),
-        config=config,
-        spec=spec,
-    )
+    done = replayed_with_the_red_secret(app, tmp_path, monkeypatch, step)
 
     assert [s.outcome for s in done.result.steps] == ["completed", "completed"]
     refused_with(done, "pixel_diff's baseline file is missing")
@@ -565,6 +583,29 @@ def test_a_crop_in_a_run_that_fills_a_secret_is_the_masked_render(
     assert crop is not None
     assert Image.open(io.BytesIO(crop)).size == (520, 90)
     assert (reds(crop) > 0) is red
+
+
+# The page's own refresh loads the render again, without what the scrub's last
+# steps emptied in it (#452): a crop of it would be of a page nothing scrubbed.
+def test_a_crop_whose_render_refreshes_is_refused(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    take_picture = Page.screenshot
+
+    async def after_a_refresh(page: Page, **options: Any) -> bytes:
+        await refreshed(page)
+        return await take_picture(page, **options)
+
+    monkeypatch.setattr(screenshots, "CAPTURE_SECONDS", 60)
+    monkeypatch.setattr(Page, "screenshot", after_a_refresh)
+    fill = {"action": "fill_secret", "secret": "RED"}
+
+    done = replayed_with_the_red_secret(
+        app, tmp_path, monkeypatch, fill, refresh_after(1)
+    )
+
+    refused_with(done, "pixel_diff's screenshot was withheld")
+    assert saved(done) is None
 
 
 def reds(data: bytes) -> int:
