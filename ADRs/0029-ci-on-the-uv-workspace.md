@@ -82,7 +82,7 @@ ADR-0031 adds `constraints.uv` to `.github/renovate.json` and lists everything a
 
 The `python` job took 42.5 minutes at `da41055` (run 39913532874), 42 of them in `uv run pytest --cov`.
 
-- **Shards:** a `tests` matrix job runs the suite in six shards. The root `conftest.py`'s `--shard K/N` gives each shard whole test files, longest first, each to the shard with the fewest seconds so far, by `.github/shard-durations.json`; a file the table doesn't list weighs its median. Every shard collects the whole suite, so the split sees what one run would.
+- **Shards:** a `tests` matrix job runs the suite in six shards (eight since the 2026-12-29 amendment). The root `conftest.py`'s `--shard K/N` gives each shard whole test files, longest first, each to the shard with the fewest seconds so far, by `.github/shard-durations.json`; a file the table doesn't list weighs its median. Every shard collects the whole suite, so the split sees what one run would.
 - **Coverage:** each shard runs `pytest --cov --cov-report= --cov-fail-under=0` and uploads its `.coverage` with a record of what it collected and ran. A shard measures part of the suite, so pytest-cov's floor check is off there, as it is for any partial run. `pyproject.toml`'s `[tool.coverage.*]` settings don't change.
 - **`python` stays the required check, and keeps the floor:** it needs `tests` and always runs, since a skipped required check passes. It downloads the shards' files only when every shard passed. `.github/scripts/check_shards.py` then fails unless the records cover shards 1 to N once each, agree on the collection, and ran each collected test exactly once. So a failed, cancelled or skipped shard fails `python`. Then `coverage combine` and `coverage report` apply `fail_under` to the combined data, and `coverage json` prints the total to the hundredth. Ruff and both mypy runs stay in `python`; the scripts run also checks `.github/scripts` and `conftest.py`.
 - **Consequences:**
@@ -137,3 +137,26 @@ TESTING.md §1 and §8 list a benchmark PR smoke and a nightly dev-split run, an
   - A runner image that already has `fonts-wqy-zenhei` makes the step a silent no-op: apt downloads nothing and exits 0, so the mirror goes untested and nothing warns. The step's log then calls the package "already the newest version", and a slow mirror is bounded only by the install's 3 minutes.
   - When the second mirror is slow too, the shard fails after 3 minutes with the step's name, and needs a re-run.
   - The step can go once [actions/runner-images#14823](https://github.com/actions/runner-images/issues/14823), this same case, is fixed.
+
+## Amendment (2026-12-29): eight test shards instead of six (#472)
+
+- **Context:** a shard that reaches the 30-minute limit is stopped, and its run fails. From 2026-12-24 05:42 to 2026-12-25 21:34 UTC that happened to 26 shards, eight of them on `main`, and no log shows a failed test (#472 had counted twelve). A slow package mirror, the amendment above, explains 11 of them. The other 15 had a normal install of 13 to 23 s and ran out of time on their tests. Green runs come close too: in `main`'s run 52339505324, at bb209fcf, one shard took 1,799 s of its 1,800.
+- **Options:** (1) stay with six and rewrite the durations table; (2) eight.
+- **Decision:** 2. The maintainer said yes to this change on 2026-12-29, as it was described to them; their answer is on #472. It replaces the 2026-12-24 choice on #425 to stay with six. #425's ten shards and its split of `test_screenshot_paths.py` aren't part of it.
+- **Why not 1:** the shards are about as even as the table can make them. Rewritten from run 51818878352, it gives a slowest shard of 1,729, 1,573 and 1,651 s in the other three runs below, against 1,724, 1,631 and 1,744 s today.
+- **The figures:** the seconds of the slowest shard's tests in four green runs on `main`, and what they come to in eight shards:
+
+  | Run | Commit | Slowest of six | Slowest of eight |
+  |---|---|---|---|
+  | 51800309879 | b4b8d4ab | 1,724 s | 1,275 s |
+  | 51814287027 | 596759e6 | 1,631 s | 1,219 s |
+  | 51818878352 | 58dd27c0 | 1,615 s | 1,212 s |
+  | 52339505324 | bb209fcf | 1,744 s | 1,286 s |
+
+  - Computed on 2026-12-29 from the runs' shard records (`gh run download RUN --pattern 'shard-*'`): each file's recorded seconds, added up over `conftest.py`'s `split(files, 6)` and `split(files, 8)` with bb209fcf's durations table. The column for six matches what the shards recorded.
+  - A job in these runs took 36 to 65 s on top of its tests, a normal install included, and the mirror step adds up to about 10 s. So the slowest of eight should have about 7 minutes to spare, and still finish if its install takes the whole 3 minutes.
+  - They are green runs, so the slowest runners aren't among them.
+- **The trade:** each run takes two more runners, of the 20 jobs that GitHub runs at once for this account (#425), and repeats the setup twice more.
+  - A pull request starts 13 jobs at once instead of 11. The shards of three pull requests fitted in the 20 with six each (18). With eight only two do (16), so a third waits for some of its runners.
+  - The extra setup is free on GitHub-hosted runners and would be paid on Blacksmith (ADR-0019).
+- **Nothing else depends on the count.** The job names and `SHARD` read `strategy.job-total`, `check_shards.py` takes the count from the records, and `main` requires `python`, not the shards.
