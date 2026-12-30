@@ -79,6 +79,13 @@ class RefusedWriteError(ValueError):
     nothing is written."""
 
 
+class LinkedPlaceError(ValueError):
+    """A place in a record that is a symbolic link, or is below one: a record
+    writes only in itself, so nothing is written. A part, `attempt-<n>` or
+    `confirmation`, is checked from its own folder down, not from the run's
+    folder above it (#541)."""
+
+
 class BrokenJournalError(OSError):
     """A journal an earlier write to failed: what reached its file may be
     a cut line, or a line in a file whose entry isn't on disk, so nothing
@@ -399,7 +406,9 @@ class RunRecord:
             places.append(places[-1] / part)
         for place in places:
             if place.is_symlink():
-                raise ValueError(f"{place}: a link, and a record writes only in it")
+                raise LinkedPlaceError(
+                    f"{place}: a link, and a record writes only in it"
+                )
             if place != places[-1]:
                 place.mkdir(exist_ok=True)
         return places[-1]
