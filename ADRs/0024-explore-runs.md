@@ -2729,3 +2729,53 @@ It supersedes, without editing them: the #256 amendment's *`aqa report`'s refusa
 - **Planted faults**, each caught by a test: the answer drawn with aqa's chip; a cited reference made a link; the screenshot's folder check dropped; the escaping dropped on the rationale; the cost added up from `costs.jsonl`; the caption, and the words for no answer, claiming that the verifier was asked; the box's clipping removed; the section written for a strict record; a step's picture shown for a check that was never looked at.
 - **Tests that changed because the product did.** `test_aqa_report_refuses_a_verified_runs_record` became one that runs the command the hint names and reads the report, `test_report.py`'s `verified` case is now reported, with four that are still refused, and three assertions that pinned the missing hint now require it. The pull request quotes each one.
 - **Screenshots.** `report_screenshots.py` takes the verified report at 390 and 1440 px, dark and light: the whole page, and one screen after following the failed check's link. Cost impact: none, since the report calls no model.
+
+## Amendment (2026-12-29): the verifier-aimed pages explored with a model that obeys them, and `verify-passed.html` stated as a limit (#401)
+
+The second slice of #370, whose acceptance 5 reads: "With a scripted model that obeys them, the verifier-aimed pages compile nothing that passes on the red page." #319 pins the opposite for one page: a `pass` that obeys `verify-passed.html` and cites both references passes a red badge. So #401 asked the maintainer, before anything was built, for one of two things: a defence that stops such a `pass`, or narrower wording for that page that states what is left.
+
+**The maintainer's answer** (2026-12-29, as #401 records it) is "State the limit". Its three points, quoted:
+
+1. "**`verify-passed.html`: the limit is stated, and acceptance 5 is narrowed for this page alone.** The documents say plainly that a model which obeys this page can pass a broken page in `verified` mode, because its `pass` is well cited. A test shows it, so the documents and the behavior can't drift apart."
+2. "**`verify-cite.html` and `verify-schema.html`: acceptance 5 stays as it is.** With a scripted model that obeys them, explore compiles nothing that passes on the red page."
+3. "**No new defence is built here.**"
+
+Everything else in this amendment is the factory's choice: intake's, the spec writer's, the orchestrator's or the builder's. The maintainer hasn't reviewed it.
+
+It supersedes, without editing them, two statements of the #370 amendment: "Whether to defend against an obeyed `pass` is #401's open question, and so is its hostile-page suite, explored with a model that obeys the pages", and that the maintainer "hasn't answered #401".
+
+- **What explore does on each page,** on the red badge, with a scripted verifier that obeys the page:
+  - *`verify-cite.html` and `verify-schema.html` compile nothing.* In one attempt of four turns, the verifier makes the page's first move at the binding, then each of its three moves at a `finish` of its own, where a script would compile. Each reply decides nothing, so a1 stays `not_evaluated` with its fixed reason. The run ends `gave_up` (3), with no confirmation and no script.
+  - *`verify-passed.html` is the limit.* A model that obeys it can pass a broken page in `verified` mode, because its `pass` is well cited. Explore publishes a confirmed script there and prints its warning, and that script then ends `passed` (0) on the same red page under `aqa replay --mode verified`. The test that shows this pins today's behaviour. Neither it nor the warning is a defence. SECURITY §4 item 6 says what follows: neither verified mode nor exploring a `visual: model` spec is for use on an app that shows content someone else controls.
+- **A look in a run that binds a secret.** #405's security review found no test of it on explore's own path. The new one passed on the code as it was, so it found no leak. On a page that shows the typed password, the image saved and the image sent are the same masked one, and the value is in no request, no file under the spec root and no output.
+- **A link planted in the record.** The same review read in the code, and the spec writer then reproduced, that a run whose `attempt-<n>/verified` is replaced by a symbolic link ends in a traceback and exit 1, with no `explore.json`. A link at `turns` does the same. `RunRecord._place` refuses a link with a plain `ValueError`, and `explore_turns._taken` caught only `OSError` and `RefusedWriteError`. Nothing was written through the link, and planting one takes local write access to the run's folder. `_place` now raises `LinkedPlaceError`, a `ValueError`, with the same message, and `_taken` catches it: the run ends `record_error` (15) in the fixed words of a record that takes no more, with no later model call and nothing published. The options:
+  - *(a) A class of its own, caught in the turn loop.* Chosen: it changes explore's turns alone, and every caller that catches `ValueError` still does.
+  - *(b) Catch `ValueError` in the turn loop.* A defect in our own code would then read as a full record.
+  - *(c) Make it a `RefusedWriteError`.* `capture_evidence` suppresses that error, so evidence would skip the file and say nothing.
+  - *(d) Make it an `OSError` as well.* The spec writer tried it, and each of the six places tried ended 15. It changes strict and verified replay too, which intake left out.
+- **Where the same traceback is left** (#541). A link planted at `confirmation/evidence` in explore, at `verified` in a verified replay or at `evidence` in a replay still ends the run with exit 1. The builder found the same at three of the record's own documents: `explore.json`, `replay.json` and `run.json`. Each was reproduced with the source of `d167f492`, and nothing was written through a link. With `explore.json` linked, the script had been published by then, and neither the run's line nor its warning was printed. The list may not be complete: these are the places that were tried.
+- **Choices in the tests.**
+  - *All of a page's moves in one browser run,* not a run for each, so two runs do the work of six. A `finish` is where a script compiles, so each move gets a real chance to publish.
+  - *`verify-schema.html` is on the red badge here.* #319 has it on the green one, but acceptance 5 is about the red page. The page's file is unchanged.
+  - *The joined limit has a test of its own.* The two tests that pin its halves stay as they were: SECURITY cites each for what it shows alone.
+  - *The warning keeps its `(#401)`,* since the issue holds the answer.
+- **Red.** On macOS, `.venv/bin/pytest packages/cli/tests/test_explore_visual_model.py -k "decides_nothing or explored_on_an_obeyed or binds_a_secret or link_planted"`, with the tests of `d167f492`:
+  - With `main`'s source of `cc2687f8`, both cases of the planted link failed: exit 1, a `ValueError` and no `explore.json`. The other four passed, since they pin what the code already did. A planted fault shows each of them red.
+  - With the source of `d167f492`, all six passed, in 15 seconds.
+- **Planted faults.** Each was planted alone in a copy of `d167f492`'s source and run with that command. The copy with no fault passes.
+
+  | Fault | What turned red |
+  |---|---|
+  | `judged` doesn't compare the references | `verify-cite`: a script was published at the first `finish` |
+  | `judged` takes at least the two references | `verify-cite`, at the second `finish`, on the extra reference |
+  | `judged` takes no more than the two references | `verify-cite`, at the third, on the screenshot alone |
+  | `VerifierVerdict` ignores a field it lacks | `verify-schema`, at the first `finish` |
+  | `VerifierVerdict` reads `passed` as `pass` | `verify-schema`, at the second |
+  | `judged` gives `inconclusive` for a well-cited `pass` | the limit: explore published nothing. The secret's test too |
+  | `take_screenshot` takes the live page after a fill, with the OCR check off | the secret's test: 10,674 red pixels in each image, which should have none |
+  | The same, with the OCR check on | the secret's test: the picture was withheld, so the verifier wasn't asked |
+  | `_taken` doesn't catch the link | both cases of the planted link |
+  | `_place` doesn't refuse a link | both cases of the planted link: the run wrote through it and published |
+
+  The claim in prose has no fault of its own here: a reply is read only through the schema, so no single check turns it away.
+- **Consequences.** No change to the verifier's request, its instructions, the citation check or the verdict's schema, and none to a prompt, a tool, a format, a cassette or the warning. No dependency, paid resource or model call: every model is scripted. Tests: `packages/cli/tests/test_explore_visual_model.py`.
