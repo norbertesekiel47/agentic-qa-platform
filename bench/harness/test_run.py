@@ -170,9 +170,8 @@ class FakeRuns:
         self.files.append(sorted(path.name for path in (self.out / "runs").iterdir()))
         for usd in end.spends:
             self.client.usd = usd
-            await healing.router.call(
-                "healer", "heal", [HumanMessage(PRIVATE)], spend=spending.spend()
-            )
+            role, asked = healing.roles[0], [HumanMessage(PRIVATE)]
+            await healing.router.call(role, "heal", asked, spend=spending.spend())
         if end.error is not None:
             raise end.error
         return Replayed(cast(Any, end.outcome), document, record.path, 2.5)

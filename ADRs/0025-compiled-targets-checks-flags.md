@@ -1537,3 +1537,278 @@ The choices below are #434's spec's, accepted by the factory's orchestrator on 2
   | A comment, a string or an escape is read as css | the same test, two cases; `test_a_rows_css_may_be_any_other_css`, on a title that holds `> :scope` |
   | Any css is held to it, with no row's text | `test_a_rows_css_starts_at_the_row`, all nine cases, each of which also loads its css without row text |
 - **Consequences.** `schema_version` stays 1. The format refused the field until now, so no committed script has it, and nothing changes for a script without it: not how it loads, is written, is admitted, resolves or may be healed. That includes its dump in full, nulls written: the field is left out of it when it isn't given (`exclude_if`), since `canonical_hash` of that dump is how a benchmark's rebinding patch names its script. The first build wrote `"holds_text": null` there, and GitHub's run of the benchmark harness's tests failed on `rebinding base hash is stale` (LAB_NOTES, 2026-12-24). No change to a prompt, a tool, the snapshot, a tool result, the healer's requests or a cassette: no cassette held a refusal of the grammar that could now turn into a click. The refusal's words are the same. `TargetUses` takes the words as an optional argument, empty by default, which only `Attempt.uses` gives. No model call, dependency, paid resource or tenant surface. Tests: `packages/core/tests/test_compiled_row_text.py`, `packages/runner/tests/test_row_text.py`, `test_row_text_shapes.py` and `test_row_text_heals.py`, on `tests/fixtures/pages/rows/plants.html`.
+
+## Amendment (2026-12-24): a label is found by its `for`, also from the box that shows only it (#463)
+
+Two changes. A `<label>` whose `for` is one stable identifier gets the locator `label[for=price_asc]`. And a click that is refused on a box means the label in it, when that label is all the box shows. So a choice whose own control isn't drawn at all can be made through its words. This adds to the sentence "Attributes are `name` and `type` only" of the 2026-10-02 amendment, "generating locators", which stays as written there. DATA_MODEL §7 holds the rules (*Stable*, *Structure*, *A click on a box that shows only its label*).
+
+**Who chose.** The choices are the factory's, of 2026-12-24: its intake's, its spec writer's and its orchestrator's, made under the maintainer's general go-ahead of 2026-12-22 to finish M3, which ADR-0024's #371 amendment quotes. The orchestrator chose where `for` goes (choice 2) and that a click on such a box means the label (choice 5). On 2026-12-25, after a security review, it decided that the words the model read must be the label's own (choice 6). **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** In a store's sort list each option is a control with `display: none` and a label that is like the other rows' but for its `for`. The control is in no accessibility tree and stays refused, as the #409 amendment says. The label has no role, the `label` kind of locator finds a control and not a label, and nothing else told the rows apart. A second cause showed only when the first was fixed. Playwright's snapshot folds a box that holds nothing but a box of text (`inlineTextIntoGeneric`, 1.63.0), and the outer one keeps the ref. So the row reads `- generic [ref=e19]: Lowest price first`, `e19` is the row's `<div>`, and neither the navigator nor the healer is offered the label. The refusal was `no locator of the grammar finds the div element alone for an action`. Had the `<div>` had a locator, the click would have gone to its center, which in a row wider than the label chooses nothing.
+- **Choices.**
+  1. *How the label is found.* (1) By its `for`. (2) By its own text, which needs a new kind of locator and finds an action's target by words the page wrote. (3) By its control, which is found hidden and clicked through its label. That undoes the #409 amendment's rule for `display: none`. **Chosen: 1.**
+  2. *Where `for` goes among the structure candidates.*
+
+     | Place | What it does | |
+     |---|---|---|
+     | **With `name` and `type`, before the classes** | A `for` says which option the label is, and a class may say only which one is chosen now. It is also tried before a label with many classes spends the 400 tries on them | **Chosen** |
+     | After the classes, before the bare tag | A label that a class finds today keeps its locator. But of two options, the one not chosen can be the only label with its class. It is then found as "the one not chosen", which presses the wrong label once the page starts with the other option chosen | Turned down |
+     | After the bare tag | The same fault, and a page's only label stays `label`, which drifts once there is a second one | Turned down |
+
+     `stable` doesn't close that gap: it refuses a class that is a plain state word, such as `selected`, and not `chosen-row`. What the chosen place costs, for a target explored or healed from now on (a committed script keeps its locators):
+     - **A label that a class of its own finds today gets `label[for=…]` instead, and drifts when the id is renamed, not when the class is.**
+     - A label that its test ID or id alone finds today gets `label[for=…]` as a second locator. A replay needs both to agree, so it drifts when either is renamed.
+     - An element that a class of a label around it scopes today is scoped by that label's `for` instead.
+     - A `for` that two labels share is tried under every scope before the first class. So it can end up under a scope where a class alone would do, and near the 400 tries the label can lose the class locator it gets today.
+  3. *Which values are written.* (1) A rule of its own for a `for`. (2) `stable`, as for an `id`. **Chosen: 2**, written without quotes. Nothing is escaped, quoted or cut, so what a page writes can't end the selector or add to it. Only a label's `for` is read. One that can't be written, whatever its length, costs the label nothing else.
+  4. *Whether the control is asked about.* (1) Yes: the label must name a control that is there. (2) No. **Chosen: 2.** A click on a label does what the page does, as a click on any element does. The catch: a label whose `for` names nothing gets the locator too, and the step completes with nothing chosen, so only the spec's checks notice. One whose control submits a form submits it.
+  5. *The box that shows only its label.*
+
+     | Way | What it gives | What it costs |
+     |---|---|---|
+     | Only a label with a ref of its own | No second rule | The list this began with stays refused: a label has a ref of its own only when its row draws something else too |
+     | **A click on the box means the label** | The list, in explore and in heal | A ref on one element can mean another, so the rule must say when, and one more read of the page when a box is refused |
+     | An action may take a part's ref | The label, once the model asks for the box's parts | Explore only, for the healer has no such tool, a turn more, and another tool text for the model |
+     | A locator for the box | No second rule | The click goes to the box's center and misses the label |
+
+     **Chosen: the second.** "Actions take snapshot refs only" (the #53 P19 amendment) still holds: the ref is the snapshot's.
+  6. *When a box means its label.* (1) The snapshot's line says so. (2) The page says so. (3) Both. **Chosen: 3.** The line alone can't: two labels side by side, or a label with other text, read as one text, `PickNext`. The page alone can't either: a row with a named image, which the model was shown, holds one label too. So the line has no name and ends in its text, with none under it, and **that text is the label's own words, all of them and nothing else**. And one read of the box finds exactly one visible `<label>` in it at any depth, whose rendered text is all of the box's. Outside the label it finds no visible control, no text that a style sheet writes, no open shadow root and no `<slot>`, in at most 1,000 elements. Something undrawn doesn't count unless the snapshot has words for it, nor does an image with no name, which the snapshot leaves out. One undrawn thing outside the label counts all the same: what a style sheet writes before or after an element with `display: none`, even when the snapshot has no words for it, as for a `counter()`.
+
+     **How the words are compared (2026-12-25).** The first build asked only that the line ended in some text, and compared what the box and the label draw. The security review of `846aa0bb` showed that the snapshot reads more than is drawn, so a click by the word `Subscribe` could press the label `Delete my account`, in explore and in a heal that ended `drift_consistent`:
+
+     | In the row, outside its label | What the snapshot gave the row |
+     |---|---|
+     | `::before` or `::after` text of an element with `display: none`, the control too | `Subscribe Newest first` |
+     | The same text with `visibility: collapse` | `Subscribe Newest first` |
+     | Text in a `<canvas>` or a `<video>`, or that a script puts in a `<br>` or an `<img>` | `Subscribe Newest first` |
+     | `aria-owns` on the row, naming a label elsewhere | `Newest firstDelete everything` |
+     | Any of the first three, and an `aria-owns` elsewhere that claims the row's label | `Subscribe`, and none of the label's words |
+
+     (1) Refuse each of these by itself: a style sheet's text whoever draws it, text that isn't drawn, `aria-owns` in the box. (2) Compare the words that the model was given with the label's. **Chosen: 2**, the orchestrator's rule, as this build wrote it. It needs no list of what Playwright reads, which could miss a case or change with its version. It also refuses what (1) doesn't: a label of whose words an element elsewhere claims a part, so that `Anything but the Newest first` reads `Newest first`, and a label whose words changed between the look and the comparison. That comes once, before the locators are written, and isn't repeated at the press. A style sheet's text outside the label counts whoever draws it now, as in (1).
+     - The label's words are those it draws, with the text of its own `::before` and `::after` when each is one plain string. White space isn't compared, nor is letter case, which a style sheet can change (`text-transform`).
+     - The words that the model was given have been scanned for secrets, and the comparison is in the browser. So no value the run binds reaches Playwright by it.
+     - What it costs: a box keeps its refusal when the snapshot gives the label other words than the comparison takes from it. A `<br>` in the label does that, since the snapshot puts no space between the two lines (`Newest firstof all`). So do a soft hyphen, and a picture or a quote in the label's own `::before`. So does text that a style sheet writes on an element inside the label, such as a ` *` after a `<span>` or an icon font's glyph: the snapshot reads it, and the comparison adds only the label's own `::before` and `::after`.
+     - What stays open is the same for any ref, a label's own included: a page whose accessibility tree says other than what it draws can mislead the model.
+  7. *When the label is asked about.* (1) First. (2) Only once the box itself is refused. **Chosen: 2**, so no bind that works today changes. **What that leaves (#497):** a row with a locator of its own, such as a test ID, is still clicked at its center. When the row is wider than its label, the step runs and nothing is chosen. A heal does the same: a label whose row has gained a test ID is rebound to the row, and if no check notices, the run ends `drift_consistent`. `main` does so too.
+  8. *Which calls.* (1) Every one that takes a ref. (2) Clicks. **Chosen: 2**: explore's `click`, and the rebind of a committed click.
+     - A `fill`, a `select` and a check keep the box. A check reads the element that was picked, and the label's place and style aren't the box's.
+     - So does a drifted click whose target a check reads too, since the rebind would change what the check reads. The cost: an option that is clicked and checked through one target isn't healed from such a row, as today.
+     - So does a click that a heal inserts, and the rebind of one. No committed locator vouches for it, and #475 is open on what it may press.
+     - So does a point of vision fallback. On the words it finds the label already, and beside them it says nothing about it.
+  9. *What is judged from then on.* (1) The box. (2) The label. **Chosen: 2.** The generator, a subject's region and part, the check for copies, the anchor of a side-effect step and the #442 amendment's rule all get the label, as an element with no ref of its own. A label that is refused is refused in the words that one with a ref gets. When there is any doubt whether the box means a label, the box's own refusal stands, word for word. A heal's basis says `element`, as for a point of vision fallback. No field says that the pick was a box.
+- **What nothing here knows.** The control isn't in the accessibility tree, and no check reads a checked state. So neither its `aria-checked`, nor a check that an option is selected, nor a replay can tell that an option is already chosen. A replay clicks every time: a radio stays chosen, and a checkbox toggles. The spec's own checks prove the outcome.
+- **`side_effect`** is decided by the network, as for any click: a click whose control posts a form is `true`, whatever `finish` agreed. What it doesn't see is what it doesn't see for a button: a choice kept in the browser, or sent by `GET` over plain http.
+- **Limits.**
+  - A label still has no ref to be picked by when it has text beside it in its box, when it is one of two inline labels there, or when its box has a name, such as a table cell, whose name is its text.
+  - A label with no `for`, such as one that wraps its control, or with one that is generated, has a dot or is like `option1`, is found only as before: by a test ID, an id, a class or, by the #434 amendment, its row's words.
+  - A number after a hyphen counts as stable, as in an `id`: `item-48213` is written.
+  - Which control has the id is the page's to say, at each run. Nothing compares it with the one that was explored.
+  - A `fill` or a `select` aimed at such a label now finds it, and then does what it does on a label with a class of its own. A `fill` writes nothing and fails. A `select` goes through to the label's `<select>`, since Playwright's `select_option` follows a label.
+- **Red.** The tests as committed before the rule for a box, at `51107147`, on macOS: `.venv/bin/pytest packages/runner/tests/test_label_for.py`.
+  - With the source of `4b6be332`, before either change: 28 of 64 failed, each with what that source says or writes: `the label element` or `the div element` in the refusal, or `label.plain-row` as the locator.
+  - With the source of `105451fd`, which writes the `for` and doesn't have the rule for a box: 14 of 64 failed. Every click on the box was refused with `the div element`, the heals ended `inconclusive`, and in the gate's test the healer had nothing to offer, so the step drifted and never came to the gate.
+  - For the words that the model read, the tests of `e29a8ac1` with the source of `846aa0bb`: 16 of 80 failed. Each heal by other words than the label's ended `drift_consistent`, with the label pressed.
+- **Green.** With all of it, at `285e144e`, the same command passes: 80 of 80. At `8bfd99e5`, before the words were compared, so did, one file at a time, `test_label_clicks.py` (58), `test_label_click_runs.py` (94), `test_rebind_presses.py` (133) and the three cassette files (20, 3 and 15), none of them changed, and `test_row_text_heals.py` (10), which holds three new tests: a click is never healed onto the button that a row's words find for another step, and a heal onto the same button in another row still goes through. They hold what the #434 and #442 amendments do together, and passed before this change too.
+- **Planted faults.** 46, each planted alone in a copy, with tests of `test_label_for.py` that it can reach, on macOS. All of them pass without a fault. The generator's nine, and the eleven of *Who is asked, and when* and *What a heal judges* that aren't marked, were planted at `218b3c9a`. The other 26, at `5728081c`, take the place of 19 of the first 39, since that commit changed the code those were planted in. Two faults turned nothing red at first, and each has a test or a page now: a page that breaks the reading, and white space. In the table, `shows_only`, `may_show_more`, `changed_after` and `other_words` are the tests named in full where they come first.
+
+  | Fault | What turned red |
+  |---|---|
+  | *The generator* | |
+  | No candidate for a label's `for` | 24 tests: those that are red with `4b6be332`'s source, but for the four of them that are about a box and weren't run here |
+  | `stable` isn't asked | `test_a_for_that_isnt_one_stable_identifier_is_never_written`; `test_a_label_with_no_for_to_write_keeps_its_class`, on `option1` |
+  | `for` comes after the classes | `test_a_labels_for_comes_before_its_class_and_its_tag`; `test_a_labels_for_follows_what_already_names_the_label`, both cases; `test_an_option_is_found_as_itself_and_not_as_the_one_not_chosen` |
+  | `for` comes after the bare tag | the same three, `test_a_labels_stable_for_is_written` and `test_a_pages_only_label_is_found_by_its_for` |
+  | Any element's `for` is read | `test_no_other_elements_for_is_read` |
+  | A `for` is read whatever its length and characters | `test_a_for_that_cant_be_read_costs_the_label_nothing` |
+  | A label's `for` isn't a scope | `test_an_element_in_one_of_two_labels_is_scoped_by_the_labels_for` |
+  | `drop` isn't asked about the candidate; or about the scope (2 faults) | `test_a_for_that_spells_a_bound_value_never_reaches_playwright`, a case each; for the first, also two tests that see the candidates through `drop` |
+  | *What a box may show* (at `5728081c`) | |
+  | Of two labels, the first is meant | `test_a_box_that_may_show_more_than_its_label_is_refused_as_a_box`, on `a-label-in-the-label` |
+  | A label that isn't drawn counts | `test_a_click_on_a_box_that_shows_only_its_label_means_the_label`, on `an-undrawn-label` |
+  | Other text that the box draws is allowed | `test_a_box_that_changed_after_the_model_looked_is_refused_as_a_box`, on `another-text` |
+  | A style sheet's text outside the label isn't asked about; that of the box itself isn't (2 faults) | `changed_after`, on `a-text-of-the-rows-style` |
+  | A style sheet's text counts when it isn't drawn; when it is hidden; when it is empty (3 faults) | `shows_only`: `an-undrawn-text-of-the-rows-style`, `a-hidden-text`, `an-empty-text-of-the-rows-style` |
+  | A control isn't asked about | `changed_after`, on `its-control` |
+  | A control that isn't drawn counts | `shows_only`, and the first list's case of `test_a_choice_that_isnt_drawn_is_explored_by_its_label_then_replays` |
+  | A slot isn't asked about; an open shadow root isn't; 1,001 elements are taken (3 faults) | `may_show_more`: `a-slot`, `a-shadow-root`, `1001-elements` |
+  | The box is read in the page's world | `shows_only`, on `a-page-that-lies` |
+  | *What the model read* (at `5728081c`) | |
+  | The words aren't compared | `other_words`, which is `test_a_box_whose_words_arent_its_labels_is_refused_as_a_box`; ten of the 13 cases of `test_a_click_is_never_healed_onto_a_label_by_other_words_than_its_own`, the other three holding a style sheet's text outside the label, which is refused by itself too; `changed_after`, on `other-words` |
+  | The text of the label's own style isn't among its words; it isn't spaced as the snapshot spaces it; it keeps its quotes (3 faults) | `shows_only`: `text-of-the-labels-style` and `a-box-of-the-labels-style`, the second alone, both |
+  | Such a text counts when it collapses | `other_words`, on `of-the-labels-style-that-collapses` |
+  | Letter case is compared; white space isn't collapsed (2 faults) | `shows_only`: `capitals-of-the-labels-style`, `white-space-the-labels-style-keeps` |
+  | The quotes that the snapshot puts around a text are read as the text's | `shows_only`, on `words-the-snapshot-quotes` |
+  | The line's name isn't asked about; the lines under it aren't (2 faults) | `may_show_more`: `a-row-with-a-name`, `images-with-names-and-a-label-with-no-text` |
+  | *Who is asked, and when* | |
+  | A page that breaks the reading ends the call in Playwright's words (at `5728081c`) | `test_a_page_that_breaks_the_reading_of_a_box_leaves_its_refusal` |
+  | The rule serves the rebind of a click that a heal inserted (at `5728081c`) | `test_a_heal_of_a_click_a_heal_inserted_keeps_the_box` |
+  | The box is clicked, not the label | `shows_only`; `test_a_choice_that_isnt_drawn_is_explored_by_its_label_then_replays`, on the first list; `test_a_label_that_is_all_its_row_draws_is_clicked_by_the_rows_ref` |
+  | The label is asked about before the box, in explore; in a heal (2 faults) | `test_a_row_with_a_locator_of_its_own_is_clicked_itself`; `test_a_heal_binds_a_row_with_a_locator_of_its_own`, both cases |
+  | The rule serves a `fill` and a `select`; a check and a note for absence (2 faults) | `test_every_call_but_a_click_keeps_the_box` |
+  | In a heal it serves a check, and a click whose target a check reads; a click that the heal inserts (2 faults) | `test_a_heal_of_anything_but_a_committed_click_keeps_the_box`: the first two cases, the third |
+  | *What a heal judges* | |
+  | The box is judged in the label's place | `test_a_side_effect_click_is_healed_onto_a_label_a_committed_locator_finds` |
+  | The label isn't judged | `test_a_row_is_never_healed_onto_the_label_of_what_another_step_presses` |
+  | What was said of the box's region is kept | `test_a_box_outside_the_region_says_nothing_of_the_label_inside_it` |
+  | The read of the box has no bound | `test_a_box_the_page_never_answers_for_is_refused_as_a_box` |
+- **Consequences.** No change to the compiled format, the loader, the validator, admission, how a locator is resolved, `BrowserSession.click`, a prompt, a tool, an error's words or a cassette, and none to a committed script. What the generator writes changes for a label with a stable `for`; no committed script, recording or test expected another locator on a label. A click that was refused costs one more read of the page. No dependency, model call, paid resource or tenant surface. Labels are committed targets more often now, and #475 stays open on what a click that a heal inserts may press. Tests: `packages/runner/tests/test_label_for.py`, on `tests/fixtures/pages/labels/sorting.html` and pages of its own. Nobody has run it on Medusa's own page.
+
+## Amendment (2026-12-25): a label's `for` that is a path (#531)
+
+A `<label>` whose `for` is a path gets a locator, in quotes: `label[for="product/sort/title:asc"]`. It is #456's quoted form of a `name`, with another closed set of characters and for a label's `for` alone. DATA_MODEL §7 holds the rule (*Stable*, *Structure*).
+
+**Who chose.** The factory's intake, spec writer and orchestrator, on 2026-12-25. The orchestrator chose that only a path gets the form (choice 2). **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** The *Sort by* list of Medusa's unchanged storefront. It gives its six labels one test ID, hides their radios, and builds each `for` in code: `product` for *Relevance*, and five paths such as `product/sort/title:asc`. #463 writes a `for` only when it is `stable`, one plain identifier, so those five were refused with "no locator of the grammar finds the label element alone for an action". #531 found it with no planted case on, by walking the committed specs at `76dc92ec` with the runner's own session and locator code, and no model call.
+- **Choices.**
+  1. *How such a value is written.* (1) In quotes, from a closed set of characters. (2) As an escaped identifier, `label[for=product\/sort\/title\:asc]`. **Chosen: 1**, for #456's reasons: under 2 our code would have to escape a value the page chose, and be right about it for CSS and for Playwright's splitter. The reader takes the quoted form already.
+  2. *Which values.* A *part* is what a plain identifier is: an ASCII letter, then ASCII letters, digits, `_` or `-`.
+
+     | Set | What it does | |
+     |---|---|---|
+     | **A path: two or more segments joined by `/`, each one part, or two parts joined by one `:`** | Takes the store's five values. React 18 and 19.0 write `useId` between two colons, and the shape alone refuses that: it leaves a part empty (`x/:r1:/y`) or puts two colons in a segment (`x/field:r1:input`), whatever the app's prefix spells, but for one with a slash (*Limits*) | **Chosen** |
+     | Parts joined by `/` or `:` in any order, as #531's outcome has it | Takes `sort:asc` too. But `field:r1:input` is then three plain parts, so React's form needs a pattern of its own, which must find a count such as `r1` behind any prefix | Turned down |
+     | The chosen one, with more than one colon in a segment | Takes a person's `x/a:b:c`, and needs that pattern too | Turned down |
+
+     The cost: a `for` with a colon and no slash is still refused by name. No page we have needs one, and the landed test that pins `a:b` as refused doesn't move.
+  3. *What a part starts with.* (1) A letter, as a segment of a link's path does. (2) A digit too, as a later segment of a dotted name may. **Chosen: 1.** A form counts its rows (`items.0.name`), and nothing here shows a `for` that does. No part is empty.
+  4. *What a generated value is.* The rule of a link's path, asked of each part: a hash-like part, eight or more hex digits, five or more digits, or an ID `useId` made. Asked of a whole segment, it would miss `a:deadbeef` and take `title:v2` for a hash. The prefix and state-class rules don't apply, as for a dotted name: `x/open` is written.
+  5. *Which attributes.* (1) A label's `for`. (2) An `id` and a `name` of this shape too. **Chosen: 1.** What was refused is a label. An `id`, a `name`, a class, a `type`, a tag and a link's path keep their rules.
+- **How it is used.** The value is matched whole and written as it stands. One that doesn't match gives no candidate, and is never escaped or cut. No cap on its length but the facts' 1,024 characters, and a heal still never tries a css value over 100. Its place is the one a `for` has: after `name` and `type`, before the classes, for the label and for what a label holds. A `stable` `for` is still written without quotes, so no locator of today changes.
+- **What each separator lets through.** In a double-quoted CSS string only a quote, a backslash, a line break and a NUL end or change the string. Playwright's splitter adds `'`, a backtick and `>>`, and trims white space. None of them is in the set.
+  - `/` is text there. It starts no comment, since `*` isn't in the set.
+  - `:` is text there too, and starts no pseudo-class, even when it spells one of Playwright's own (`x/list:visible`) or a positional one (`x/a:first-child`). The format's reader and the heal-patch validator skip strings when they look for pseudo-classes. The validator's search for a claim reads the string whole, so a heal can't find an assertion's target by a path that spells the claim.
+- **What it adds to.** These stay as written there.
+  - The #456 amendment: "The colon and guillemet forms need no pattern, since no plain identifier has either." A path isn't a plain identifier, and it may hold a colon. The colon form still needs no pattern, for the reason in choice 2. A guillemet is in no set.
+  - The #463 amendment's choice 3, that a `for` is written only when it is `stable`, without quotes. Still nothing is escaped or cut. Its limit on a label whose `for` can't be written now holds for one that is neither `stable` nor such a path.
+- **Limits.**
+  - `x/r1:input` is written. React never writes its ID with one colon, so a person did, or a library that stripped one. The second is the limit that the #456 amendment names for `radix-r1`.
+  - An app's `identifierPrefix` that itself holds a slash can hide React's ID, when there is text on both sides of it: `field:app/r1:input` is written. So is the form of 19.2 and later, whose pattern spans no slash or colon, when the prefix holds either: `radix-_app/r_1_`, `x/field-_a:r_1_`.
+  - `item-48213` alone is still written, as `stable` has it, and `x/item-48213` isn't, as in a link's path.
+  - A person's `sort:asc`, `x/a:b:c` or `x/1st` gives no candidate. The label is then found as before: by a test ID, an id, a class or its row's words.
+- **Red.** The tests at `a0dfaa65` with the source of `76dc92ec`, on macOS: `.venv/bin/pytest packages/runner/tests/test_label_for_paths.py` failed 4 of 7. Explore's ended on "click did not run: the option the spec chooses: no locator of the grammar finds the label element alone for an action", the heal ended `inconclusive`, and no path was written or offered. The other three are guards, which pass on that source too, and so are the cases added to `test_heal_patch.py` and `test_heal_bind.py`.
+- **Green.** At `a0dfaa65` the same command passes, 7 of 7.
+- **Planted faults.** 27, each planted alone in a copy of the source of `a0dfaa65`, on macOS. Without a fault, every test named passes. `written` and `never written` are `test_a_for_that_is_a_path_is_written_quoted` and `test_a_for_that_is_no_plain_path_is_never_written`. The values are those that the fault gets wrong when the rule is asked about each by itself.
+
+  | Fault | What turned red |
+  |---|---|
+  | *The rule* | |
+  | No candidate for a path | the four red tests above |
+  | Any character but `/` and `:` in a part | `written` and `never written`, since the format's reader raises on `x/a"b`; by itself, each of the 14 values that hold such a character after a first letter |
+  | `\w` for the set | `never written`, on `x/aé` |
+  | `match` and `$` for `fullmatch` | `never written`, on the value that ends in a line feed |
+  | More than one colon in a segment | `never written`, on `x/field:r1:input` and `x/field:my-app-r1:input` |
+  | Generated parts asked of a segment, not of a part | `never written`, on `x/a:deadbeef`; `written`, on `x/title:v2` and `x/r1:input` |
+  | Generated parts not asked about | `never written`, on the five of them |
+  | A digit or `_` first | `never written`, on `x/1st`, `x/_a` and `x/a:1` |
+  | One segment allowed | `never written`, on `sort:asc`; `test_a_for_that_isnt_one_stable_identifier_is_never_written`, on `a:b` |
+  | An empty part allowed | `never written`, on six values such as `/x`, `x//y` and `x/a:` |
+  | Parts joined by `/` or `:` in any order | the two of "one segment", with `field:r1:input`, `x/field:r1:input` and `x/field:my-app-r1:input` |
+  | A cap of 100 characters | `written`, on the path of 1,024 |
+  | The prefix and state rules asked of a part | `written`, on `x/open` |
+  | *Its place* | |
+  | After the classes | `test_a_path_has_the_place_of_any_for` |
+  | After the bare tag | the same test, and `written` |
+  | Before `name` | the same test |
+  | Not a scope | the same test |
+  | Every `for` in quotes | `test_a_labels_stable_for_is_written` |
+  | *What else gets it* | |
+  | A `name`, a `type`, an `id`, a class (4 faults) | `test_a_path_is_written_for_a_labels_for_only`, each |
+  | *The readers* | |
+  | `drop` isn't asked about a candidate | `test_a_path_that_spells_a_bound_value_never_reaches_playwright`, and the four tests that see the candidates through `drop` |
+  | `_one_selector` reads the css as written, strings too | `written` and `never written`: the reader raises on `x/list:visible` |
+  | `_positional` reads the css as written | `test_a_positional_pseudo_class_spelled_by_a_labels_path_passes`, and three older cases |
+  | `css_strings` gives no quoted string | `test_a_heal_finds_no_assertion_target_by_a_string_spelling_its_claim`, on "a part of a label's path", and older cases and tests |
+  | A heal's cap raised to 1,000 characters | `test_a_locator_string_over_100_characters_is_never_written`, on "a_path_in_a_labels_for" and the older cases |
+- **Consequences.** No change to the compiled format, its reader, the loader, the heal-patch validator, admission, how a locator is resolved, a prompt, a tool, an error's words or a cassette, and none under `packages/core/src` or `bench/`. No committed script holds a `label[for` locator, and no landed assertion changed. No dependency, request, model call, paid resource or tenant surface. Nobody has explored Medusa's `sort-products` with it: that is #391's.
+
+## Amendment (2026-12-25): a control that the snapshot leaves unnamed is found by the name its own lines spell (#532)
+
+This extends "Locator grammar" and the 2026-10-02 amendment, "generating locators", where a role locator takes the name that the ref's line in the snapshot gives. A control whose line has no name can now get the one that the lines under it spell. DATA_MODEL §7 holds the rule (*Names*).
+
+**Who chose.** The choices are the factory's, of 2026-12-25: its intake's, its spec writer's and its orchestrator's. The orchestrator decided that #234's error covers the name read (choice 5) and that a page that stalls at the question ends a heal (choice 4), and took the security review's fix for *A bound value in pieces*, below. **The maintainer is told of the choices and hasn't reviewed them.**
+
+- **What failed.** At Medusa's unchanged checkout, every ref in the *Credit card* choice was refused with `no locator of the grammar finds the … element alone for an action`. The choice is a `<span role="radio">` with a generated id, named by a `<p>` inside it. Playwright 1.63.0's snapshot reads `- radio [ref=e21] [cursor=pointer]:`, with `- paragraph [ref=e23]: Credit card` under it. In `mode="ai"` it leaves a name out once every element that gave part of it has a line of its own (`removeRedundantNames`, in the driver's `ariaSnapshotDistiller.ts`). So a link named by its heading and a control named by an image's `alt` have none either. The runner took a name from the ref's own line only.
+- **Choices.**
+  1. *Where the name comes from.*
+
+     | Way | What it gives | What it lets through, or costs | |
+     |---|---|---|---|
+     | Ask the page, by a snapshot of the element alone | The exact name, in Playwright's default mode | It takes the place of the snapshot that `aria-ref` resolves in, so the turn's other refs die: 3 of 3 did. The text it returns has been through no scan for secrets, and the model may never have seen it | Turned down |
+     | Take it from one line under the ref | Little code | Wrong when two lines make the name: words and a price are `Express 10.00` | Turned down |
+     | **Join all the lines under the ref, then have the role locator confirm it** | The name in the common cases, from text that was scanned and that the model was given | It misses a name that the lines don't spell. That control stays unnamed, as before | **Chosen** |
+  2. *What is read* (`name_under`). Only a ref whose line has a role that a name may locate, no name, and lines under it. Those lines are read in order. An element with a name gives that name, and nothing under it is read. One without gives its text and what is under it. A property, such as `/url`, says nothing, nor does anything in an element marked `[aria-hidden]`. The parts are joined with one space and normalized.
+  3. *The bound.* 100 characters, which is where a heal already drops a string as no stable name and where a row's text ends. A longer text under a control is a card's content. Past the bound there is no name, and none is cut. Nor is there one when a line that counts can't be read, such as a name written `/like this/`, or when the name holds a lone surrogate. A name on a control's own line keeps no bound.
+  4. *How the page confirms it* (`_with_name_under`). One question before any candidate is tried: is the element among the matches of the role locator by that name, the query that resolution would make, on the page as it is now? It spends none of the 400 tries. (1) Offer the name as one more candidate and ask nothing first. (2) Ask first. **Chosen: 2.** A wrong name could spend the tries under every scope and cost the control a locator it has today. In an assertion it would take the place of the role alone.
+     - A locator that `drop` names, such as one that spells a bound value, whole or in pieces, is never asked about.
+     - When the answer is no, or the page breaks the question, the control is unnamed. It keeps the locators it got before, or its refusal word for word.
+     - A page that never answers it ends a heal in the words of any read that isn't answered. For that the question is asked where the locators are made, which a heal cuts off, and not where the ref is found, which it waits for.
+  5. *Who takes the name.*
+
+     | Reader | What it takes |
+     |---|---|
+     | An action's locators: explore's `click`, `fill`, `fill_secret` and `select`, and a heal's `rebind` and `uncover` | The confirmed name, first, as `role` + `name` |
+     | An assertion's, and a negative check's | The confirmed name when no check reads the target's text, else the role alone |
+     | The tool error for a meaning that holds the element's label (the #234 amendment) | The name as read, not confirmed: the words are what the model saw, and the target's locator holds them once the page confirms them. Its words don't change |
+     | The digest that spots a repeated refusal, a heal's basis, and the box that shows only its label (the #463 amendment) | The line alone, as before. A basis says `radio`, and the locators offered show the name |
+  6. *What the model is shown.* (1) Put the name on the control's line. (2) Nothing new. **Chosen: 2.** The line has the role, the ref and `[cursor=pointer]`, right above its words, and that is the ref to pick. So no prompt and no recording changes.
+- **A bound value in pieces.** The spec assumed that this adds no place where a value is written. The security review showed that it did.
+  - *What it found.* The parts of a name are joined with a space, and the scan finds a value only as it is written. With the made-up card number `4000fake12345678` bound, a choice that shows it as `4000 fake 1234 5678` compiled to `role=radio, name="4000 fake 1234 5678"`. On `main` it compiles to `span`, or is refused beside another card. A value with no space that the page cuts over two lines got through as well, and one with a space that is cut inside a word. A compiled script is committed, and a heal's repair and proposal hold the same locators. A name on the control's own line, such as `<button>fake-sec ret-49</button>`, already did this on `main`.
+  - *How it is closed.* Explore and a heal both drop a role locator whose name holds a bound value as it is written, with every space taken out of the name, or with every space taken out of the name and of the value (`name_in_pieces`, by `Redactor.finds_in_pieces`, which reads OCR's text for ADR-0035). They ask it of every role locator, so a name on the control's own line is held to it too. The page is never asked about such a locator, and none is tried.
+  - *What an ordinary control loses.* A short value can be in a name by chance once the spaces are out: with `fake` bound, `Half a key` holds it. That control is then found as if it had no name, by a class, an id or what else it has. When nothing else tells it apart it is refused, in the fixed words of a run that binds a secret (`no locator could be generated for this element`). A run that binds none loses nothing.
+  - *Where else the name could be said.* Nothing had to change. #234's error and a refusal are fixed words, explore's journal holds no locator, and a heal's basis takes the control's own line alone. That line can show a value in pieces, on `main` too, and so does the snapshot saved beside it: SECURITY §5's fragmented reflections.
+  - *What is left.* A locator's other texts are read as written only, as on `main`: a test ID, a placeholder, a label's text and a row's text (#537). So are a committed script at admission, the check before explore publishes, which is a second line behind this one, and a target's meaning, which is the model's own words.
+  - *An escape that the scan cut.* Playwright writes a backspace in a name as `\b`. With `bfake-value-49` bound, the scan takes that `b` too, and what is left isn't JSON. Reading it raised a `JSONDecodeError`, on `main` too for a control's own line. Such a name now reads as none.
+- **What it costs.**
+  - A control that only a test ID, a class or its tag found gets `role` + `name` as well, when it is explored or healed from now on. A replay needs every locator to agree, so it drifts when its name changes. A link around a card, such as a title with a price, is one, up to 100 characters. A link whose name is printed does so already.
+  - A turn, when the model's meaning names such a choice by its label.
+  - One question to the page for each such control.
+- **Limits.**
+  - The lines aren't always the name. `<strong>Save</strong><em>all</em>` reads `Save all`, and the name is `Saveall`. A `<br>` reads `Paynow` for `Pay now`. A field or a `<select>` inside the control, and an `aria-label` that the snapshot doesn't show, differ too. The page says no, and the control stays unnamed. No second spelling is tried.
+  - The snapshot can print hidden words with no mark. In a button that holds `<div aria-hidden="true"><p>x</p></div><p>Go</p>` it leaves the wrapper out and gives both paragraphs a line without `[aria-hidden]`, so the lines read `x Go`. The page says no here too.
+  - The lines can hold a value and not a label. A `contenteditable` with `role="textbox"`, no name and its text in a `<p>` reads that text. The page doesn't confirm it, so no locator gets it.
+  - #234's error can hold a control to words that aren't its name, such as that text, or every option of a `<select>` with no label. It takes a meaning that has all of them in a row.
+  - A page with long runs of spaces can make matching a role locator's name very slow (#538). That is older than this, and the question matches with the same pattern.
+  - Two choices with one name are scoped where something around them tells them apart, and refused where nothing does.
+  - A ref inside the control, such as its words, its box or an unnamed radio in it, still means itself, and keeps its refusal.
+  - The question is asked once, before the locators are made. Each locator is then found alone on the page as it is, and a replay finds it again.
+  - In explore, a page that stops answering during the question holds the call as it does during the generator's other reads that hold the element. Only a heal cuts those off.
+- **Red.** On macOS, `.venv/bin/pytest packages/runner/tests/test_names_under.py`:
+  - With `main`'s source of `76dc92ec`, the file doesn't import: there is no `name_under`.
+  - With the source of `7f4d30f9`, which reads the lines and uses them nowhere, the tests of `f10cb230` failed 7 of 30. The click on the choice: `no locator of the grammar finds the span element alone for an action`. The meaning that holds its label: refused in those words, and not in the label's. Of the 14 pages that an action is tried on, 10: no name. The check on a choice beside another: `… for an assertion`. The heal: `inconclusive`. The other two put a fault in the question, which wasn't there.
+  - For *A bound value in pieces*: with the source of `1826dfda`, the tests of `367f9f6f` failed 3 of 30. Explore wrote the name of three buttons of four: a value cut inside a word, one with no space cut in two, and one on the button's own line. The fourth, a value cut at its own space, was already dropped. The heal took the first button it was offered, `name="fake-api-to ken-for-49"`. The name with the cut escape raised `JSONDecodeError`.
+- **Green.** At `0ffea229`, 28 of 28 passed. Two of the 30 tests share the session of others there, and a check that a choice is gone is new. That run and the one at `221c7cc9`, which lacks that check, took 19 to 25 seconds, at a load average between 21 and 61. At `439a536c`, which has the rule for a value in pieces and `main` with #531, 30 of 30 passed, in 26 seconds.
+- **Planted faults.** 31: 26 in a copy of `0ffea229`'s source, and the five of *A bound value in pieces* in a copy of `439a536c`'s, each planted alone, with the tests of that commit, on macOS. Without one, each copy passes. The test of a busy page ran for its own fault only. *Action* and *assertion* are `test_an_action_gets_the_name_under_a_control_that_the_page_confirms` and `test_an_assertion_gets_the_name_under_a_control_when_no_check_reads_its_text`; *spells* and *no name* are `test_the_lines_under_a_control_spell_its_name` and `test_lines_that_dont_spell_a_name_give_none`.
+
+  | Fault | What turned red |
+  |---|---|
+  | *What is read* | |
+  | The control's own line isn't asked about a name | `test_nothing_is_read_under_any_other_line`, on `its-line-has-a-name`; action, on `a name on its line` |
+  | Any role is read | the same test, on `no-control` |
+  | What is under an element with a name is read too | spells, on `a-name-and-nothing-under-it` |
+  | An `[aria-hidden]` element is read; only what is under it is (2 faults) | spells, on `nothing-hidden`, both; action, on `a hidden part`, the first |
+  | `[aria-hidden]` is looked for in the name too | spells, on `a-quoted-key` |
+  | A property counts | spells, on `no-property`; action, on `a link by its heading` |
+  | A line that can't be read is left out | no name: `a-name-like-a-regex`, `a-control-character`, `a-frame-left-out` |
+  | A longer name is cut; the bound is 101; it is 99 (3 faults) | no name, on `101-characters`, and action, on `101 characters`, for the first two; spells and action, on 100 characters, for the third |
+  | An empty name counts | no name: `none`, `no-words`, `only-a-glyph`; action |
+  | A lone surrogate is written | no name, on `a-lone-surrogate` |
+  | The lines after the control's are read | 17 tests, those of a choice beside another among them |
+  | The parts are joined with nothing; the name isn't normalized (2 faults) | 6 tests and 8, action and three cases of spells or more among them for each |
+  | A quoted text keeps its quotes; a quoted key keeps its `''` (2 faults) | spells, on `a-quoted-text` and on `a-quoted-key`; for the first, 4 tests more |
+  | *What the page says* | |
+  | The name isn't confirmed | assertion: `a name the lines spell otherwise`, `a name that changed`, `a page that breaks the question`; action, by its count of questions |
+  | The name is used whatever the checks read | assertion, on `a choice whose text is read` |
+  | `drop` isn't asked before the question | `test_a_name_that_spells_a_bound_value_is_never_asked_about` |
+  | A page that breaks the question ends the use | assertion, in Playwright's words |
+  | The question is asked while the ref is found | `test_a_page_that_goes_busy_at_the_question_ends_the_heal`: the heal never ended by itself, and the test's own limit of 60 s cut it |
+  | *A bound value in pieces* | |
+  | Explore's rule doesn't ask | `test_a_name_that_spells_a_bound_value_is_never_asked_about` |
+  | A heal's rule doesn't ask | `test_a_heal_never_writes_a_name_that_spells_a_bound_value` |
+  | Spaces are taken out of the name and not of the value | both, on the value cut inside a word |
+  | A name whose escape was cut raises; it is read as it is written (2 faults) | `test_a_name_that_the_scan_cut_an_escape_of_is_none`; for the second, no name too, on `a-control-character` |
+  | *Who takes the name* | |
+  | The locators don't take it | `test_a_choice_is_explored_by_the_name_under_it_then_replays`, action, assertion and `test_a_heal_writes_the_name_under_a_choice` |
+  | #234's error doesn't take it | the first of those |
+  | A heal's basis takes it | the last of those |
+- **Consequences.** No change to the compiled format, its reader, the loader, how a locator is resolved, a prompt, a tool, a refusal's words or a cassette, and none to a committed script. `locators.py` gains `role_query`, which gives the query that resolution makes for a role locator, and `locator_generation.py` `name_in_pieces`. No dependency, model call, paid resource or tenant surface. Tests: `packages/runner/tests/test_names_under.py`, on `tests/fixtures/pages/labels/paying.html`, which has the store's markup, and pages of its own. Nobody has run it on Medusa's own page: exploring those specs is #391's.

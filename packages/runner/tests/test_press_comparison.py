@@ -205,15 +205,17 @@ def test_each_key_counts_for_the_kinds_of_element_it_clicks() -> None:
     ) -> dict[str, tuple[dict[str, bool], set[keys.ClickingKey]]]:
         read = {}
         for html in KINDS:
-            await put(session, f"<!doctype html><main>{html}</main>")
-            await session.page.evaluate(CLICKED)
-            it = await found(session, "it")
-            clicked = {}
+            clicked: dict[str, bool] = {}
             for key in KEYS:
+                # The Escape after a key can leave a color's picker open, which would
+                # take the next key, so the color input gets a fresh page for each key.
+                if not clicked or 'type="color"' in html:
+                    await put(session, f"<!doctype html><main>{html}</main>")
+                    await session.page.evaluate(CLICKED)
+                    it = await found(session, "it")
                 await it.evaluate(AGAIN)
                 await session.press(key)
                 clicked[key] = await session.page.evaluate("clicks") > 0
-                # Closes a colour's picker, which would take the next key.
                 await session.press("Escape")
             kinds = (ENTER, SPACE, ARROW)
             counts = {kind for kind in kinds if await binding.clicked_by(it, kind)}

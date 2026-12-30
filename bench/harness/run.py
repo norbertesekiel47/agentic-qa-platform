@@ -118,6 +118,48 @@ def keyed(key: str, client: ClientFactory) -> ClientFactory:
     return build
 
 
+def with_key(
+    typed: Sequence[str],
+    parser: argparse.ArgumentParser,
+    role: str,
+    command: Callable[[argparse.Namespace, str], int],
+) -> int:
+    """The exit code of `command`, given what `parser` reads in `typed` and the provider
+    key, which `role` calls its model with. The key is out of the environment that git,
+    Docker and Playwright's driver inherit until `command` ends, however it ends. A
+    command line that holds it is refused, and so is a key that isn't set."""
+    key = os.environ.get(KEY_VARIABLE)
+    # Before argparse, which quotes what it refuses.
+    if key and any(key in each for each in (sys.argv[0], *typed)):
+        print(
+            f"error: the command holds the value of {KEY_VARIABLE}, and it is kept as "
+            "typed",
+            file=sys.stderr,
+        )
+        return 2
+    args = parser.parse_args(typed)
+    if not key:
+        print(
+            f"error: {KEY_VARIABLE}: not set, and the {role} needs it", file=sys.stderr
+        )
+        return 2
+    del os.environ[KEY_VARIABLE]
+    try:
+        return command(args, key)
+    finally:
+        os.environ[KEY_VARIABLE] = key
+
+
+def refuse_spelled(key: str, runs: Sequence[StrictRun]) -> None:
+    """Refuse a test secret of `runs` that the provider key holds. `bound_secrets` looks
+    for such a value in the environment, which `key` has left."""
+    if run_inputs.scan_of(runs).spells(key):
+        raise UnusableSecretError(
+            f"{PREFIX}*: a test secret's value is in {KEY_VARIABLE} too, and Docker, "
+            "git and Playwright's driver inherit the test secrets"
+        )
+
+
 class StoppedError(Exception):
     """The command stops here, before every planned run has ended."""
 
@@ -453,12 +495,7 @@ def _prepare(args: argparse.Namespace, tools: Tools, key: str) -> Run:
         run_inputs.rehearse(selection)
     setting = Setting(tools.machine(), freeze.committed(root), args.rerun_reason)
     runs = run_inputs.strict_runs(selection, stack)
-    # `bound_secrets` looks for such a value in the environment, which `key` has left.
-    if run_inputs.scan_of(runs).spells(key):
-        raise UnusableSecretError(
-            f"{PREFIX}*: a test secret's value is in {KEY_VARIABLE} too, and Docker, "
-            "git and Playwright's driver inherit the test secrets"
-        )
+    refuse_spelled(key, runs)
     hashes = run_inputs.hashes(root, runs)
     plan = run_report.plan_document(selection, start, money, hashes, setting)
     run = Run(root, out, selection, runs, start, money, plan, tools)
@@ -680,37 +717,20 @@ def main(
     machine: ReadMachine = read_machine,
 ) -> int:
     typed = sys.argv[1:] if argv is None else argv
-    key = os.environ.get(KEY_VARIABLE)
-    # Before argparse, which quotes what it refuses.
-    if key and any(key in each for each in (sys.argv[0], *typed)):
-        print(
-            f"error: the command holds the value of {KEY_VARIABLE}, and it is kept as "
-            "typed",
-            file=sys.stderr,
-        )
-        return 2
-    args = _parser().parse_args(typed)
-    args.command = shlex.join([sys.argv[0], *typed])
-    # What the test split refuses an absolute path in: the default isn't typed.
-    args.typed = {"run.py": Path(sys.argv[0]), "--root": args.root, "--out": args.out}
-    args.root = args.root or manifest.REPO_ROOT
-    if not key:
-        print(
-            f"error: {KEY_VARIABLE}: not set, and the healer needs it", file=sys.stderr
-        )
-        return 2
-    if source is None:
-        source = git_source if args.split == "dev" else starts.read_source
-    # Out of the environment that git, Docker and Playwright's driver inherit.
-    del os.environ[KEY_VARIABLE]
-    tools = Tools(
-        docker or flags.LocalDocker(), source, keyed(key, client), single, machine
-    )
-    try:
+
+    def command(args: argparse.Namespace, key: str) -> int:
+        args.command = shlex.join([sys.argv[0], *typed])
+        # What the test split refuses an absolute path in: the default isn't typed.
+        started = Path(sys.argv[0])
+        args.typed = {"run.py": started, "--root": args.root, "--out": args.out}
+        args.root = args.root or manifest.REPO_ROOT
+        read = source or (git_source if args.split == "dev" else starts.read_source)
+        docked = docker or flags.LocalDocker()
+        tools = Tools(docked, read, keyed(key, client), single, machine)
         with ExitStack() as args.held:  # `--out`'s lock, once it is taken
             return _main(args, tools, key)
-    finally:
-        os.environ[KEY_VARIABLE] = key
+
+    return with_key(typed, _parser(), "healer", command)
 
 
 def _main(args: argparse.Namespace, tools: Tools, key: str) -> int:

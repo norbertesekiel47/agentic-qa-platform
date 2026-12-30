@@ -1,20 +1,22 @@
-"""The run viewer `aqa report` writes (UX_SPEC §3.5 and §6; API.md §7; #249, #313):
-one HTML document holding the run's header, its step timeline, five tabs of the
-selected step's evidence, the Screenshot tab first, and the verdict panel.
+"""The run viewer `aqa report` writes (UX_SPEC §3.5 and §6; API.md §7; #249, #313,
+#395): one HTML document holding the run's header, its step timeline, five tabs of
+the selected step's evidence, the Screenshot tab first, the verdict panel, and,
+for a verified replay, a section with a card for each check for the verifier.
 
 Every text from the record, the page, the model or the spec is escaped as the
 CLI's output is (`common._visible`), then by `html.escape`, line by line where it
 spans lines, and is placed only in element content: never in the script, the
 style or an attribute. The only attribute values the record decides are the
 paths `report_record` validated, a screenshot's `<img src>` among them, and
-integers; an image's alt text is fixed words and its step's seq. Page text and
-model text are shown inside elements that say whose words they are. The style
-and the script are fixed text, each allowed by its hash, and the page's CSP adds
-only `img-src 'self'`, for the record's own screenshots, so the file works
-offline and a hostile record stays text. On a page opened from `file:`, `'self'`
-matches any `file:` URL, so what keeps each image inside the record is the check
-`report_record` makes of its path as the page is written (ADR-0024's #313
-amendment)."""
+integers; an image's alt text is fixed words, with a step's seq. Page text and
+model text are shown inside elements that say whose words they are, and only
+aqa's verdict is drawn as a status: what the verifier said is plain text in the
+page's one dashed box. The style and the script are fixed text, each allowed by
+its hash, and the page's CSP adds only `img-src 'self'`, for the record's own
+screenshots, so the file works offline and a hostile record stays text. On a page
+opened from `file:`, `'self'` matches any `file:` URL, so what keeps each image
+inside the record is the check `report_record` makes of its path as the page is
+written (ADR-0024's #313 amendment)."""
 
 import base64
 import hashlib
@@ -22,13 +24,13 @@ import html
 import json
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Final
 
 from aqa_core.compiled import CompiledScript
 
 from aqa_cli.common import _visible
 from aqa_cli.report_record import (
+    Check,
     Cited,
     ConsoleEntry,
     Gap,
@@ -36,6 +38,7 @@ from aqa_cli.report_record import (
     Log,
     Record,
     Request,
+    Said,
     Screenshot,
     Verdict,
     Withheld,
@@ -165,11 +168,36 @@ blockquote { margin: 0; padding: 0.25rem 0.75rem; border-left: 3px solid var(--l
 .diff .del { color: var(--violated); }
 .diff .head { color: var(--muted); }
 .links a { display: inline-block; min-height: 1.5rem; line-height: 1.5rem; margin-right: 0.75rem; }
+/* A verified replay's checks for the verifier. The margin keeps a card's outline in
+   view once its link is followed. */
+.verifier, .check { scroll-margin: 0.5rem; }
+.check {
+  margin: 0.75rem 0; padding: 0.75rem; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px;
+}
+.check h3 { margin: 0; }
+.both {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 0.75rem 1rem; align-items: start; margin-top: 0.75rem;
+}
+.both figure { margin: 0; }
+/* What a model said: the one dashed box, never a status. It clips what is painted
+   inside it, and so does each field, since combining marks stack above their line. */
+.said {
+  padding: 0.5rem 0.75rem; background: var(--bg);
+  border: 1px dashed var(--muted); border-radius: 4px;
+}
+.said, .said dd { overflow: hidden; }
+.said figcaption { color: var(--text); font-size: inherit; font-weight: 600; }
+.said dl { margin: 0; }
+.said dt { margin-top: 0.375rem; color: var(--muted); font-size: 0.8125rem; }
+.said dd { margin: 0; }
 @media (max-width: 767.98px) {
   .timeline { flex-direction: column; overflow-x: visible; }
   .step { flex: none; }
   .tabs { gap: 0.125rem; }
   [role="tab"] { padding: 0.375rem 0.5rem; font-size: 0.875rem; }
+  .both { grid-template-columns: minmax(0, 1fr); }
 }
 """
 
@@ -287,7 +315,8 @@ _VERDICT_LOOKS: Final[dict[str, Look]] = {
 }
 _ERRORED: Final[Look] = ("errored", "⊘", "errored")
 _UNKNOWN_VERDICT: Final[Look] = ("errored", "⊘", "verdict couldn't be read")
-# What each mode does, in one line (UX_SPEC §3.5's mode badge).
+# What each mode does, in one line (UX_SPEC §3.5's mode badge); `_mode` gives a
+# verified replay's, which links to its section.
 _MODES: Final = {
     "strict": "replays the committed script with no model call and no heal",
     "run": (
@@ -606,31 +635,31 @@ def _reasoning_block(record: Record, verdict: Verdict) -> str:
     return f"<p>{bound}</p><p>Confidence: {_confidence(heal.confidence)}</p>{rationale}"
 
 
-def _image(seq: int | None, image: Image, said: str, about: str) -> str:
-    """`image`, at the path `report_record` validated: its alt text is fixed
-    words and the step's seq, and the element `about` names describes the step
-    in the record's words."""
+def _image(image: Image, alt: str, about: str) -> str:
+    """`image`, at the path `report_record` validated: its alt text `alt` is fixed
+    words, with a step's seq, and the element `about` names describes the step or
+    the check in the record's words."""
     return (
-        f'<img src="{html.escape(image.path)}" alt="Step {seq}: {said}" '
-        f'aria-describedby="{about}">'
+        f'<img src="{html.escape(image.path)}" alt="{alt}" aria-describedby="{about}">'
     )
 
 
+def _shot(shot: Image | Withheld | Gap, alt: str, about: str) -> str:
+    """`shot`'s image and a link to it, why it was withheld, or that it is not
+    recorded."""
+    if isinstance(shot, Withheld):
+        return f"<p>Withheld: {_e(shot.reason)}.</p>"
+    if isinstance(shot, Gap):
+        return f"<p>{_gap(shot)}</p>"
+    return f'{_image(shot, alt, about)}<p class="links">{_links((shot.path,))}</p>'
+
+
 def _side(seq: int | None, shot: Screenshot, said: str, about: str) -> str:
-    """One side of a step's screenshots, which shows `said`: its image and a
-    link to it, why it was withheld, or that it is not recorded; nothing when the
+    """One side of a step's screenshots, which shows `said`; nothing when the
     record cites none."""
     if shot is None:
         return ""
-    if isinstance(shot, Withheld):
-        shown = f"<p>Withheld: {_e(shot.reason)}.</p>"
-    elif isinstance(shot, Gap):
-        shown = f"<p>{_gap(shot)}</p>"
-    else:
-        shown = (
-            f"{_image(seq, shot, said, about)}"
-            f'<p class="links">{_links((shot.path,))}</p>'
-        )
+    shown = _shot(shot, f"Step {seq}: {said}", about)
     return f"<figure><figcaption>{said.capitalize()}</figcaption>{shown}</figure>"
 
 
@@ -643,8 +672,9 @@ def _swipe(
     return (
         '<figure class="swipe"><div class="ends"><span>Heal\'s first look</span> '
         "<span>As the step left it</span></div>"
-        f'<div class="frame">{_image(seq, first_look, _FIRST_LOOK, about)}'
-        f"{_image(seq, left_it, _LEFT_IT, about)}</div>"
+        '<div class="frame">'
+        f"{_image(first_look, f'Step {seq}: {_FIRST_LOOK}', about)}"
+        f"{_image(left_it, f'Step {seq}: {_LEFT_IT}', about)}</div>"
         f'<label for="swipe-{n}">Swipe between the heal\'s first look and the page '
         "as the step left it</label>"
         f'<input type="range" id="swipe-{n}" min="0" max="100" step="1" value="50" '
@@ -746,6 +776,17 @@ def _evidence_links(verdict: Verdict) -> str:
     return f'<span class="links">Evidence: {shown}</span>' if shown else ""
 
 
+def _to_its_card(verdict: Verdict) -> str:
+    """The link from the panel's row of a check for the verifier to the card that
+    shows how it was decided, by the verdict's place, since an id may repeat."""
+    if verdict.check is None:
+        return ""
+    return (
+        f'<p class="links"><a href="#check-{verdict.check.number}">'
+        f"{_e(f'See how check {verdict.name} was decided')}</a></p>"
+    )
+
+
 def _unpassed(verdict: Verdict) -> str:
     finding = ""
     if verdict.finding is not None:
@@ -757,7 +798,7 @@ def _unpassed(verdict: Verdict) -> str:
         f"<li><p><strong>{_e(_subject(verdict))}</strong> "
         f"{_chip(_verdict_look(verdict))}</p>"
         f"{f'<p>{why}</p>' if why else ''}{finding}"
-        f"<p>{_evidence_links(verdict)}</p></li>"
+        f"<p>{_evidence_links(verdict)}</p>{_to_its_card(verdict)}</li>"
     )
 
 
@@ -774,7 +815,7 @@ def _passing(record: Record, kinds: Collection[str | None]) -> str:
     rows = [
         f"<li><code>{_e(v.name or '')}</code>: "
         + (_expectation(record, v.name or "") if v.kind == "assertion" else "held")
-        + "</li>"
+        + f"{_to_its_card(v)}</li>"
         for v in record.verdicts
         if v.kind in kinds and v.verdict in ("pass", "drift_consistent")
     ]
@@ -881,17 +922,137 @@ def _panel(record: Record) -> str:
     )
 
 
-def _cost(cost: Decimal | Gap) -> str:
-    return _gap(cost) if isinstance(cost, Gap) else _e(f"${cost.normalize():f}")
+# What the section of a verified replay's checks for the verifier says first, and
+# what it says when the run has none (#395).
+_FOR_THE_VERIFIER: Final = (
+    "These checks need a look at the page, so they go to a model, the verifier, "
+    "unless something stops them first. aqa gives each verdict: an answer counts "
+    "only when it cites exactly the screenshot and the element aqa gave the "
+    "verifier. What the verifier said is in a dashed box."
+)
+_NO_CHECK: Final = "This run recorded no verdict on a check for the verifier."
+
+
+# What a check's picture shows, as its caption and alt text say it: not that the
+# verifier was sent it, since a check stopped after its look has one that wasn't.
+_CAPTION: Final = "The page as aqa captured it for this check"
+
+
+def _picture(shot: Screenshot, check: Check, about: str) -> str:
+    """The picture aqa captured for `check`, and never a step's."""
+    if not check.looked:
+        return f"<p>{_gap('No look at the page is recorded for this check.')}</p>"
+    shown = _shot(Gap.ABSENT if shot is None else shot, _CAPTION, about)
+    return f"<figure><figcaption>{_CAPTION}</figcaption>{shown}</figure>"
+
+
+def _answer(said: Said | Gap) -> str:
+    """What the verifier said, as text in a box that says whose words these are,
+    each of its texts alone in a block; or, outside any box, that the record holds
+    no answer. Only aqa's verdict is drawn as a status, so nothing here is, nor is
+    anything a link."""
+    if isinstance(said, Gap):
+        words = (
+            "No answer from the verifier is recorded for this check."
+            if said is Gap.ABSENT
+            else "What the verifier said couldn't be read."
+        )
+        return f"<p>{_gap(words)}</p>"
+    unread = "a reference that couldn't be read"
+    cited = "".join(f"<li>{_code_or_gap(r, unread)}</li>" for r in said.references)
+    rationale = (
+        _gap("No rationale reported.")
+        if said.rationale is None
+        else f"<blockquote>{_e(said.rationale)}</blockquote>"
+    )
+    fields = (
+        ("Its answer", _code_or_gap(said.answer, "no answer reported")),
+        ("Its rationale, in its own words", rationale),
+        ("Its confidence", _confidence(said.confidence)),
+        (
+            "What it cited, as text",
+            f"<ul>{cited}</ul>" if cited else _gap("none reported"),
+        ),
+    )
+    listed = "".join(f"<dt>{name}</dt><dd>{value}</dd>" for name, value in fields)
+    return (
+        '<figure class="said"><figcaption>The verifier, a model, said</figcaption>'
+        f"<dl>{listed}</dl></figure>"
+    )
+
+
+def _card(record: Record, verdict: Verdict, check: Check) -> str:
+    """One check for the verifier: aqa's verdict and reason first, then the picture
+    beside what the verifier said."""
+    title = f"check-{check.number}-title"
+    why = "" if verdict.reason is None else f"<p>Why: {_e(verdict.reason)}</p>"
+    return (
+        f'<div class="check" id="check-{check.number}" tabindex="-1" role="group" '
+        f'aria-labelledby="{title}">'
+        f'<h3 id="{title}"><code>{_e(verdict.name or "")}</code> '
+        f"{_expectation(record, verdict.name or '')}</h3>"
+        f"<p>aqa decided: {_chip(_verdict_look(verdict))}</p>{why}"
+        f'<div class="both">{_picture(verdict.screenshot_ref, check, title)}'
+        f"{_answer(check.said)}</div>"
+        f"<p>{_evidence_links(verdict)}</p></div>"
+    )
+
+
+def _verifier(record: Record) -> str:
+    """A verified replay's checks for the verifier, a card for each verdict on
+    one, in the record's order; nothing for any other run."""
+    if record.mode != "verified":
+        return ""
+    cards = "".join(
+        _card(record, v, v.check) for v in record.verdicts if v.check is not None
+    )
+    said = (
+        f'<p class="muted">{_e(_FOR_THE_VERIFIER)}</p>{cards}'
+        if cards
+        else f"<p>{_gap(_NO_CHECK)}</p>"
+    )
+    return (
+        '<section class="verifier" id="verifier" tabindex="-1" '
+        'aria-labelledby="verifier-title">'
+        f'<h2 id="verifier-title">Checks for the verifier, a model</h2>{said}</section>'
+    )
+
+
+def _mode(record: Record) -> str:
+    """What the run's mode does, in one line, as element content."""
+    if record.mode == "verified":
+        return (
+            "replays as strict does, and asks a model, the verifier, about "
+            '<a href="#verifier">the checks that need a look at the page</a>'
+        )
+    return _e(_MODES.get(record.mode, ""))
+
+
+def _cost(record: Record) -> str:
+    """What the run's model calls cost, a verified replay's as its own line
+    labels it (#395)."""
+    if isinstance(record.cost, Gap):
+        return _gap(record.cost)
+    figure = _e(f"${record.cost.normalize():f}")
+    if record.mode != "verified":
+        return figure
+    return (
+        f'verified {figure} <span class="muted">for all the verifier\'s calls. The '
+        "replay itself calls no model, so it costs nothing.</span>"
+    )
 
 
 def _models(record: Record) -> str:
     if isinstance(record.kept, Gap):
         return _gap(record.kept)
     # Each model the run may call, by its `heal.perception` (ADR-0002's #315
-    # amendment).
+    # amendment), or a verified replay's verifier.
     models = record.kept.models
-    named = (("healer", models.healer), ("vision_fallback", models.vision_fallback))
+    named = (
+        ("healer", models.healer),
+        ("vision_fallback", models.vision_fallback),
+        ("verifier", models.verifier),
+    )
     shown = []
     for role, model in named:
         if model is not None:
@@ -928,10 +1089,10 @@ def _header(record: Record) -> str:
         ("Verdict", chip),
         (
             "Mode",
-            f'<span class="badge">{_e(record.mode)}</span> {_e(_MODES.get(record.mode, ""))}',
+            f'<span class="badge">{_e(record.mode)}</span> {_mode(record)}',
         ),
         ("Duration", duration),
-        ("Cost", _cost(record.cost)),
+        ("Cost", _cost(record)),
         ("Model config", _models(record)),
     )
     listed = "".join(
@@ -965,5 +1126,6 @@ def page(record: Record) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{title}</title><style>{STYLE}</style></head><body>"
         f"{_header(record)}<main>{_timeline(steps, chosen)}{_tabs(record, steps, chosen)}"
-        f"{_panel(record)}</main><script>{SCRIPT}</script></body></html>\n"
+        f"{_panel(record)}{_verifier(record)}</main>"
+        f"<script>{SCRIPT}</script></body></html>\n"
     )

@@ -13,6 +13,7 @@ from aqa_core.heal_patch import heal_patch_problems
 from packages.runner.tests.explore_graph_fixtures import Move, tool
 from packages.runner.tests.heal_fixtures import (
     BUDGETS,
+    NO_POINT,
     NO_TOOL,
     Healed,
     healed,
@@ -22,6 +23,7 @@ from packages.runner.tests.heal_fixtures import (
 )
 from packages.runner.tests.row_fixtures import (
     BASIL,
+    BUTTON,
     NOT_ALONE,
     PAGE,
     THAI,
@@ -32,6 +34,11 @@ from packages.runner.tests.row_fixtures import (
     presses,
     row,
     script,
+)
+from packages.runner.tests.test_label_click_runs import (
+    OF_ANOTHER_CLICK,
+    lines,
+    unchecked_by_the_healer,
 )
 
 TIP: Final[dict[str, Any]] = {
@@ -220,3 +227,62 @@ def test_a_look_alike_uncovers_no_other_target(tmp_path: Path) -> None:
     assert "holds_text" not in "".join(run.requests())
     assert presses(run.seen) == []
     assert run.document["outcome"] == "inconclusive"
+
+
+# The page once the tip's button reads otherwise, each row's button with an id, so
+# that a heal could write a locator for any of them.
+RENAMED_TIP: Final = page(
+    *(
+        row(name, button=BUTTON.replace("<button", f'<button id="{own}"'))
+        for name, own in ((THYME, "thyme"), (BASIL, "basil"), (THAI, "thai"))
+    )
+).replace("Show the tip", "Morning tip")
+
+
+def tip_healed_onto(tmp_path: Path, name: str) -> Healed:
+    """A run whose replay-safe click on the tip drifts, and is picked onto the
+    button in the row of the plant `name`. The next step, a side effect, presses
+    the sweet basil's, which it finds by the row's text."""
+    return heal(
+        tmp_path,
+        picking("rebind", name),
+        NO_TOOL,
+        NO_POINT,
+        html=RENAMED_TIP,
+        script=waters(tip=True),
+    )
+
+
+def test_a_click_is_never_healed_onto_the_button_a_row_target_finds(
+    tmp_path: Path,
+) -> None:
+    run = tip_healed_onto(tmp_path, BASIL)
+
+    assert presses(run.seen) == []
+    told = f"<results>\nrebind did not run: {OF_ANOTHER_CLICK}\n</results>"
+    assert told in run.requests()[1]
+    assert outcomes(run) == [(0, "completed"), (2, "drifted")]
+    assert run.document["outcome"] == "inconclusive"
+
+
+def test_the_gate_alone_refuses_the_button_a_row_target_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unchecked_by_the_healer(monkeypatch)
+
+    run = tip_healed_onto(tmp_path, BASIL)
+
+    assert presses(run.seen) == []
+    assert outcomes(run) == [(0, "completed"), (2, "failed")]
+    assert str(run.result.steps[-1].error) == OF_ANOTHER_CLICK
+    assert lines(run.record, 2) == []
+
+
+def test_a_click_is_healed_onto_the_same_button_in_a_row_no_step_presses(
+    tmp_path: Path,
+) -> None:
+    run = tip_healed_onto(tmp_path, THAI)
+
+    assert run.document["outcome"] == "drift_consistent"
+    assert outcomes(run) == [(0, "completed"), (2, "completed"), (1, "completed")]
+    assert presses(run.seen) == ["thai-basil", "sweet-basil"]

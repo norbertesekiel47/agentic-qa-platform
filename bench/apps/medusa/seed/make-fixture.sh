@@ -29,7 +29,7 @@ until [ "$(sql -At -c "$filled")" = t ]; do
 done
 
 compose exec -T backend sh -c \
-  'cat > after-first-start.js && node_modules/.bin/medusa exec after-first-start.js' \
+  'cat > temp/after-first-start.js && node_modules/.bin/medusa exec temp/after-first-start.js' \
   < after-first-start.js
 compose stop backend
 

@@ -165,6 +165,12 @@ SPELLS = (
             "/css",
         ),
         (
+            claiming("title"),
+            "cart_items",
+            {"css": 'label[for="product/sort/title:asc"]'},
+            "/css",
+        ),
+        (
             viewed(LITERAL),
             "cart_view",
             {"css": 'ul[aria-label="Classic Hoodie M"]'},
@@ -190,6 +196,7 @@ SPELLS = (
         "testid",
         "scope",
         "a dotted name's segment",
+        "a part of a label's path",
         "meaning",
         "held value",
     ],
@@ -623,6 +630,11 @@ def test_a_tilde_or_plus_that_combines_no_siblings_passes(css: str) -> None:
 
 def test_a_positional_pseudo_class_named_in_a_quoted_value_passes() -> None:
     locator = {"css": 'input[name="a.nth-child-1.b"]'}
+    assert heal(lambda d: d["targets"]["cart_items"].update(locators=[locator])) == []
+
+
+def test_a_positional_pseudo_class_spelled_by_a_labels_path_passes() -> None:
+    locator = {"css": 'label[for="x/a:first-child"]'}
     assert heal(lambda d: d["targets"]["cart_items"].update(locators=[locator])) == []
 
 

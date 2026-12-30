@@ -1,8 +1,9 @@
 """What `test_report_page.py` and `test_report_browser.py` share (#249): real runs
 on #240's drift pages, one per outcome the report pins, one that binds a test
-secret and one whose heal gave up (#313), each made once per module and copied for
-a test, which may edit its copy as a person could; `aqa report` of a copy; and the
-page read back as a tree."""
+secret and one whose heal gave up (#313), and a verified replay on #256's red badge
+page, its verifier scripted (#395), each made once per module and copied for a test,
+which may edit its copy as a person could; `aqa report` of a copy; and the page read
+back as a tree."""
 
 import json
 import re
@@ -16,6 +17,7 @@ from typing import Any
 import langsmith
 import pytest
 import typer.testing
+from aqa_cli import replay as replay_module
 from aqa_cli import run as run_module
 from aqa_cli.main import app as aqa
 from aqa_core.compiled import CompiledScript
@@ -23,15 +25,20 @@ from aqa_core.compiled import CompiledScript
 from packages.cli.tests.test_replay import committed
 from packages.cli.tests.test_run import KEY, order_at
 from packages.runner.tests.drift_fixtures import order_spec, page, serving
+from packages.runner.tests.executor_fixtures import compiled
 from packages.runner.tests.explore_graph_fixtures import Scripted
 from packages.runner.tests.heal_fixtures import NO_POINT, NO_TOOL, rebinding
 from packages.runner.tests.secret_fixtures import BOUND_AT_START, OTHER_FAKE_VALUE
+from packages.runner.tests.verified_fixtures import BADGE, badge_spec, replying
+from packages.runner.tests.verified_fixtures import page as badge_page
+from packages.runner.tests.verified_fixtures import serving as serving_badge
 
 # The goal every drift page's spec has.
 GOAL = "A customer finds out when their order ships."
 # How a run's line gives its outcome, time and cost.
 _LINE = re.compile(
-    r"(?P<outcome>\S+) order: (?P<seconds>\d+\.\ds), (?P<cost>\$[0-9.]+)"
+    r"(?P<outcome>\S+) (order|badge): (?P<seconds>\d+\.\ds), "
+    r"(?P<cost>(verified )?\$[0-9.]+)"
 )
 
 
@@ -51,7 +58,7 @@ class Ran:
 
     @property
     def cost(self) -> str:
-        """The cost its line gave, as `$<cost>`."""
+        """The cost its line gave, as `$<cost>`, or `verified $<cost>`."""
         return self._line()["cost"]
 
     @property
@@ -143,6 +150,98 @@ def unhealed(root: Path) -> Ran:
     healer calls no tool, nor does its vision fallback (#252): its heal gives up,
     so step 1 keeps a screenshot of its own beside the heal's first look (#313)."""
     return _healing(root, Scripted(NO_TOOL, NO_POINT))
+
+
+# What the verified run's spec expects of the badge: a check for the verifier on
+# each of the first four, and a strict one on the last.
+LOOKED_AT = (
+    "The status badge is green",
+    "The status badge has square corners",
+    "The status badge shows no text",
+    "The status badge fills no more than half the page",
+)
+IN_SIGHT = "The status badge is in view"
+# What its scripted verifier says of the first three, and what it cites of the
+# third, which aqa didn't give it.
+RATIONALES = (
+    "The badge in the screenshot is a solid red rectangle, not green.",
+    "All four corners of the badge are drawn square.",
+    "The badge is a plain block of colour with no text on it.",
+)
+MISCITED = ["verified/approved/screenshot.png", "e404"]
+
+
+def _badge_script() -> CompiledScript:
+    """The badge spec's script: `a1` to `a4` for the verifier, and `a5` strict, one
+    for each expectation."""
+    script = compiled(
+        [{"seq": 1, "action": "navigate", "url": "/page/badge", "side_effect": False}],
+        targets={"badge": BADGE},
+        assertions=[
+            *(
+                {
+                    "id": f"a{index + 1}",
+                    "expect_index": index,
+                    "check": "model_verify",
+                    "target": "badge",
+                }
+                for index in range(len(LOOKED_AT))
+            ),
+            {
+                "id": "a5",
+                "expect_index": len(LOOKED_AT),
+                "check": "visible_unoccluded",
+                "target": "badge",
+                "min_size_px": [1, 1],
+                "in_viewport": True,
+            },
+        ],
+    )
+    # `compiled` covers the first expectation alone.
+    document = script.model_dump(mode="json", exclude_none=True)
+    document["coverage"]["expectations"] = [
+        {
+            "expect_index": check["expect_index"],
+            "subject": "the badge",
+            "claim": "is as expected",
+            "assertions": [check["id"]],
+        }
+        for check in document["assertions"]
+    ]
+    return CompiledScript.model_validate_json(json.dumps(document))
+
+
+def looked_at(root: Path) -> Ran:
+    """`aqa replay --mode verified` of the badge spec under `root` on the red badge
+    page (#395), its verifier scripted. In one record: `a1` fails, `a2` passes, `a3`
+    is a `pass` that cites other references, so inconclusive, `a4` is stopped by the
+    budget, which three replies at $0.003 pass, and `a5`, a strict check, passes."""
+    expected = [f"{{ text: {text}, visual: model }}" for text in LOOKED_AT]
+    spec = badge_spec(
+        root,
+        _badge_script(),
+        expectation="\n  - ".join([*expected, IN_SIGHT]),
+        config="budgets: { resolve_seconds: 2, verified_model_usd: 0.008 }\n",
+    )
+    green, square, bare = RATIONALES
+    client = Scripted(
+        replying("expectation_violated", rationale=green),
+        replying("pass", rationale=square),
+        replying("pass", MISCITED, rationale=bare),
+    )
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("ANTHROPIC_API_KEY", KEY)
+            patch.setattr(replay_module, "AnthropicClient", client)
+            with serving_badge(badge_page("red")) as app:
+                result = typer.testing.CliRunner().invoke(
+                    aqa,
+                    ["replay", "--mode", "verified", str(spec), "--url", app.origin],
+                )
+    finally:
+        # A router switches LangSmith's tracing off for the whole process.
+        langsmith.configure(enabled=None, client=None)
+    return Ran(root, _the_record(root), result.stdout, result.stderr)
 
 
 def copied(ran: Ran, to: Path) -> Ran:

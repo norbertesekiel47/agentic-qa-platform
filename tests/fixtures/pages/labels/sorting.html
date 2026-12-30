@@ -1,0 +1,39 @@
+<style>
+    .row { display: flex; align-items: center; margin: 8px 0; }
+    .undrawn { display: none; }
+    .choice { padding: 8px 16px; cursor: pointer; }
+</style>
+<main>
+    <h1>Products</h1>
+    <section>
+        <h2>Sort by</h2>
+        <div class="row"><button class="undrawn" type="button" role="radio" aria-checked="false" id="created_at"></button><label class="choice" data-testid="radio-label" for="created_at">Newest first</label></div>
+        <div class="row"><button class="undrawn" type="button" role="radio" aria-checked="false" id="price_asc"></button><label class="choice" data-testid="radio-label" for="price_asc">Lowest price first</label></div>
+        <div class="row"><button class="undrawn" type="button" role="radio" aria-checked="false" id="price_desc"></button><label class="choice" data-testid="radio-label" for="price_desc">Highest price first</label></div>
+    </section>
+    <section>
+        <h2>Show</h2>
+        <div class="row"><input class="undrawn" type="radio" name="show" id="every-one"><label class="choice" data-testid="radio-label" for="every-one">Every one</label><span>9</span></div>
+        <div class="row"><input class="undrawn" type="radio" name="show" id="in-stock"><label class="choice" data-testid="radio-label" for="in-stock">In stock</label><span>7</span></div>
+        <div class="row"><input class="undrawn" type="radio" name="show" id="on-sale"><label class="choice" data-testid="radio-label" for="on-sale">On sale</label><span>2</span></div>
+    </section>
+    <p id="chosen">Nothing chosen</p>
+</main>
+<script>
+    const chose = (control) => {
+        document.querySelector("#chosen").textContent = `${control.labels[0].textContent} chosen`;
+        fetch(`/did/${control.id}`);
+    };
+    for (const input of document.querySelectorAll("input")) {
+        input.addEventListener("change", () => chose(input));
+    }
+    for (const button of document.querySelectorAll("button")) {
+        button.addEventListener("click", () => {
+            if (button.getAttribute("aria-checked") === "true") return;
+            for (const each of document.querySelectorAll("button")) {
+                each.setAttribute("aria-checked", String(each === button));
+            }
+            chose(button);
+        });
+    }
+</script>

@@ -14,7 +14,7 @@ from decimal import MAX_PREC, Decimal, localcontext
 from typing import Any, Final, Literal, NamedTuple
 
 import overlays
-from aqa_core.config import ProjectConfig
+from aqa_core.config import ModelRoleName, ProjectConfig
 from aqa_core.model_costs import CostRecord
 from aqa_core.model_roles import ResolvedRole, resolve_roles
 from aqa_core.price_map import plain, vendored
@@ -112,8 +112,12 @@ def usd(amount: Decimal) -> str:
 def models(config: ProjectConfig) -> Json:
     """The model of each role `config`'s healer may call, as a run record's
     `run.json` names them."""
+    return routed(config, overlays.ROLES[config.heal.perception])
+
+
+def routed(config: ProjectConfig, called: Iterable[ModelRoleName]) -> Json:
+    """The model of each role in `called`, as `config` resolves it."""
     roles = resolve_roles(config, vendored())
-    called = overlays.ROLES[config.heal.perception]
     return {role: _resolved(roles[role]) for role in called}
 
 

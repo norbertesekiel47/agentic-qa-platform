@@ -36,7 +36,7 @@ from packages.runner.tests.screenshot_pages import (
 
 SPELLED = "the page's text spells a bound value"
 UNREAD = "the text of the page and its every frame can't be read"
-MOVED = "the render moved on from the document whose text was read"
+MOVED = "the render moved on from the document that was scrubbed"
 OVERDUE = "the page's snapshot, its scrub or its render took over {} s"
 
 type Send = Callable[..., Any]
@@ -209,12 +209,11 @@ def test_a_value_drawn_in_groups_after_a_fill_withholds_its_picture(
 
 
 # A render runs no script, but a `<meta>` refresh loads it anew, without what
-# our own script emptied in it. Here it lands between the text and the picture.
-@pytest.mark.parametrize(
-    ("check_text", "found"), [(True, MOVED), (False, "taken")], ids=["asked", "not"]
-)
+# our own script emptied in it. Here it lands just before the picture, which is
+# withheld whether the text was checked or not (#452).
+@pytest.mark.parametrize("check_text", [True, False], ids=["asked", "not"])
 def test_a_render_that_moves_on_from_its_text_withholds_its_picture(
-    sites: Sites, monkeypatch: pytest.MonkeyPatch, *, check_text: bool, found: str
+    sites: Sites, monkeypatch: pytest.MonkeyPatch, *, check_text: bool
 ) -> None:
     picture = Page.screenshot
 
@@ -229,7 +228,7 @@ def test_a_render_that_moves_on_from_its_text_withholds_its_picture(
             monkeypatch.setattr(Page, "screenshot", refreshed)
             return await outcome(session, check_text=check_text)
 
-    assert asyncio.run(scenario()) == found
+    assert asyncio.run(scenario()) == MOVED
 
 
 def sending(monkeypatch: pytest.MonkeyPatch, answer: Callable[..., Any]) -> None:
@@ -474,15 +473,16 @@ RENDER = [
 
 
 # Only a run that binds a secret reads the page's text, and only when asked;
-# before a fill it holds the page for it, and after one it reads the render's,
-# with one more snapshot. Strict replay, which never asks, sends what it did.
+# before a fill it holds the page for it, and after one it reads the render's.
+# A render's one more snapshot is taken unasked, in strict replay too: only the
+# browser's own tree shows a closed shadow root (#516).
 @pytest.mark.parametrize(
     ("binds", "check_text", "filled", "sent"),
     [
         (True, False, False, LIVE),
         (False, True, False, LIVE),
         (True, True, True, [*RENDER, "DOMSnapshot.captureSnapshot"]),
-        (True, False, True, RENDER),
+        (True, False, True, [*RENDER, "DOMSnapshot.captureSnapshot"]),
     ],
     ids=["unasked", "no secret", "filled", "filled, unasked"],
 )

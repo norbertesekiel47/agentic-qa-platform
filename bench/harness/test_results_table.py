@@ -10,10 +10,15 @@ Run: uv run pytest bench/harness/test_results_table.py
 import json
 import re
 import string
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
 from typing import Any, get_args
 
 import manifest
+import results
 import results_table
 from results_table import escaped, render
 from run_report import Why
@@ -810,3 +815,42 @@ class NameTests(unittest.TestCase):
     def test_the_name_has_the_date_the_commit_and_the_split(self) -> None:
         name = results_table.file_name(document())
         self.assertEqual(name, "2026-12-23-cccccccccccc-test")
+
+    def test_an_ablations_has_its_overlays_name_too(self) -> None:
+        """Any name of the right shape, so a file stays readable once an overlay is
+        renamed."""
+        for name in ("healer-haiku", "x", "one-more-2"):
+            found = document() | {"split": "dev", "overlay": {"name": name}}
+            wanted = f"2026-12-23-cccccccccccc-dev-{name}"
+            self.assertEqual(results_table.file_name(found), wanted)
+
+    def test_a_file_with_a_name_of_another_shape_is_refused(self) -> None:
+        """The name is printed as it is, inside a code span, where nothing can be
+        escaped (#486)."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "fake.json")
+            table = path.with_suffix(".md")
+            table.write_text("as it was")
+
+            def written(found: Any) -> tuple[int, str]:
+                path.write_text(json.dumps(found))
+                shown = StringIO()
+                with redirect_stdout(shown), redirect_stderr(shown):
+                    code = results.main(["table", str(path)])
+                return code, shown.getvalue()
+
+            names = ("a`b", "a\nb", "a\n", "a_b", "-a", "a-", "a--b", "A", "", "a b")
+            wrong = {
+                "date": ("2026-12-2`", "2026-12-23\n", "26-12-23", "", "٢٠٢٦-12-23"),
+                "commit": ("c" * 11, "`" * 40, "C" * 40, f"{'c' * 11}\n", "g" * 40),
+                "overlay": [{"name": n, "values": {}, "hash": ""} for n in names],
+            }
+            for field, values in wrong.items():
+                for value in values:
+                    with self.subTest(field, value=value):
+                        said = f"error: {path}: not a results file\n"
+                        found = document() | {field: value}
+                        self.assertEqual(written(found), (2, said))
+                        self.assertEqual(table.read_text(), "as it was")
+            self.assertEqual(written(document())[0], 0)
+            self.assertEqual(table.read_text(), WHOLE)

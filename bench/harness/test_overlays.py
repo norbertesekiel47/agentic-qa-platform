@@ -11,11 +11,14 @@ Run: uv run pytest bench/harness/test_overlays.py
 
 import json
 import os
+import tempfile
 import threading
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
@@ -28,6 +31,7 @@ import results
 import run
 import run_inputs
 import run_report
+import scoring
 import starts
 from aqa_core.config import Effort, ModelRole, ModelRoleName
 from aqa_core.model_costs import Usage
@@ -46,7 +50,7 @@ from results_table import render
 from test_flake import FlakeTestCase
 from test_pilot import FlagDocker, FlagServer, case
 from test_pilot_replay import COMPILED
-from test_results import ResultsTestCase
+from test_results import ResultsTestCase, resigned
 from test_results_table import document
 from test_resume import RefusalTestCase as ResumeRefusalTestCase
 from test_run import (
@@ -60,6 +64,7 @@ from test_run import (
     picks,
 )
 from test_run_test_split import GuardTestCase, StoppedTestCase
+from test_starts import Repo
 
 FOLDER = Path("bench/overlays")
 # Each overlay's one value (ADR-0007's 2026-12-10 amendment, D4).
@@ -71,18 +76,25 @@ MATRIX = {
     "vision-fallback-haiku": ("roles.vision_fallback.model", "claude-haiku-4-5"),
     "vision-fallback-opus": ("roles.vision_fallback.model", "claude-opus-5-5"),
 }
+# The verifier's two, which `verified.py` alone takes (#485).
+VERIFIERS = {
+    "verifier-haiku": ("roles.verifier.model", "claude-haiku-4-5"),
+    "verifier-opus": ("roles.verifier.model", "claude-opus-5-5"),
+}
 UNKNOWN = (
-    "--overlay: not one of healer-haiku, healer-opus, tree-only, "
-    "vision-fallback-haiku, vision-fallback-opus, vision-only"
+    "--overlay: not one of healer-haiku, healer-opus, tree-only, verifier-haiku, "
+    "verifier-opus, vision-fallback-haiku, vision-fallback-opus, vision-only"
 )
 UNREAD = "can't be read as a plain file"
 UNFIT = (
-    "not an overlay: it sets one or more of heal.perception, roles.healer.model and "
-    "roles.vision_fallback.model, each to a value the config takes, and nothing else"
+    "not an overlay: it sets one or more of heal.perception, roles.healer.model, "
+    "roles.vision_fallback.model and roles.verifier.model, each to a value the config "
+    "takes, and nothing else"
 )
 UNUSABLE = "not a model that this role can use"
 UNCHANGED = "the app's config has this already, so it changes nothing"
 UNCALLED = "no heal calls this role under the run's heal.perception"
+UNVERIFIED = "a verified replay calls the verifier alone, so this changes nothing"
 DEV_ONLY = "only for the dev split"
 # The four refusals of the test split, each in words of its own.
 GUARDED = "--split test: --overlay: the test split runs on the committed config alone"
@@ -90,7 +102,12 @@ UNRECORDED = (
     "overlay: a run of the test split has none, so no start record is this plan's"
 )
 UNPUBLISHED = "overlay: a run of the test split has none"
+UNSTARTED = (
+    "kind: a verified run is of the dev split alone, so no start record is this plan's"
+)
+AT = "at the report's commit"
 HEALER, VISION = "roles.healer.model", "roles.vision_fallback.model"
+VERIFIER = "roles.verifier.model"
 HAIKU, OPUS, SONNET = "claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-5-5"
 
 
@@ -104,16 +121,32 @@ def piece(key: str, value: object) -> Any:
 def lay(root: Path) -> None:
     """Every overlay's file below `root`, each with text that no refusal may show."""
     (root / FOLDER).mkdir(parents=True)
-    for name, (key, value) in MATRIX.items():
+    for name, (key, value) in (MATRIX | VERIFIERS).items():
         text = f"# fake-comment\n{json.dumps(piece(key, value))}\n"
         (root / FOLDER / f"{name}.yaml").write_text(text)
 
 
 def recorded(root: Path, name: str) -> dict[str, Any]:
     """The overlay `name` as a plan has it."""
-    key, value = MATRIX[name]
+    key, value = (MATRIX | VERIFIERS)[name]
     digest = sha256((root / FOLDER / f"{name}.yaml").read_bytes()).hexdigest()
     return {"name": name, "values": {key: value}, "hash": f"sha256:{digest}"}
+
+
+@contextmanager
+def told() -> Iterator[list[str]]:
+    """What the block, and each process that it starts, writes to the real stderr."""
+    said: list[str] = []
+    with tempfile.TemporaryFile() as file:
+        kept = os.dup(2)
+        os.dup2(file.fileno(), 2)
+        try:
+            yield said
+        finally:
+            os.dup2(kept, 2)
+            os.close(kept)
+        file.seek(0)
+        said.append(file.read().decode())
 
 
 class NotingClient(ScriptedClient):
@@ -170,17 +203,18 @@ class MatrixTests(unittest.TestCase):
     """The committed files, over both apps' committed configs."""
 
     def test_the_six_files_are_the_matrix_and_each_changes_one_value(self) -> None:
-        root = manifest.REPO_ROOT
+        root, every = manifest.REPO_ROOT, MATRIX | VERIFIERS
         found = {path.name for path in (root / FOLDER).iterdir()}
-        self.assertEqual(found, {f"{name}.yaml" for name in MATRIX})
-        self.assertEqual(overlays.NAMES, tuple(sorted(MATRIX)))
+        self.assertEqual(found, {f"{name}.yaml" for name in every})
+        self.assertEqual(overlays.NAMES, tuple(sorted(every)))
         for app in ("conduit", "medusa"):
             config = load_config(root / manifest.APPS / app / "qa" / "config.yaml")
-            for name, (key, value) in MATRIX.items():
+            for name, (key, value) in every.items():
                 with self.subTest(app, overlay=name):
                     overlay = overlays.read(root, name)
                     self.assertEqual(overlay._asdict(), recorded(root, name))
-                    laid = overlays.laid(config, overlay, "dev")
+                    mode: scoring.Mode = "verified" if name in VERIFIERS else "run"
+                    laid = overlays.laid(config, overlay, "dev", mode)
                     wanted = config.model_dump()
                     if key == "heal.perception":
                         wanted["heal"]["perception"] = value
@@ -449,7 +483,6 @@ class RefusalTests(OverlaidTestCase):
             "a fallback": f"roles: {{ healer: {{ model: {HAIKU}, fallback: {OPUS} }} }}",
             "an effort": f"roles: {{ healer: {{ model: {HAIKU}, effort: low }} }}",
             "the navigator": f"roles: {{ navigator: {{ model: {HAIKU} }} }}",
-            "the verifier": f"roles: {{ verifier: {{ model: {HAIKU} }} }}",
             "null": "heal: { perception: null }",
             "a null model": "roles: { healer: { model: } }",
             "an empty model": 'roles: { healer: { model: "" } }',
@@ -496,12 +529,43 @@ class RefusalTests(OverlaidTestCase):
         self.refuses("vision-fallback-opus", f"{VISION}: {UNCALLED}")
         self.bench.config["heal"] = {"perception": "vision_only"}
         self.refuses("healer-opus", f"{HEALER}: {UNCALLED}")
+        # No heal calls the verifier under any.
+        for perception in overlays.ROLES:
+            self.bench.config["heal"] = {"perception": perception}
+            for name in VERIFIERS:
+                self.refuses(name, f"{VERIFIER}: {UNCALLED}")
+        self.bench.config["heal"] = {"perception": "vision_only"}
         # The run's perception decides, which can be the overlay's own.
         text = (
             f"heal: {{ perception: hybrid }}\nroles: {{ healer: {{ model: {OPUS} }} }}"
         )
         self.write("healer-opus", text)
         self.assertEqual(self.command("--overlay", "healer-opus")[0], 0)
+
+    def test_a_verified_run_takes_the_verifiers_overlays_alone(self) -> None:
+        self.bench.save()
+        config = load_config(self.bench.qa() / "config.yaml")
+
+        def refused(name: str, said: str) -> None:
+            overlay = overlays.read(self.root, name)
+            with self.subTest(name), self.assertRaises(ValueError) as raised:
+                overlays.laid(config, overlay, "dev", "verified")
+            self.assertEqual(str(raised.exception), f"{FOLDER}/{name}.yaml: {said}")
+
+        for name, (key, _) in MATRIX.items():
+            refused(name, f"{key}: {UNVERIFIED}")
+        for name, (key, value) in VERIFIERS.items():
+            laid = overlays.laid(
+                config, overlays.read(self.root, name), "dev", "verified"
+            )
+            self.assertEqual(laid.roles, {"verifier": ModelRole(model=value)})
+            self.write(name, json.dumps(piece(key, SONNET)))
+            refused(name, f"{key}: {UNCHANGED}")
+            self.write(name, json.dumps(piece(key, "gpt-4o")))
+            refused(name, f"{key}: {UNUSABLE}")
+            both = piece(key, HAIKU) | piece("heal.perception", "tree_only")
+            self.write(name, json.dumps(both))
+            refused(name, f"heal.perception: {UNVERIFIED}")
 
     def test_each_value_of_a_file_has_to_count_and_the_first_fault_is_said(
         self,
@@ -721,6 +785,21 @@ class TestSplitTests(GuardTestCase):
         report = self.ran()
         self.assertEqual((report["overlay"], report["perception"]), (None, "hybrid"))
 
+    def test_a_verifiers_is_refused_on_the_test_split_in_either_mode(self) -> None:
+        config = load_config(self.bench.qa() / "config.yaml")
+        modes: tuple[scoring.Mode, ...] = ("run", "verified")
+        for name in VERIFIERS:
+            overlay = overlays.read(self.root, name)
+            for mode in modes:
+                for split in ("test", "Dev", ""):
+                    with (
+                        self.subTest(name, mode=mode, split=split),
+                        self.assertRaises(ValueError) as raised,
+                    ):
+                        overlays.laid(config, overlay, split, mode)
+                    said = f"{FOLDER}/{name}.yaml: {DEV_ONLY}"
+                    self.assertEqual(str(raised.exception), said)
+
     def test_the_function_that_lays_one_refuses_any_split_but_dev(self) -> None:
         config = load_config(self.bench.qa() / "config.yaml")
         for name in MATRIX:
@@ -759,6 +838,34 @@ class TestSplitTests(GuardTestCase):
             self.assertEqual(str(raised.exception), UNRECORDED)
         self.assertEqual(starts.record_of(plain, (first, record)), first)
         self.assertEqual(starts.next_record(plain, (), when).plan, first.plan)
+
+    def test_no_start_record_is_made_or_found_for_a_verified_plan(self) -> None:
+        """With a verifier's overlay or without one (#486)."""
+        self.ran()
+        plain = self.plan()
+
+        def refused(plan: Any) -> None:
+            # The record that it would have, in place as the app's newest.
+            earlier = starts.records(self.root)
+            own = {"number": len(earlier) + 1, "reason": "Power cut"}
+            own |= {"plan": run_report.plan_hash(plan)}
+            starts.claim(self.root, earlier[0].model_copy(update=own))
+            found, kept = starts.records(self.root), self.records()
+            self.assertEqual(len(found), len(earlier) + 1)
+            ways: dict[str, Callable[[], object]] = {
+                "next_record": lambda: starts.next_record(plan, (), datetime.now(UTC)),
+                "resumed": lambda: starts.resumed(self.root, plan),
+                "record_of": lambda: starts.record_of(plan, found),
+            }
+            for name, asked in ways.items():
+                with self.subTest(name, overlay=plan["overlay"] is not None):
+                    with self.assertRaises(ValueError) as raised:
+                        asked()
+                    self.assertEqual(str(raised.exception), UNSTARTED)
+            self.assertEqual(self.records(), kept)
+
+        for overlay in (None, recorded(self.root, "verifier-haiku")):
+            refused(plain | {"kind": "verified", "overlay": overlay})
 
 
 class StoppedTests(StoppedTestCase):
@@ -872,6 +979,13 @@ class PublishedTests(AblationTestCase):
             self.assertEqual(code, 0, shown)
         self.assertEqual(len(self.files()), 6)
 
+    def test_an_inherited_git_dir_is_ignored(self) -> None:
+        """It would outrank the root, and the overlay come from another repository."""
+        folders, other = self.both("healer-haiku"), Repo(self)
+        with patch.dict(os.environ, {"GIT_DIR": str(other.root / ".git")}):
+            found = self.written(*folders)
+        self.assertEqual(found["overlay"], recorded(self.root, "healer-haiku"))
+
     def test_flake_reports_go_into_an_ablation_as_into_a_baseline(self) -> None:
         folders = self.both("vision-only")
         found = self.written(*folders, flakes=[self.flaked(), self.flaked("shop")])
@@ -882,17 +996,17 @@ class PublishedTests(AblationTestCase):
         typed, shown = "[x](y)|\n<z>", "\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"
         found = document() | {"split": "dev", "starts": None}
         values = {typed: typed, "heal.perception": "hybrid"}
-        found["overlay"] = {"name": "a_b", "values": values, "hash": typed}
+        found["overlay"] = {"name": "a-b", "values": values, "hash": typed}
         found["runs"]["shop"]["perception"] = typed
         text = render(found)
-        self.assertEqual((text.count(shown), text.count("a\\_b")), (2 + 1 + 1, 2))
+        self.assertEqual((text.count(shown), text.count("a\\-b")), (2 + 1 + 1, 2))
         self.assertNotIn(typed, text)
         self.assertIn(f"sets {shown} to {shown} and heal\\.perception to hybrid.", text)
 
-    def test_the_verified_table_waits_for_its_own_ticket(self) -> None:
+    def test_the_verified_table_waits_for_a_report_of_its_own(self) -> None:
         self.assertEqual(
             results.NO_VERIFIED,
-            "The checks that a model makes aren't measured yet (#485)",
+            "No verified report was given",
         )
 
 
@@ -987,6 +1101,164 @@ class PublishedRefusalTests(AblationTestCase):
             with self.subTest(change.__name__):
                 self.refuses(said, self.edited(self.ours, change))
         self.assertEqual(self.write(self.ours, self.theirs)[0], 0)
+
+    def test_a_report_relabelled_as_another_configuration(self) -> None:
+        """Its overlay is the committed one, and its models are still those of a hybrid
+        run (#509)."""
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def looked(report: Any) -> None:
+            (call,) = report["runs"][2]["calls"]
+            resigned(report["runs"][2], calls=[call | {"role": "vision_fallback"}])
+
+        said = "perception, models: they don't agree"
+        for name in ("tree-only", "vision-only"):
+            overlay = recorded(self.root, name)
+            seen = {"perception": overlay["values"]["heal.perception"]}
+            for made in (plain, self.edited(plain, looked)):
+                with self.subTest(name, looked=made != plain):
+                    self.refuses(said, self.holding(made, overlay=overlay, **seen))
+        self.refuses(said, self.holding(plain, perception="tree_only"))
+
+        def matched(report: Any) -> None:
+            del report["models"]["vision_fallback"]
+
+        # What still passes: `models` was edited too, and no run called that role.
+        overlay = recorded(self.root, "tree-only")
+        folder = self.holding(plain, overlay=overlay, perception="tree_only")
+        code, shown = self.write(self.edited(folder, matched))
+        self.assertEqual(code, 0, shown)
+
+    def test_an_overlay_that_is_not_its_own_file_as_committed(self) -> None:
+        """Its values and its calls agree with the report's models each time (#486)."""
+        ours, other = (recorded(self.root, f"healer-{n}") for n in ("haiku", "opus"))
+        for name, overlay in {
+            "a name over another's values": ours | {"name": "healer-opus"},
+            "another's hash": ours | {"hash": other["hash"]},
+            "a key more": ours
+            | {"values": ours["values"] | {"heal.perception": "hybrid"}},
+        }.items():
+            with self.subTest(name):
+                self.refuses(
+                    f"overlay: not {FOLDER}/{overlay['name']}.yaml as Git has it {AT}",
+                    self.holding(self.ours, overlay=overlay),
+                )
+
+    def test_an_overlay_of_another_name_than_the_eight(self) -> None:
+        """No path is made of it, though a file of that name was committed."""
+        kept = (self.root / FOLDER / "healer-haiku.yaml").read_bytes()
+        (self.root / FOLDER / "fake-other.yaml").write_bytes(kept)
+        self.repo.commit()
+        renamed = recorded(self.root, "healer-haiku") | {"name": "fake-other"}
+        folder = self.holding(self.finish(), overlay=renamed)
+        with patch("subprocess.run", side_effect=AssertionError):
+            self.refuses(f"overlay: not one of {', '.join(overlays.NAMES)}", folder)
+
+    def test_a_commit_that_the_repository_does_not_have(self) -> None:
+        folder = self.holding(self.ours, commit="0" * 40)
+        with told() as said:
+            code, shown = self.write(folder)
+        self.assertEqual(
+            (code, shown),
+            (2, f"error: {FOLDER}/healer-haiku.yaml: Git has no such file {AT}\n"),
+        )
+        # Git names the commit in its own words.
+        self.assertEqual((said, self.files()), ([""], []))
+
+    def test_an_overlay_that_git_was_told_not_to_show(self) -> None:
+        """The run was made with Opus under the name of Haiku, and its report says so
+        in all but the name."""
+        path = self.root / FOLDER / "healer-haiku.yaml"
+        self.repo.git("update-index", "--skip-worktree", "--", str(path))
+        path.write_text(json.dumps(piece(HEALER, OPUS)))
+        folder = self.finish(ends={("ben1", "alpha"): [HEALED]})
+        report = json.loads((folder / "report.json").read_text())
+        self.assertTrue(report["source_unchanged"])
+        self.assertEqual(report["overlay"]["values"], {HEALER: OPUS})
+        self.assertEqual(report["models"]["healer"]["model"], OPUS)
+        said = f"overlay: not {FOLDER}/healer-haiku.yaml as Git has it {AT}"
+        self.refuses(said, folder)
+
+    def test_calls_that_the_reports_models_do_not_make(self) -> None:
+        """The digests cover the calls, so models that were edited don't fit them."""
+
+        def swapped(report: Any) -> None:
+            report["overlay"] = recorded(self.root, "healer-opus")
+            report["models"]["healer"]["model"] = OPUS
+
+        def answered(report: Any) -> None:
+            swapped(report)
+            report["models"]["healer"]["fallback"] = HAIKU
+
+        said = "runs.2: calls, models: they don't agree"
+        self.refuses(said, self.edited(self.ours, swapped))
+        # The real model as the fallback, which nothing here was refused for.
+        self.refuses(said, self.edited(self.ours, answered))
+
+        def calling(**changes: str) -> Path:
+            def change(report: Any) -> None:
+                (call,) = report["runs"][2]["calls"]
+                resigned(report["runs"][2], calls=[call | changes])
+
+            return self.edited(self.ours, change)
+
+        for name, value in {
+            "mode": "verified",
+            "role": "verifier",
+            "provider": "fake-provider",
+            "model": SONNET,
+        }.items():
+            with self.subTest(name):
+                self.refuses(said, calling(**{name: value}))
+        self.refuses(said, calling(role="vision_fallback"))
+        self.assertEqual(self.write(calling())[0], 0)
+
+    def test_a_baselines_calls_are_held_to_its_models_too(self) -> None:
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def modelled(**changes: str) -> Path:
+            return self.edited(
+                plain, lambda report: report["models"]["healer"].update(changes)
+            )
+
+        said = "runs.2: calls, models: they don't agree"
+        self.refuses(said, modelled(model=OPUS))
+        self.refuses(said, modelled(model=OPUS, fallback=SONNET))
+        # Git isn't read for a baseline.
+        with patch("subprocess.run", side_effect=AssertionError):
+            code, shown = self.write(modelled(fallback=OPUS))
+        self.assertEqual(code, 0, shown)
+
+    def test_a_fallbacks_call_comes_right_after_its_own_roles_refusal(self) -> None:
+        """The one way that `ModelRouter.call` makes one."""
+        self.named = None
+        plain = self.finish(ends={("ben1", "alpha"): [HEALED]})
+
+        def called(*changes: dict[str, str]) -> Path:
+            def change(report: Any) -> None:
+                report["models"]["healer"]["fallback"] = OPUS
+                (call,) = report["runs"][2]["calls"]
+                resigned(report["runs"][2], calls=[call | each for each in changes])
+                cost = Decimal(call["cost_usd"]) * len(changes)
+                report["spent_usd"] = str(cost)
+
+            return self.edited(plain, change)
+
+        refusal, answer = {"status": "refusal"}, {"model": OPUS}
+        for name, calls in {
+            "the first call": (answer,),
+            "after an answer": ({}, answer),
+            "after half an answer": ({"status": "invalid"}, answer),
+            "after another role's": (refusal | {"role": "vision_fallback"}, answer),
+            "after the fallback's": (refusal, answer | refusal, answer),
+            "by a third model": (refusal, {"model": HAIKU}),
+        }.items():
+            with self.subTest(name):
+                self.refuses("runs.2: calls, models: they don't agree", called(*calls))
+        code, shown = self.write(called(refusal, answer, {}, refusal, answer))
+        self.assertEqual(code, 0, shown)
 
 
 class PublishedTestSplitTests(AblationTestCase):
