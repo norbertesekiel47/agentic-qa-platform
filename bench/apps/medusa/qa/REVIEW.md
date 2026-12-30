@@ -104,8 +104,8 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 ### `checkout-address`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The address summary shows "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" | `text_in_target` "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" on the address summary. The column's label comes first, because the subject is the whole summary | "Copenhagen" or the name alone: it doesn't say whose address it is in. Expectation 1 again: it is the other address |
-| 1 | The address summary shows "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" | `text_in_target` "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" on the address summary, with the label first for the same reason | The absence of "Billing and delivery address are the same.": the wrong address could show instead. Expectation 0 again: it is the other address |
+| 0 | The address summary shows, with the column's label in front, "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" | `text_in_target` "Shipping Address Greta Guest Testvej 1 2100, Copenhagen DK" on the address summary. The column's label comes first, because the subject is the whole summary | "Copenhagen" or the name alone: it doesn't say whose address it is in. Expectation 1 again: it is the other address |
+| 1 | The address summary shows, with the column's label in front, "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" | `text_in_target` "Billing Address Bruno Buyer Musterweg 5 10115, Berlin DE" on the address summary, with the label first for the same reason | The absence of "Billing and delivery address are the same.": the wrong address could show instead. Expectation 0 again: it is the other address |
 
 ### `checkout-shipping`
 | # | Expectation | Establishing check(s) | Not acceptable |
