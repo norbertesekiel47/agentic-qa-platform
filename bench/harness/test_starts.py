@@ -38,6 +38,8 @@ UNMERGED = f"{OTHER}: it has a start record that HEAD doesn't, so merge it first
 TOOL = "refs/tool/keep"
 # What the guard says next, once it has nothing to say about records elsewhere.
 NOTHING = f"{manifest.SPLIT_HASH}: not committed"
+# The content hash that each call states. All of them end before it is compared.
+STATED = "0" * 12
 PLAN: dict[str, Any] = {
     "commit": "c" * 40,
     "hashes": {"manifest": "sha256:m"},
@@ -402,8 +404,9 @@ class ElsewhereTestCase(StartsTestCase):
         super().setUp()
 
     def said(self) -> str:
+        out = self.root / ".scratch/out"
         with self.assertRaises(ValueError) as raised:
-            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+            starts.guard(self.root, out, "conduit", None, content_hash=STATED)
         return str(raised.exception)
 
     def hide(self, *how: str) -> str:
@@ -493,7 +496,7 @@ class HiddenTests(ElsewhereTestCase):
 
         def said() -> str:
             with self.assertRaises(ValueError) as raised:
-                starts.guard(self.root, out, "conduit", None)
+                starts.guard(self.root, out, "conduit", None, content_hash=STATED)
             return str(raised.exception)
 
         for told in ("skip-worktree", "assume-unchanged"):
@@ -760,8 +763,9 @@ class BrokenRefTests(ElsewhereTestCase):
         file, commit = self.branch()
         self.repo.git("checkout", "-q", "other")
         file.write_bytes(b"")
+        out = self.root / ".scratch/out"
         with self.assertRaises(subprocess.CalledProcessError):
-            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+            starts.guard(self.root, out, "conduit", None, content_hash=STATED)
         file.unlink()
         self.repo.git("update-ref", OTHER, commit)
         self.assertEqual(self.said(), NOTHING)
@@ -1291,8 +1295,9 @@ class RepairTests(ElsewhereTestCase):
             gone.write_bytes(b"")
         if lost.rival:
             self.put(self.rival)
+        out = self.root / ".scratch/out"
         with self.assertRaises((ValueError, subprocess.CalledProcessError)) as raised:
-            starts.guard(self.root, self.root / ".scratch/out", "conduit", None)
+            starts.guard(self.root, out, "conduit", None, content_hash=STATED)
         if lost.newer or not lost.ref:
             self.assertEqual(str(raised.exception), UNREAD)
         else:
