@@ -1,5 +1,5 @@
 """The guard that lets the benchmark's test split run once (ADR-0022, D2 and its
-#374, #449 and #457 amendments; bench/README.md, *Benchmark run*).
+#374, #449, #457 and #540 amendments; bench/README.md, *Benchmark run*).
 
 A run of an app's test split counts from the moment its start record is in place
 under bench/results/starts/, finished or not. A second run needs a reason, and
@@ -43,6 +43,14 @@ VERSION: Final = manifest.MANIFEST.name.split(".")[1]
 # A record that isn't whole yet. The root .gitignore names the same suffix.
 PARTIAL: Final = ".partial"
 MAX_REASON: Final = 200
+# What `--content-hash` can be, and what is said of every fault in it: neither the hash
+# nor what was typed, so it never tells how near a guess was (#540).
+_STATED: Final = re.compile("[0-9a-f]{12,64}")
+_UNSTATED: Final = (
+    "--content-hash: must be the first 12 to 64 characters of the hash in "
+    f"{freeze.CONTENT_HASH}, to say which frozen benchmark you mean, so that a dev "
+    "command with one word changed can't start the test split"
+)
 # A start record's name, `<manifest>.<app>.<number>.json`, and the parts of it.
 _VERSION: Final = "v[1-9][0-9]*"
 _APP: Final = "[a-z][a-z0-9]*"
@@ -330,6 +338,14 @@ def admit(root: Path, script: str, typed: Mapping[str, Path | None]) -> None:
             )
 
 
+def stated(text: str | None) -> str:
+    """`text`, what `--content-hash` was given or None without it, once it has the form
+    of a hash's start. `guard` compares it, when the hash is known to be right."""
+    if text is None or _STATED.fullmatch(text) is None:
+        raise ValueError(_UNSTATED)
+    return text
+
+
 def _merged(root: Path) -> None:
     """Refuse a start record that Git holds and this checkout doesn't: one of HEAD's
     that is gone from the disk, or one that another branch or tag has. Refuse also a
@@ -519,10 +535,17 @@ def nothing_hidden(root: Path, out: Path, committed: Iterable[Path] = ()) -> Non
 
 
 def guard(
-    root: Path, out: Path, app: str, reason: str | None, *, resume: bool = False
+    root: Path,
+    out: Path,
+    app: str,
+    reason: str | None,
+    *,
+    content_hash: str,
+    resume: bool = False,
 ) -> tuple[StartRecord, ...]:
-    """`app`'s earlier runs, once nothing is hidden, both hashes match and it may run
-    (again). With `resume` no run is about to start, so `resumed` judges them instead."""
+    """`app`'s earlier runs, once nothing is hidden, both hashes match, the content
+    hash starts with `content_hash`, as `stated` gave it, and the app may run (again).
+    With `resume` no run is about to start, so `resumed` judges them instead."""
     _merged(root)
     _stashed(root)
     _in_worktrees(root)
@@ -532,11 +555,14 @@ def guard(
             f"{manifest.SPLIT_HASH}: missing, or not the hash of {manifest.MANIFEST} "
             "(manifest.py says which)"
         )
-    if freeze.committed(root)["content"] != freeze.content_hash(root):
+    if freeze.committed(root)["content"] != (frozen := freeze.content_hash(root)):
         raise ValueError(
             f"{freeze.CONTENT_HASH}: missing, or not the hash of the test cases, "
             "their specs and the toggle checks (freeze.py prints it)"
         )
+    # Not before: only now is the committed hash known to be right.
+    if not frozen.startswith(content_hash):
+        raise ValueError(_UNSTATED)
     if not split_cases(root, app, "test"):
         raise ValueError(f"{app}: no test-split case")
     earlier = _earlier(root, app)

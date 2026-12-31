@@ -37,7 +37,7 @@ uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only 
 uv run python bench/harness/toggle.py medusa --smoke   # no case: can a check work on the stack that is up? Resets the store
 
 uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--overlay NAME] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below), on the committed config or on an ablation's (Overlays, below)
-uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
+uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> --content-hash <start of the content hash> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--verified .scratch/<verified dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none and, for a dev baseline, the twins' verified runs (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
 uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]   # the committed files of a dev baseline and its ablations, side by side in one Markdown file (The comparison table, below)
@@ -217,7 +217,7 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
   - no `--max-usd`, or one that isn't a finite amount, is above 1,000 USD or is less than one run's `heal_model_usd`. The bound of 1,000 USD catches a slip in the typing. It is no permission to spend;
   - a dirty source tree, an `--out` that exists (`--resume` takes one, *Resuming a stopped run*, below), an app with no stack, or an invalid stack variable;
   - a `--case` that isn't a dev case of the app, and a `--spec` that isn't one of its specs or is a twin;
-  - a `--rerun-reason` with `--split dev`;
+  - a `--rerun-reason` or a `--content-hash` with `--split dev`;
   - an `--overlay` that *Overlays*, below, says is refused, once the app's QA project has loaded and before the named cases and specs are looked up;
   - a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
   - on a full run, a case that no result could score, such as a bug whose `expectation_violated` rows are all on twins. The command finds out by scoring a plain pass of every planned pair;
@@ -303,7 +303,7 @@ The last three hold for each value, so one that counts doesn't excuse one that d
 uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out .scratch/<its dir> --case conduit-benign-001 --case conduit-benign-002 --spec post-comment --spec favorite-article --resume
 ```
 
-It works on both splits, as often as needed, after a Ctrl-C, an error, the spending limit, a kill, a closed terminal or a power cut. `--max-usd` can differ. `--rerun-reason` can't be given, because the run keeps the reason it has.
+It works on both splits, as often as needed, after a Ctrl-C, an error, the spending limit, a kill, a closed terminal or a power cut. `--max-usd` can differ. `--rerun-reason` can't be given, because the run keeps the reason it has. On the test split, `--content-hash` has to be typed again (*The test split*, below), and may have another length.
 
 - **What is kept.** Every receipt. No run that has one is made again, and nothing that an earlier command wrote is changed or deleted.
 - **What runs.** The runs that are missing, in the plan's order. The images are built once, just before the command's first switch. A case whose runs are all there isn't switched on. When no run is missing, the command builds nothing and checks no money: it switches back to the clean app and writes the report.
@@ -364,12 +364,12 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 ### The test split
 
-`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449 and #457 amendments have the reasons). The test split is meant to run once for each app and manifest version.
+`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449, #457 and #540 amendments have the reasons). The test split is meant to run once for each app and manifest version.
 
 **What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` and the name of a branch or a tag are in quotes, with escapes, unless they have only ASCII letters, digits, `.`, `_`, `-` and `/`. Refusal 6 prints a path as it is. In this order:
 1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
-3. `--case` or `--spec`: the test split runs whole. Then `--overlay`, whatever its name, an empty or unknown one included: the test split runs on the committed config alone (*Overlays*, above).
+3. `--case` or `--spec`: the test split runs whole. Then `--overlay`, whatever its name, an empty or unknown one included: the test split runs on the committed config alone (*Overlays*, above). Last, no `--content-hash`, or one that isn't 12 to 64 characters, each of them `0` to `9` or `a` to `f`.
 4. A dirty tree. As on dev, untracked files count and `--out` doesn't. One thing more is left out: an untracked start record of a run at the commit that is checked out, byte for byte as the command writes it. So one app's record doesn't stop the other's run, and it can appear while the other runs. Any other file or change in `results/starts/` makes the tree dirty. An `--out` that holds that folder or is inside it is refused too, however it is spelled.
 5. A start record that Git or another worktree has, or may have, and this checkout doesn't, whichever app you ask for:
    - one in `HEAD` that is gone from the disk;
@@ -388,7 +388,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
    Apart from what can't be read and any other file in that folder, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
 6. What a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, or a hash file that isn't committed.
 7. A split hash that is missing, or that isn't the manifest's.
-8. A content hash that is missing, or that isn't what `freeze.py` computes now.
+8. A content hash that is missing, or that isn't what `freeze.py` computes now. Then a `--content-hash` that isn't the start of it. The message is the one that refusal 3 has for this option, and shows neither the hash nor what you typed.
 9. An app with no test case.
 10. An app that ran before, with no `--rerun-reason`. The reason is 1 to 200 printable characters on one line, with no space at either end. It is refused on a first run.
     - `--resume` starts no run, so a stricter check takes this one's place: the plan built now must have a start record here, and it must be the app's newest. The run goes on under that record, with the reason it has. No record is written, and it stays one run.
@@ -478,6 +478,8 @@ From then on, give `git stash apply` a commit from that first list, and never us
   They can go on naming the commit, because `refs/stash` or the log's next line still does. That is no entry any more, so go on, and leave it out at step 5.
 
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
+
+**The content hash in the command.** Each `--split test` command of the steps below needs `--content-hash`, a resumed one too. It says which frozen benchmark you mean, so that a dev command with one word changed can't start the test split. The value stands in `manifest.v1.content.sha256`: open the file, read the hash there, and type its first 12 characters or more. The value is no secret, and it is published with the command. A script, an alias or a `$(…)` that fills it in takes the protection away.
 
 **Steps.**
 1. Run `git fetch`, so that the guard sees the records on GitHub. In the checkout of the frozen commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.
