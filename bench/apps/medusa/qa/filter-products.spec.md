@@ -10,7 +10,7 @@ steps:
   - Filter the products by the Shirts category
 expect:
   - The store's list of products shows "Medusa T-Shirt"
-  - The list no longer shows "Medusa Shorts", "Medusa Sweatshirt" or "Medusa Sweatpants"
+  - The product cards of "Medusa Shorts", "Medusa Sweatshirt" and "Medusa Sweatpants" are not visible in the list any more
   - The list shows the T-shirt's price, €10.00 - €12.00
 invariants: { inherit: true }
 tags: [store]

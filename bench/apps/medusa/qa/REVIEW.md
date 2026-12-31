@@ -25,7 +25,7 @@ This file holds no ground truth: which case breaks which expectation lives only 
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
 | 0 | The store's list of products shows "Medusa T-Shirt" | `text_in_target` on the list of products | `url_matches` for the filter in the address: it says what was asked for, not what is listed |
-| 1 | The list no longer shows "Medusa Shorts", "Medusa Sweatshirt" or "Medusa Sweatpants" | `not_visible` for each product's card, scoped to the list of products | Expectation 0 again: the T-shirt is listed before any filtering too. The chip that names the filter: it shows the choice, not its result |
+| 1 | The product cards of "Medusa Shorts", "Medusa Sweatshirt" and "Medusa Sweatpants" are not visible in the list any more | `not_visible` for each product's card, scoped to the list of products | Expectation 0 again: the T-shirt is listed before any filtering too. The chip that names the filter: it shows the choice, not its result |
 | 2 | The list shows the T-shirt's price, €10.00 - €12.00 | `text_in_target` "€10.00 - €12.00" on the list of products: no other product has a range | "€10.00" alone: every product's price has it |
 
 ### `sort-products`
@@ -110,7 +110,7 @@ On the clean app, a Playwright 1.63.0 walk through the three specs (a throwaway 
 ### `checkout-shipping`
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
-| 0 | The payment step is open, at the address /dk/checkout?step=payment | `url_matches` `/dk/checkout\?step=payment(&\|$)` (path and query) | `text_visible` "Payment": the heading shows on every step |
+| 0 | The page's address is /dk/checkout?step=payment, the payment step's | `url_matches` `/dk/checkout\?step=payment(&\|$)` (path and query) | `text_visible` "Payment": the heading shows on every step |
 | 1 | The delivery step shows the chosen method as "Method Express Shipping" | `text_in_target` "Express Shipping" on the closed delivery step's method | An amount: both options cost €10.00. `text_visible` "Express Shipping": the open step lists it as a choice |
 
 ### `guest-checkout`

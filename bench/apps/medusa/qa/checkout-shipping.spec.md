@@ -19,7 +19,7 @@ steps:
   - Choose Express Shipping
   - Continue to the payment step
 expect:
-  - The payment step is open, at the address /dk/checkout?step=payment
+  - The page's address is /dk/checkout?step=payment, the payment step's
   - The delivery step shows the chosen method as "Method Express Shipping"
 invariants: { inherit: true }
 tags: [checkout]
