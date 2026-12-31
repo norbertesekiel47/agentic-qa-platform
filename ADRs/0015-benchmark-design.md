@@ -489,9 +489,10 @@ D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and eac
 - **`checkout-shipping` 1.** "Express Shipping" alone is also in the open step, as a choice. The text now has its label, "Method", which only the closed step shows.
 - **`update-cart` 0.** "€6.00" alone doesn't say that it is a discount.
 - **`follow-author` 0, `page-through-articles` 0 and `retag-article` 0.** The plans read a tab's or a page number's text, and never the address, which is what says which feed is shown. Each now gives the address.
+- **`page-through-articles` 1.** One of four plans looked for both titles as plain texts. The second title starts with the first, so one article would pass for both, and `REVIEW.md` refuses that. The expectation now says that the first title isn't followed by a 2.
 - **Conduit's `subjects` row for `update-settings-model` 4.** A model judges that expectation, and a `model_verify` check never satisfies a row (ADR-0024's #256 and #370 amendments), so no script could be admitted. The row is gone, and `bench/harness/test_subject_rows.py` keeps such a row out of either app's config.
 
-**What was tried.** `aqa explore --plan-only <spec>`, on copies of the clean specs, with the code of `eaf6c8b7`: 92 plans, 1.581004 USD.
+**What was tried.** `aqa explore --plan-only <spec>`, on copies of the clean specs, with the code of `eaf6c8b7`: 100 plans, 1.757468 USD. The last eight are of `page-through-articles`, and were made after the final check below.
 
 | Expectation | As it was | The text that was taken | Tried and not taken |
 |---|---|---|---|
@@ -509,22 +510,25 @@ D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and eac
 | `checkout-shipping` 1 | 0 of 1 | 2 of 2 | None |
 | `update-cart` 0 | 0 of 1 | 2 of 2 | None |
 | `follow-author` 0, `page-through-articles` 0, `retag-article` 0 | 0 of 1 each | 2 of 2 each | None |
+| `page-through-articles` 1 | 3 of 4, the odd one from the final check | 4 of 4 | "… and the one whose title matches the pattern How to train your dragon(?! 2)": 4 of 4 |
 
-**The final check** planned the committed files, and also ran the checks that explore makes before its first action and `--plan-only` leaves out (`contracts_by_meaning` and `unsupported_features`). It made 27 plans for 0.603682 USD. With 17 of the plans above, whose spec has the same hash as the committed one, each final text has at least two right plans:
+**The final check** planned the committed files, and also ran the checks that explore makes before its first action and `--plan-only` leaves out (`contracts_by_meaning` and `unsupported_features`). It made 27 plans for 0.603682 USD. With 19 of the plans above, whose spec has the same hash as the committed one, each final text has at least two right plans. A plan is right here when its checks of the reworded rows are. That says nothing of its other rows: the tests that come with #390 and #391 hold each script to every row.
 
 | Specs | Right plans of the final text |
 |---|---|
 | `manage-addresses` | 4 of 5 |
 | `declined-card` | 2 of 3 |
 | `guest-checkout`, `checkout-address` | 3 of 3 each |
-| `switch-region`, `product-details`, `browse-category`, `checkout-shipping`, `update-cart`, `order-history`, `follow-author`, `page-through-articles`, `retag-article` | 3 of 3 each, one of them from the final check (two for `product-details`) |
+| `switch-region`, `product-details`, `browse-category`, `checkout-shipping`, `update-cart`, `order-history`, `follow-author`, `retag-article` | 3 of 3 each, one of them from the final check (two for `product-details`) |
+| `page-through-articles` | 4 of 4, all made after the final check |
 | `update-settings-model`, whose text didn't change | 1 of 1 |
 
 - **The fifth plan of `manage-addresses`** has the right pattern for expectation 1 in a `text_visible` check on the whole page, which names no element. The row's contract needs one. With the two earlier plans of the same sentence, 6 of 7 were right.
 - **The third plan of `declined-card`** has `probe_equals_baseline` again, in spite of the probe's name.
 - **Explore refuses both of these plans before its first action,** so no wrong script can come of them. Each costs one more plan.
 - **The first text of `checkout-address`** got one plan without the labels. Explore would have kept it, so that text was replaced. The test that comes with #391 refuses a script without the label, so such a script can't be committed once that test is there.
-- **Two answers for `product-details` didn't count and were asked again,** one of the 92 and one of the 27. The size check's target said "the product's …", and the runner's search for the size "S" found the "s" after the apostrophe. That is the runner's mistake, not the wording's.
+- **`page-through-articles`** had its new text for expectation 0 in the final check, and its old one for 1. Its plan was right for 0 and wrong for 1. The check had judged the reworded row alone. The builder of #390, who tried no wording, found the fault, and expectation 1 was reworded after that.
+- **Two answers for `product-details` didn't count and were asked again,** one of the 100 and one of the 27. The size check's target said "the product's …", and the runner's search for the size "S" found the "s" after the apostrophe. That is the runner's mistake, not the wording's.
 
 The rule for keeping a text was the orchestrator's: at least two right plans, and every odd one counted here. It was first five of five and three of three, and was changed after the fifth plan of `manage-addresses`. The pull request has the commits and a table of every plan.
 
@@ -546,4 +550,4 @@ No planted code was opened for a wording's sake. #544 first asked to record that
 - Changing the plan's prompt, or sending the probe's query with it. Both are the runner's, and need a ticket of their own.
 - A loader that refuses a `subjects` row of an expectation that a model judges. That is runtime code.
 
-**Consequences.** The content hash over the test split changes. The counts, the split and its hashes don't. `manage-addresses` 1 names a pattern, so its result says nothing about how the tool plans such a claim in plain words. *Cost impact:* 2.184686 USD for the plans above, once. No model call is added.
+**Consequences.** The content hash over the test split changes. The counts, the split and its hashes don't. `manage-addresses` 1 names a pattern, so its result says nothing about how the tool plans such a claim in plain words. *Cost impact:* 2.361150 USD for the plans above, once. No model call is added.

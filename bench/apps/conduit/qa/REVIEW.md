@@ -130,7 +130,7 @@ The rules above hold for these too, and the page patterns are on the path, with 
 | # | Expectation | Establishing check(s) | Not acceptable |
 |---|---|---|---|
 | 0 | Page 2 of the Global Feed is shown, at the address /?page=2 | `url_matches` `^/\?page=2$` (path and query) | `text_visible` "2": the page number is there on page 1 too |
-| 1 | The feed lists the two oldest articles, "How to train your dragon" and "How to train your dragon 2" | `text_in_target` on the article list, twice: the text "How to train your dragon 2", and the pattern `How to train your dragon(?! 2)` | The text "How to train your dragon" alone: the other title starts with it, so one article passes for both |
+| 1 | The feed lists the two oldest articles, "How to train your dragon 2" and, as a title that isn't followed by a 2, "How to train your dragon" | `text_in_target` on the article list, twice: the text "How to train your dragon 2", and the pattern `How to train your dragon(?! 2)` | The text "How to train your dragon" alone: the other title starts with it, so one article passes for both |
 | 2 | *(visual: deterministic)* The page numbers "1" and "2" are visible and not covered | `visible_unoccluded` for each page number (its whole box in view without scrolling, hit test at its center) | Expectation 0 again: the address says nothing about what covers the numbers. The Favorite button that also reads "1": the target is the page number |
 
 ### `retag-article`
