@@ -50,6 +50,7 @@ from scoring import (
     STOPPED,
     Ending,
     FinishedRun,
+    ModelCheck,
     PairRuns,
     Scores,
     score,
@@ -112,6 +113,7 @@ class Receipt(_Read):
     complete: bool
     settled: bool
     proposed: bool
+    model_checks: list[ModelCheck]
     calls: list[Call]
     digest: Hash
 
@@ -129,6 +131,7 @@ class Receipt(_Read):
             complete=self.complete,
             settled=self.settled,
             proposed=self.proposed,
+            model_checks=tuple(self.model_checks),
         )
 
 

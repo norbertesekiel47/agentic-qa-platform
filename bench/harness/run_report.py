@@ -240,15 +240,13 @@ def receipt(
 ) -> Json:
     """One ended run: its start mark, every field of what it showed, its time
     and its costs. `finished` is None, and every field of it null, when the
-    scorer refused the run's evidence. `seconds` is None when a stop cut the run
+    scorer refused the run's evidence. `model_checks` is always empty for a run of
+    `run.py`, which no model checks. `seconds` is None when a stop cut the run
     short. `repeats` is the receipt of the run it repeats. `digest` is the hash
     of all the rest, so a changed receipt can be told."""
     shown: Json = {each.name: None for each in fields(FinishedRun)}
     if finished is not None:
-        shown = {
-            name: sorted(value) if isinstance(value, frozenset) else value
-            for name, value in asdict(finished).items()
-        }
+        shown = {name: _listed(value) for name, value in asdict(finished).items()}
     document: Json = {
         **marked,
         **shown,
@@ -260,6 +258,13 @@ def receipt(
         "switch_seconds": switch_seconds,
     }
     return document | {"digest": canonical_hash(document)}
+
+
+def _listed(value: Any) -> object:
+    """`value` as JSON holds it: a set as a list in order, and a tuple as a list."""
+    if isinstance(value, frozenset):
+        return sorted(value)
+    return list(value) if isinstance(value, tuple) else value
 
 
 def scored(record: Record | None) -> Json:
