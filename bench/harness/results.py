@@ -636,6 +636,7 @@ def _verified_table(
     _refuse_overlay(root, path, report.commit, overlay)
     caught = metrics.detection(scores.bugs)
     alarms = metrics.false_positives(scores.clean)
+    silent, silent_clean = verified_report.without_verdict(twins.cases, ended)
     copied = report.model_dump(
         include={"app", "overlay", "machine", "ended_at", "notes"}
     )
@@ -648,12 +649,16 @@ def _verified_table(
                 "spec": each.spec,
                 "outcome": each.outcome,
                 "cost_usd": verified_report.exact(each.spent),
+                "model_checks": [asdict(check) for check in each.model_checks],
+                "others_failed": each.finished.others_failed,
             }
             for each in report.runs
         ],
         "detected": _figure(caught.detected, NO_BUG),
         "exact_match": _figure(caught.exact, NO_BUG),
         "false_positives": _figure(alarms, NO_CLEAN_RUN),
+        "no_verdict": _figure(silent, NO_BUG),
+        "no_verdict_clean": _figure(silent_clean, NO_CLEAN_RUN),
         "cost_usd": table["cost_usd"],
         "command": report.commands[0],
     }

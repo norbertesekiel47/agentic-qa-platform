@@ -19,6 +19,7 @@ from aqa_core.price_map import vendored
 from aqa_runner.replay_result import Stop
 from machine import Machine
 from manifest import Case
+from metrics import Count
 from pilot import Source
 from run_inputs import Selection
 from run_report import Json, Money, total, usd
@@ -155,17 +156,11 @@ def spend_fault(
     return None
 
 
-def table(
-    found: Scores,
-    cases: Sequence[Case],
-    pairs: Sequence[PairRuns],
-    receipts: Sequence[Mapping[str, Any]],
-) -> Json:
-    """One model's figures over a full run: what it caught of `cases`, its findings on
-    the clean app, how many scored runs of `pairs` it gave no verdict in, under a bug
-    and on the clean app, and what every priced response cost, those of a repeat and of
-    a run that gave no answer included. `found` is what `pairs` score."""
-    caught = metrics.detection(found.bugs)
+def without_verdict(
+    cases: Sequence[Case], pairs: Sequence[PairRuns]
+) -> tuple[Count, Count]:
+    """How many scored runs of `pairs` the model gave no verdict in: of those under one
+    of `cases`, all bugs, and of those of the clean app."""
     given = {case.id: case for case in cases}
     under = [
         no_verdict(given[pair.case_id], pair)
@@ -173,6 +168,21 @@ def table(
         if pair.case_id is not None
     ]
     clean = [no_verdict(None, pair) for pair in pairs if pair.case_id is None]
+    return Count(sum(under), len(under)), Count(sum(clean), len(clean))
+
+
+def table(
+    found: Scores,
+    cases: Sequence[Case],
+    pairs: Sequence[PairRuns],
+    receipts: Sequence[Mapping[str, Any]],
+) -> Json:
+    """One model's figures over a full run: what it caught of `cases`, its findings on
+    the clean app, how many runs it gave no verdict in, and what every priced response
+    cost, those of a repeat and of a run that gave no answer included. `found` is what
+    `pairs` score."""
+    caught = metrics.detection(found.bugs)
+    under, clean = without_verdict(cases, pairs)
     costs = {
         each["number"]: total(Decimal(call["cost_usd"]) for call in each["calls"])
         for each in receipts
@@ -181,8 +191,8 @@ def table(
         "detected": asdict(caught.detected),
         "exact_match": asdict(caught.exact),
         "false_positives": asdict(metrics.false_positives(found.clean)),
-        "no_verdict": asdict(metrics.Count(sum(under), len(under))),
-        "no_verdict_clean": asdict(metrics.Count(sum(clean), len(clean))),
+        "no_verdict": asdict(under),
+        "no_verdict_clean": asdict(clean),
         "cost_usd": exact(total(costs.values())),
         "cost_by_run": [
             {"number": number, "cost_usd": exact(cost)}

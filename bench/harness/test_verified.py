@@ -174,6 +174,7 @@ class End:
     - `model`: the verdict of the model's check when `failed` and `outcome` don't say
       it, None when it has none.
     - `beside`: the verdict of the contrast check beside it, in a script that has one.
+    - `also`: more of the document's verdicts, such as an invariant's.
     - `spends`: what each of its verifier's responses costs.
     - `extra`: responses that its verifier wouldn't make, priced after those.
     - `lost`: calls it sends after those that no priced response answers, and that
@@ -197,6 +198,7 @@ class End:
     document: Mapping[str, object] = field(default_factory=dict)
     model: str | None = "as it ended"
     beside: str = "pass"
+    also: tuple[Mapping[str, object], ...] = ()
 
 
 FOUND = End("expectation_violated", (1,))
@@ -283,7 +285,10 @@ class FakeReplays:
             "spec_id": spec_id,
             "outcome": end.outcome,
             "reasons": [PRIVATE],
-            "verdicts": [each for each in judged if each["verdict"] is not None],
+            "verdicts": [
+                *(each for each in judged if each["verdict"] is not None),
+                *end.also,
+            ],
             "verified_cost_usd": str(total),
         }
         return right | dict(end.document)

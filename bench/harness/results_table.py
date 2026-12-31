@@ -124,9 +124,19 @@ SEE_VERIFIED: Final = "see *The verified tables*, below"
 
 VERIFIED: Final = """## The verified tables
 
-A verified run replays an app's twins: copies of its specs, each with an expectation about how a page looks that a paid model judges. Each table is one run with one such model. Nothing here is in a figure or an amount above."""
-# Its rows, each named as in *Results*.
-VERIFIED_FIGURES: Final = ("detected", "exact_match", "false_positives")
+A verified run replays an app's twins: copies of its specs, each with an expectation about how a page looks that a paid model judges. Each table is one run with one such model. Nothing here is in a figure or an amount above.
+
+Only the model's own check counts here. A bug counts as detected, and a run of the clean app as a false alarm, only when that check failed. Another check that failed is shown in the run's row in the results file and counts nowhere: it makes no detection and no false alarm. When the model gave no verdict, the run is a miss with a bug on, and no false alarm on the clean app."""
+# Its rows, and the key of each one's figure. The first three are named as in *Results*.
+VERIFIED_FIGURES: Final = (
+    *(
+        each
+        for each in PER_APP
+        if each[1] in {"detected", "exact_match", "false_positives"}
+    ),
+    ("Runs with a bug where the model gave no verdict", "no_verdict"),
+    ("Runs of the clean app where the model gave no verdict", "no_verdict_clean"),
+)
 
 ANSWERS: Final = """## What the tool's answers mean
 | Answer | Meaning |
@@ -569,13 +579,20 @@ def _verified(verified: Any) -> list[str]:
 
 def _judged(run: Any) -> list[str]:
     """One verified run: its figures, its runs, how it was made, and its limits."""
-    titles = {key: what for what, key in PER_APP}
-    figures = [(titles[key], *_cells(run[key])) for key in VERIFIED_FIGURES]
+    figures = [(what, *_cells(run[key])) for what, key in VERIFIED_FIGURES]
     header = ("What", "Result", "Interval", "How the interval was computed")
     runs = [
-        (each["run"], *_place(each), each["outcome"], f"{each['cost_usd']} USD")
+        (
+            *(each["run"], *_place(each), each["outcome"], f"{each['cost_usd']} USD"),
+            "; ".join(map(_model_check, each["model_checks"])),
+            "yes" if each["others_failed"] else "no",
+        )
         for each in run["runs"]
     ]
+    listed = (
+        *("Run", "Case", "Spec", "The tool said", "Model cost"),
+        *("The model's check", "Another check failed"),
+    )
     made = (
         f"Model: {_model('verifier', run['model'])}",
         _overlay(run["overlay"]),
@@ -587,10 +604,15 @@ def _judged(run: Any) -> list[str]:
     return [
         f"### {run['app']}, judged by {escaped(run['model']['model'])}",
         _table(header, figures),
-        _table(("Run", "Case", "Spec", "The tool said", "Model cost"), runs),
+        _table(listed, runs),
         _list(made),
         f"What to read with these numbers:\n{_list(map(escaped, run['notes']))}",
     ]
+
+
+def _model_check(check: Any) -> str:
+    """What one check of a model ended as, by its expectation's number in the spec."""
+    return f"expectation {check['expect']}: {check['verdict'] or 'no verdict'}"
 
 
 def _starts(results: Any) -> str:
