@@ -18,10 +18,11 @@ from aqa_core.model_costs import CostRecord
 from aqa_core.price_map import vendored
 from aqa_runner.replay_result import Stop
 from machine import Machine
+from manifest import Case
 from pilot import Source
 from run_inputs import Selection
 from run_report import Json, Money, total, usd
-from scoring import Scores
+from scoring import PairRuns, Scores, no_verdict
 
 SCHEMA_VERSION: Final = 1
 # In every report, whatever it holds.
@@ -154,11 +155,24 @@ def spend_fault(
     return None
 
 
-def table(found: Scores, receipts: Sequence[Mapping[str, Any]]) -> Json:
-    """One model's figures over a full run: what it caught of the cases, its findings on
-    the clean app, and what every priced response cost, those of a repeat and of a run
-    that gave no answer included."""
+def table(
+    found: Scores,
+    cases: Sequence[Case],
+    pairs: Sequence[PairRuns],
+    receipts: Sequence[Mapping[str, Any]],
+) -> Json:
+    """One model's figures over a full run: what it caught of `cases`, its findings on
+    the clean app, how many scored runs of `pairs` it gave no verdict in, under a bug
+    and on the clean app, and what every priced response cost, those of a repeat and of
+    a run that gave no answer included. `found` is what `pairs` score."""
     caught = metrics.detection(found.bugs)
+    given = {case.id: case for case in cases}
+    under = [
+        no_verdict(given[pair.case_id], pair)
+        for pair in pairs
+        if pair.case_id is not None
+    ]
+    clean = [no_verdict(None, pair) for pair in pairs if pair.case_id is None]
     costs = {
         each["number"]: total(Decimal(call["cost_usd"]) for call in each["calls"])
         for each in receipts
@@ -167,6 +181,8 @@ def table(found: Scores, receipts: Sequence[Mapping[str, Any]]) -> Json:
         "detected": asdict(caught.detected),
         "exact_match": asdict(caught.exact),
         "false_positives": asdict(metrics.false_positives(found.clean)),
+        "no_verdict": asdict(metrics.Count(sum(under), len(under))),
+        "no_verdict_clean": asdict(metrics.Count(sum(clean), len(clean))),
         "cost_usd": exact(total(costs.values())),
         "cost_by_run": [
             {"number": number, "cost_usd": exact(cost)}

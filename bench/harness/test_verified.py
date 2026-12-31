@@ -112,14 +112,18 @@ CASES = {
 }
 
 
-def twin_script() -> dict[str, Any]:
+def twin_script(*, beside: bool = False) -> dict[str, Any]:
     """What a twin's script has besides another one's: a second expectation, which a
-    `model_verify` check establishes."""
+    `model_verify` check establishes, and `beside` it a `contrast_min` one."""
     script = json.loads(COMPILED)
     listed = {"subject": "send button", "claim": "look", "assertions": ["a1"]}
     script["coverage"]["expectations"].append({"expect_index": 1, **listed})
     check = {"id": "a1", "expect_index": 1, "check": "model_verify", "target": "send"}
     script["assertions"].append(check)
+    if beside:
+        script["coverage"]["expectations"][-1]["assertions"].append("a2")
+        contrast = {"id": "a2", "check": "contrast_min", "min_ratio": 3}
+        script["assertions"].append(check | contrast)
     return {name: script[name] for name in ("coverage", "assertions")}
 
 
@@ -141,11 +145,14 @@ class TwinBench(Bench):
         }
         shared = {"spec": "alpha", "verdict": "expectation_violated", "expect": [0]}
         self.cases["conduit-bug-001"]["expected"].insert(0, shared)
+        # Whether a contrast check stands beside each model's.
+        self.beside = False
 
     def save_project(self, app: str) -> None:
         super().save_project(app)
+        made = twin_script(beside=self.beside)
         for path in (self.qa(app) / ".compiled").glob("*-model.json"):
-            path.write_text(json.dumps(json.loads(path.read_text()) | twin_script()))
+            path.write_text(json.dumps(json.loads(path.read_text()) | made))
 
 
 def planned(twins: Mapping[str, tuple[str, ...]]) -> roster.Roster:
@@ -164,6 +171,9 @@ class End:
     """How a faked verified replay ends.
 
     - `failed`: the expectations that ended `expectation_violated`.
+    - `model`: the verdict of the model's check when `failed` and `outcome` don't say
+      it, None when it has none.
+    - `beside`: the verdict of the contrast check beside it, in a script that has one.
     - `spends`: what each of its verifier's responses costs.
     - `extra`: responses that its verifier wouldn't make, priced after those.
     - `lost`: calls it sends after those that no priced response answers, and that
@@ -185,10 +195,14 @@ class End:
     recorded: bool = True
     journal: str | None = None
     document: Mapping[str, object] = field(default_factory=dict)
+    model: str | None = "as it ended"
+    beside: str = "pass"
 
 
 FOUND = End("expectation_violated", (1,))
 UNSURE, LOST = End("inconclusive"), End("unreachable")
+# The contrast check failed, and the model's check said that nothing was wrong.
+CONTRAST = End("expectation_violated", model="pass", beside="expectation_violated")
 
 
 class FakeReplays:
@@ -215,7 +229,8 @@ class FakeReplays:
         ends = self.ends.get(self.seen[-1], [])
         end = ends.pop(0) if ends else End()
         if not end.recorded:
-            return Replayed("record_error", self.document(spec_id, end, ()), None, 0.5)
+            found = self.document(spec_id, end, (), strict)
+            return Replayed("record_error", found, None, 0.5)
         record = RunRecord.create(strict.root).redacting(scan)
         if end.journal is not None:
             (record.path / STEPS).write_text(end.journal)
@@ -239,16 +254,20 @@ class FakeReplays:
         verifying.stops += [Stop(each, scan.redact(PRIVATE)) for each in end.stops]
         if end.error is not None:
             raise end.error
-        found = self.document(spec_id, end, spending.calls)
+        found = self.document(spec_id, end, spending.calls, strict)
         return Replayed(cast(Any, end.outcome), found, record.path, 2.5)
 
     def document(
-        self, spec_id: str, end: End, calls: Sequence[CostRecord]
+        self, spec_id: str, end: End, calls: Sequence[CostRecord], strict: StrictRun
     ) -> dict[str, object]:
         def on(index: int) -> dict[str, object]:
             unsure = end.outcome == "inconclusive" and index == 1
             said = "expectation_violated" if index in end.failed else "pass"
-            verdict = "inconclusive" if unsure else said
+            verdict: str | None = "inconclusive" if unsure else said
+            if index == 1 and end.model != "as it ended":
+                verdict = end.model
+            if index == 2:
+                verdict = end.beside
             verifier = {"rationale": PRIVATE, "evidence_refs": [PRIVATE]}
             return {
                 "assertion": f"a{index}",
@@ -258,12 +277,13 @@ class FakeReplays:
             }
 
         total = run_report.total(each.cost_usd for each in calls)
+        judged = [on(index) for index, _ in enumerate(strict.script.assertions)]
         right: dict[str, object] = {
             "mode": "verified",
             "spec_id": spec_id,
             "outcome": end.outcome,
             "reasons": [PRIVATE],
-            "verdicts": [on(0), on(1)],
+            "verdicts": [each for each in judged if each["verdict"] is not None],
             "verified_cost_usd": str(total),
         }
         return right | dict(end.document)
@@ -680,6 +700,7 @@ class EvidenceTests(VerifiedTestCase):
                 self.assertEqual((code, stops), (3, [(2, "unexpected")]))
                 kept = self.receipts()[1]
                 self.assertEqual((kept["outcome"], report["unfinished"]), (None, None))
+                self.assertIsNone(kept["model_checks"])
                 self.assertEqual(self.costs(kept), ["0.01"])
                 digest = kept.pop("digest")
                 self.assertEqual(canonical_hash(kept), digest)
@@ -752,6 +773,83 @@ class FullRunTests(VerifiedTestCase):
         self.assertEqual(scores[None, MIDDLE]["runs"], [3, 4])
         self.assertTrue(scores[None, LATE]["score"]["finding"])
         self.assertFalse(scores["conduit-bug-002", LATE]["score"]["detected"])
+
+    def test_a_contrast_check_beside_the_models_is_shown_and_counts_nowhere(
+        self,
+    ) -> None:
+        """ADR-0015's #546 amendment."""
+        self.bench.beside = True
+        self.replays.ends = {
+            ("", EARLY): [replace(FOUND, spends=("0.02",))],
+            ("", LATE): [CONTRAST],
+            ("bug1", MIDDLE): [CONTRAST],
+            ("bug2", LATE): [replace(CONTRAST, failed=(1,), model="as it ended")],
+        }
+        code, report = self.ended()
+        self.assertEqual(code, 0)
+        table = report["table"]
+        figures: dict[str, metrics.Rate | metrics.Count] = {
+            # The contrast check caught bug 1 alone, and bug 4 passed.
+            "detected": metrics.wilson(1, 3),
+            "exact_match": metrics.wilson(1, 3),
+            # One clean run is the model's false alarm, and one the contrast check's.
+            "false_positives": metrics.wilson(1, 3),
+            "no_verdict": metrics.Count(0, 3),
+            "no_verdict_clean": metrics.Count(0, 3),
+        }
+        for name, figure in figures.items():
+            self.assertEqual(table[name], json.loads(json.dumps(asdict(figure))), name)
+        passed = {"expect": 1, "verdict": "pass", "failed_beside": False}
+        found = passed | {"verdict": "expectation_violated"}
+        beside = {"failed_beside": True}
+        self.assertEqual(
+            [(each["outcome"], each["model_checks"]) for each in report["runs"]],
+            [
+                ("expectation_violated", [found]),
+                ("expectation_violated", [passed | beside]),
+                ("passed", [passed]),
+                ("expectation_violated", [passed | beside]),
+                ("expectation_violated", [found | beside]),
+                ("passed", [passed]),
+            ],
+        )
+        # The run says that its expectation failed, whichever check of it did.
+        self.assertEqual(report["runs"][3]["failed_expectations"], [1])
+        scores = {(each["case"], each["spec"]): each for each in report["pairs"]}
+        self.assertEqual(scores[None, LATE]["score"]["finding"], False)
+        self.assertEqual(scores[None, EARLY]["score"]["finding"], True)
+
+    def test_the_table_counts_the_runs_where_the_model_gave_no_verdict(self) -> None:
+        """A contrast check that failed beside a model's check makes no answer of it."""
+        self.bench.beside = True
+        self.replays.ends = {
+            ("", EARLY): [replace(CONTRAST, model="inconclusive")],
+            ("", MIDDLE): [LOST, replace(CONTRAST, model=None)],
+            ("bug1", MIDDLE): [replace(CONTRAST, model="inconclusive")],
+            ("bug2", LATE): [LOST, LOST],
+            ("bug4", EARLY): [replace(CONTRAST, model=None)],
+        }
+        code, report = self.ended()
+        self.assertEqual((code, len(report["runs"])), (0, 8))
+        table = report["table"]
+        self.assertEqual(table["no_verdict"], {"count": 3, "total": 3})
+        self.assertEqual(table["no_verdict_clean"], {"count": 2, "total": 3})
+        for name in ("detected", "exact_match", "false_positives"):
+            self.assertEqual((table[name]["count"], table[name]["total"]), (0, 3), name)
+        verdicts = [each["model_checks"][0]["verdict"] for each in report["runs"]]
+        self.assertEqual(
+            verdicts,
+            [
+                "inconclusive",
+                "pass",
+                "pass",
+                None,
+                "inconclusive",
+                "pass",
+                "pass",
+                None,
+            ],
+        )
 
     def test_every_document_is_whole_before_anything_else_starts(self) -> None:
         def ready(_flags: str) -> None:

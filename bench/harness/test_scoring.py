@@ -1309,6 +1309,7 @@ def judged(
 
 
 VISUAL = replace(VIOLATES, invariants=())
+DECIDED: tuple[Came, ...] = ("pass", "expectation_violated")
 # The contrast check, the model's check beside it, and then what the run is: detected
 # and matched exactly under a bug whose row names their expectation alone, and a finding
 # on the clean app (#546).
@@ -1542,15 +1543,16 @@ class NoVerdictTest(unittest.TestCase):
 
     def test_a_check_that_is_undecided_or_has_no_verdict_gave_none(self) -> None:
         undecided: tuple[Came | None, ...] = ("inconclusive", None)
-        for contrast in ("pass", "failed", "check_timed_out"):
-            checks = {"a1": cast(AssertionOutcome, contrast)}
+        contrasts: tuple[AssertionOutcome, ...] = ("pass", "failed", "check_timed_out")
+        for contrast in contrasts:
+            checks = {"a1": contrast}
             for model in undecided:
                 with self.subTest(contrast=contrast, model=model):
                     run = judged({"a2": model}, checks)
                     self.assertEqual(self.silent(run), (True, True))
-            for model in ("pass", "expectation_violated"):
+            for model in DECIDED:
                 with self.subTest(contrast=contrast, model=model):
-                    run = judged({"a2": cast(Came, model)}, checks)
+                    run = judged({"a2": model}, checks)
                     self.assertEqual(self.silent(run), (False, False))
 
     def test_under_a_bug_only_a_check_that_the_row_names_is_asked(self) -> None:
@@ -1573,9 +1575,9 @@ class NoVerdictTest(unittest.TestCase):
         passed = judged({"a2": "pass"})
         self.assertEqual(self.silent(lost, passed), (False, False))
         # No answer is no verdict, whatever its check came to.
-        for model in ("pass", "expectation_violated"):
+        for model in DECIDED:
             with self.subTest(model=model):
-                run = judged({"a2": cast(Came, model)})
+                run = judged({"a2": model})
                 none = replace(run, outcome="egress_blocked")
                 self.assertEqual(self.silent(lost, none), (True, True))
 

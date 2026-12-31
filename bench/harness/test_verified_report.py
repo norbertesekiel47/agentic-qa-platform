@@ -28,7 +28,7 @@ from overlays import Overlay
 from pydantic import TypeAdapter, ValidationError
 from run_inputs import Selection
 from run_report import Start
-from scoring import FinishedRun, PairRuns, Scores, score
+from scoring import FinishedRun, ModelCheck, PairRuns, score
 from test_flake_report import MACHINE, PRIVATE, SOURCE
 from verified_report import Progress, Why
 
@@ -265,7 +265,15 @@ def run(
     failed: frozenset[int] = frozenset(),
     *,
     complete: bool = True,
+    model: Any = "as it ended",
+    beside: bool = False,
 ) -> FinishedRun:
+    """A twin's run. Its model's check is on expectation 1 and has the verdict `model`,
+    None for no verdict, or else the one that `outcome` and `failed` say. `beside` is
+    whether a check beside it failed."""
+    if model == "as it ended":
+        model = "expectation_violated" if 1 in failed else "pass"
+        model = "inconclusive" if outcome == "inconclusive" else model
     return FinishedRun(
         spec_id=spec,
         outcome=outcome,
@@ -274,15 +282,24 @@ def run(
         complete=complete,
         settled=True,
         proposed=False,
+        model_checks=(ModelCheck(1, model, beside),),
     )
 
 
-def found(*rows: tuple[int, str, FinishedRun], clean: FinishedRun) -> Scores:
-    """The scores of CASES, with `clean` as `a-model`'s run on the clean app."""
+def tabled(
+    *rows: tuple[int, str, FinishedRun | tuple[FinishedRun, ...]],
+    clean: FinishedRun,
+    receipts: Sequence[Any] = (),
+) -> Any:
+    """The table of the CASES' runs in `rows`, one each or a run and its repeat, with
+    `clean` as `a-model`'s run on the clean app."""
     pairs = [PairRuns(None, (clean,))]
     pairs += [PairRuns(None, (run(spec),)) for spec in TWINS[1:]]
-    pairs += [PairRuns(f"conduit-bug-{n:03}", (ended,)) for n, _, ended in rows]
-    return score("conduit", CASES, pairs, model_checked=())
+    for n, _, ended in rows:
+        runs = ended if isinstance(ended, tuple) else (ended,)
+        pairs.append(PairRuns(f"conduit-bug-{n:03}", runs))
+    scores = score("conduit", CASES, pairs, model_checked=())
+    return verified_report.table(scores, CASES, pairs, receipts)
 
 
 ONE = frozenset({1})
@@ -300,22 +317,65 @@ class TableTests(unittest.TestCase):
         self,
     ) -> None:
         both = frozenset({0, 1})
-        scores = found(
+        table = tabled(
             (1, "a-model", run("a-model", *FOUND)),
             (2, "b-model", run("b-model", *MISSED, complete=False)),
             # Detected in one of its pairs, and matched exactly in neither.
             (3, "a-model", run("a-model", "expectation_violated", both)),
             (3, "c-model", run("c-model", *MISSED, complete=False)),
             clean=run("a-model", "expectation_violated", both),
+            receipts=[receipt(1), receipt(2, "0.01")],
         )
-        table = verified_report.table(scores, [receipt(1), receipt(2, "0.01")])
         self.assertEqual(table["detected"], asdict(metrics.wilson(2, 3)))
         self.assertEqual(table["exact_match"], asdict(metrics.wilson(1, 3)))
         self.assertEqual(table["false_positives"], asdict(metrics.wilson(1, 3)))
         self.assertEqual(
             set(table),
-            {"detected", "exact_match", "false_positives", "cost_usd", "cost_by_run"},
+            {
+                *("detected", "exact_match", "false_positives"),
+                *("no_verdict", "no_verdict_clean", "cost_usd", "cost_by_run"),
+            },
         )
+
+    def test_a_bug_or_an_alarm_of_the_check_beside_the_models_is_in_no_figure(
+        self,
+    ) -> None:
+        """The contrast check failed in each of these, and the model said `pass`."""
+        ended = {spec: run(spec, *FOUND, model="pass", beside=True) for spec in TWINS}
+        rows = [(n, spec, ended[spec]) for n, spec in ROWS]
+        table = tabled(*rows, clean=ended["a-model"])
+        for name in ("detected", "exact_match", "false_positives"):
+            self.assertEqual((table[name]["count"], table[name]["total"]), (0, 3), name)
+        # It did give a verdict.
+        self.assertEqual(table["no_verdict"], {"count": 0, "total": 4})
+        self.assertEqual(table["no_verdict_clean"], {"count": 0, "total": 3})
+
+    def test_the_runs_where_the_model_gave_no_verdict_are_counted_of_all_of_them(
+        self,
+    ) -> None:
+        lost = run("c-model", "unreachable", model=None)
+        table = tabled(
+            (1, "a-model", run("a-model", *MISSED, complete=False)),
+            # The contrast check beside each failed, so the run is a violation.
+            (2, "b-model", run("b-model", *FOUND, model=None, beside=True)),
+            (3, "a-model", run("a-model", *FOUND)),
+            (3, "c-model", (lost, lost)),
+            clean=run("a-model", *FOUND, model="inconclusive", beside=True),
+        )
+        # Four runs of three cases: a count of cases would hide one of the last two.
+        self.assertEqual(table["no_verdict"], {"count": 3, "total": 4})
+        self.assertEqual(table["no_verdict_clean"], {"count": 1, "total": 3})
+        self.assertEqual(table["detected"], asdict(metrics.wilson(1, 3)))
+        self.assertEqual(table["false_positives"], asdict(metrics.wilson(0, 3)))
+
+    def test_only_the_repeat_of_a_run_that_gave_no_answer_is_counted(self) -> None:
+        lost = run("a-model", "unreachable", model=None)
+        rows = [(n, spec, run(spec)) for n, spec in ROWS[1:]]
+        for repeat, count in ((run("a-model"), 0), (run("a-model", *MISSED), 1)):
+            with self.subTest(count):
+                pair = (1, "a-model", (lost, repeat))
+                table = tabled(pair, *rows, clean=run("a-model"))
+                self.assertEqual(table["no_verdict"], {"count": count, "total": 4})
 
     def test_the_cost_is_the_exact_sum_of_every_call_with_each_runs_beside_it(
         self,
@@ -323,7 +383,7 @@ class TableTests(unittest.TestCase):
         tiny = "0.0000000000000000000000000000001"
         rows = [(n, spec, run(spec, *FOUND)) for n, spec in ROWS]
         receipts = [receipt(1, "1000", tiny), receipt(2), receipt(3, "0.01", "0.02")]
-        table = verified_report.table(found(*rows, clean=run("a-model")), receipts)
+        table = tabled(*rows, clean=run("a-model"), receipts=receipts)
         self.assertEqual(
             table["cost_by_run"],
             [

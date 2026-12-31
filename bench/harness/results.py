@@ -417,15 +417,20 @@ def _scored(
 ) -> tuple[Scores, list[Json]]:
     """What `receipts`, those of the report at `path`, score, and each pair of them."""
     try:
-        runs = {
-            key: PairRuns(key[0], tuple(each.finished for each in found))
-            for key, found in receipts.items()
-        }
+        runs = _paired(receipts)
         twins = specs.model_checked
         scores = score(app, cases, list(runs.values()), model_checked=twins)
         return scores, _pairs(cases, specs, receipts, runs, scores)
     except ValueError:
         raise ValueError(f"{path}: runs: scoring.py refuses them") from None
+
+
+def _paired(receipts: Mapping[Key, list[Receipt]]) -> dict[Key, PairRuns]:
+    """The runs that the receipts of each pair show, as `scoring.py` takes them."""
+    return {
+        key: PairRuns(key[0], tuple(each.finished for each in found))
+        for key, found in receipts.items()
+    }
 
 
 def _pairs(
@@ -618,7 +623,9 @@ def _verified_table(
     _refuse_partial(given, twins, receipts)
     specs = Specs(selected=report.specs.selected, model_checked=[])
     scores, pairs = _scored(path, report.app, twins.cases, specs, receipts)
-    table = verified_report.table(scores, [each.model_dump() for each in report.runs])
+    ended = list(_paired(receipts).values())
+    dumped = [each.model_dump() for each in report.runs]
+    table = verified_report.table(scores, twins.cases, ended, dumped)
     computed = json.loads(json.dumps([pairs, table]))
     if computed != [given.document["pairs"], given.document["table"]]:
         raise ValueError(f"{path}: pairs, table: not what its receipts give")
