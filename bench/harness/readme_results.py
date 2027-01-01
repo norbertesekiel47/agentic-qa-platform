@@ -7,7 +7,7 @@ browser, no model and no Git. A refusal is a ValueError that names a file or a k
 what was typed or held.
 
 Run: uv run python bench/harness/readme_results.py bench/results/NAME.json
-     [bench/results/NAME.json ...] [--root DIR]
+     [bench/results/NAME.json ...] [--write] [--root DIR]
 """
 
 import argparse
@@ -66,6 +66,13 @@ from results_table import (
     _table,
 )
 
+README: Final = "README.md"
+# The section stands between these two lines of README, and has neither.
+START: Final = (
+    "<!-- benchmark results: start. bench/harness/readme_results.py writes what is "
+    "between these two lines, and a test compares it with the files it names. -->"
+)
+END: Final = "<!-- benchmark results: end -->"
 COMMAND: Final = "uv run python bench/harness/readme_results.py"
 COMMITS: Final = "https://github.com/norbertesekiel47/agentic-qa-platform/commit"
 _COMMIT: Final = re.compile("[0-9a-f]{40}")
@@ -114,7 +121,9 @@ def section(root: Path, typed: Sequence[str]) -> str:
 def _test_file(root: Path, typed: str) -> File:
     named = _named_file(1, typed)
     if (named[2], named[3]) != ("test", None):
-        raise ValueError(f"{typed}: split: the first file has to be a test split's")
+        raise ValueError(
+            f"{typed}: split: the first file has to be a test split's, without an overlay"
+        )
     table = Path(typed).with_suffix(".md").as_posix()
     if (root / typed).is_file() and not (root / table).is_file():
         raise ValueError(f"{table}: no such file, and the section links to it")
@@ -367,7 +376,8 @@ def _starts(held: Any) -> str:
             "yes" if held["runs"][each["app"]]["start"] == each["number"] else "no",
             "none" if each["reason"] is None else _text(each["reason"]),
         )
-        for each in held["starts"]
+        # A dev file has none. Under this name, it is refused for that name.
+        for each in held["starts"] or ()
     ]
     header = ("App", "Run", "Started", "Commit", "In this section")
     return _table((*header, "Reason for running again"), rows)
@@ -411,6 +421,21 @@ def _configured(file: File) -> list[str]:
     return [*ran, link, _commands(*file.held["runs"].values())]
 
 
+def _parted(readme: str) -> tuple[str, str, str]:
+    """`readme` up to where the section starts, the section, and all that is after it."""
+    both = (START, END)
+    once = all(readme.count(each) == 1 for each in both)
+    apart = all(f"\n{each}\n" in f"\n{readme}\n" for each in both)
+    before, _, rest = readme.partition(f"{START}\n")
+    if not (once and apart and END in rest):
+        raise ValueError(
+            f"{README}: has to have each marker exactly once, on a line of its own, the "
+            "start before the end"
+        )
+    found, _, after = rest.partition(END)
+    return f"{before}{START}\n", found, f"{END}{after}"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Make README's results section from committed results files."
@@ -421,16 +446,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar=f"{FOLDER}/NAME.json",
         help="the test split's file, then any of a dev baseline and its ablations",
     )
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help=f"put it between the two markers in {README}, and don't print it",
+    )
     parser.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
     args = parser.parse_args(argv)
+    path = args.root / README
     try:
         text = section(args.root, args.files)
+        if args.write:
+            # As bytes, so that no line ending changes.
+            before, _, after = _parted(path.read_bytes().decode())
+            path.write_bytes(f"{before}{text}{after}".encode())
     except (ValueError, OSError) as error:
         # Any error but our own can quote what a file holds.
         shown = str(error) if type(error) is ValueError else type(error).__name__
         print(f"error: {shown}", file=sys.stderr)
         return 2
-    print(text, end="")
+    print(f"{path}\n" if args.write else text, end="")
     return 0
 
 

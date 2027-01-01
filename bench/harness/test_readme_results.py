@@ -13,8 +13,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from functools import reduce
 from io import StringIO
-from itertools import count
+from itertools import count, product
+from operator import getitem
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,13 @@ from test_run import FOUND
 
 FOLDER = "bench/results"
 COMMAND = "uv run python bench/harness/readme_results.py"
+START = (
+    "<!-- benchmark results: start. bench/harness/readme_results.py writes what is "
+    "between these two lines, and a test compares it with the files it names. -->"
+)
+END = "<!-- benchmark results: end -->"
+# Another line ending, a tab and no newline at the end, none of which may change.
+BEFORE, AFTER = "# Fake caf\u00e9\r\n\n\tbefore\n\n", "\n\nafter \r\nthe end"
 
 
 def two_apps() -> Any:
@@ -75,6 +84,11 @@ class SectionTestCase(unittest.TestCase):
         (self.root / place).write_text(text)
         (self.root / place).with_suffix(".md").write_text("fake-table\n")
         return place
+
+    def readme(self, text: str) -> Path:
+        path = self.root / "README.md"
+        path.write_bytes(text.encode())
+        return path
 
     def run_it(self, *argv: str) -> tuple[int, str]:
         shown = StringIO()
@@ -504,3 +518,284 @@ class WrittenTests(ResultsTestCase):
                 for each in found["misses"][key]
             ]
             self.assertIn(f"- **{title}:** {'; '.join(pairs) or 'None.'}", missed)
+
+
+class WriteTests(SectionTestCase):
+    def test_it_changes_what_is_between_the_markers_alone(self) -> None:
+        path = self.readme(f"{BEFORE}{START}\n{END}{AFTER}")
+        test, baseline, ablation = (
+            self.put(held) for held in (two_apps(), dev(), dev("tree-only"))
+        )
+        text = self.printed(test, baseline, ablation)
+        wanted = f"{BEFORE}{START}\n{text}{END}{AFTER}".encode()
+        for places in (
+            (baseline, ablation),
+            (baseline, ablation),
+            (ablation, baseline),
+        ):
+            code, shown = self.run_it(test, *places, "--write")
+            self.assertEqual((code, shown), (0, f"{path}\n"))
+            self.assertEqual(path.read_bytes(), wanted)
+        # What stood there goes, whatever it was.
+        self.readme(f"{BEFORE}{START}\nfake-old\n\ntext\n{END}{AFTER}")
+        self.assertEqual(self.run_it(test, baseline, ablation, "--write")[0], 0)
+        self.assertEqual(path.read_bytes(), wanted)
+
+    def test_a_readme_without_each_marker_once_in_order_is_refused(self) -> None:
+        place = self.put(two_apps())
+        said = (
+            "README.md: has to have each marker exactly once, on a line of its own, the "
+            "start before the end"
+        )
+        for name, lines in {
+            "none": ["fake-text"],
+            "the start alone": [START],
+            "the end alone": [END],
+            "the start twice": [START, START, END],
+            "the end twice": [START, END, END],
+            "both twice": [START, END, START, END],
+            "the wrong order": [END, START],
+            "in a line with more": [f"See {START}", END],
+            "one again in a line with more": [START, END, f"See {END}"],
+        }.items():
+            with self.subTest(name):
+                path = self.readme("\n".join(["# Fake", *lines, "after", ""]))
+                before = path.read_bytes()
+                self.assertEqual(self.run_it(place, "--write"), (2, f"error: {said}\n"))
+                self.assertEqual(path.read_bytes(), before)
+                # To print the section, README isn't asked.
+                self.printed(place)
+
+
+class RefusalTests(SectionTestCase):
+    """Each refusal in its own words, in both modes, with README as it was."""
+
+    def refuses(self, said: str, *places: str) -> None:
+        path = self.readme(f"{START}\nfake-old\n{END}\n")
+        before = path.read_bytes()
+        for mode in ((), ("--write",)):
+            self.assertEqual(self.run_it(*places, *mode), (2, f"error: {said}\n"))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_a_place_of_another_shape(self) -> None:
+        test, other = self.put(two_apps()), self.put(dev())
+        said = "not bench/results/NAME.json with a name that `write` gives"
+        for place, number in ((test, 1), (other, 2)):
+            name = Path(place).name
+            for typed in (
+                f"{FOLDER}/fake.json",
+                f"./{place}",
+                f"{FOLDER}/../results/{name}",
+                f"bench/other/{name}",
+                str(self.root / place),
+                place.replace(".json", ".md"),
+                f"{place}\n",
+                "",
+            ):
+                with self.subTest(typed, number=number):
+                    places = (typed,) if number == 1 else (test, typed)
+                    self.refuses(f"file {number}: {said}", *places)
+
+    def test_a_file_of_the_wrong_split_by_its_name(self) -> None:
+        test, baseline = self.put(two_apps()), self.put(dev())
+        overlaid = self.put(two_apps(), f"{NAME}-test-tree-only")
+        said = "split: the first file has to be a test split's, without an overlay"
+        for place in (baseline, self.put(dev("tree-only")), overlaid):
+            self.refuses(f"{place}: {said}", place, baseline)
+        said = "split: the table is of the dev split alone"
+        for place in (test, overlaid):
+            self.refuses(f"{place}: {said}", test, baseline, place)
+
+    def test_a_file_that_is_not_there(self) -> None:
+        test, other = self.put(two_apps()), self.put(dev())
+        said = "no such file, or not one to read"
+        (self.root / other).unlink()
+        self.refuses(f"{other}: {said}", test, other)
+        (self.root / other).mkdir()
+        self.refuses(f"{other}: {said}", test, other)
+        table = (self.root / test).with_suffix(".md")
+        table.unlink()
+        linked = f"{FOLDER}/{table.name}: no such file, and the section links to it"
+        self.refuses(linked, test, other)
+        (self.root / test).unlink()
+        self.refuses(f"{test}: {said}", test, other)
+
+    def test_a_file_that_is_no_results_file(self) -> None:
+        test, other = self.put(two_apps()), self.put(dev())
+        for place, held in ((test, two_apps()), (other, dev())):
+            without = deepcopy(held)
+            del without["figures"]["total"]["off_target"]
+            for name, wrong in {
+                "not JSON": "fake-text",
+                "nested too deep": "[" * 1_000_000,
+                "a list": [],
+                "another schema": held | {"schema_version": 2},
+                "a list for the runs": held | {"runs": []},
+                "a figure short": without,
+            }.items():
+                with self.subTest(name, place=place):
+                    self.put(wrong, Path(place).stem)
+                    self.refuses(f"{place}: not a results file", test, other)
+            self.put(held)
+        self.printed(test, other)
+
+    def test_a_list_or_an_object_where_one_value_is_printed(self) -> None:
+        """Put into a sentence, either would show as Python writes it, and `escaped`
+        leaves the strings in a list as they are."""
+        test, other = self.put(two_apps()), self.put(dev())
+        detected, timed = ("figures", "total", "detected"), "replay_time"
+        cost, flake = ("figures", "strict_replay_cost"), ("figures", "flake")
+        first = ("figures", timed, "specs", 0)
+        baseline = dev() | {"verified": {"measured": True, "tables": [judged()]}}
+        for place, held, paths in (
+            (
+                test,
+                two_apps(),
+                (
+                    *((*detected, key) for key in ("method", "count", "level")),
+                    ("figures", "by_app", "shop", "off_target", "count"),
+                    ("figures", "by_category", "visual", "detected", "reason"),
+                    *((*cost, key) for key in ("usd", "replays")),
+                    (*flake, "pooled", "assumption"),
+                    (*flake, "incidence", "method"),
+                    *((*flake, "broken", 0, key) for key in ("app", "spec")),
+                    *((*first, key) for key in ("app", "spec", "steps")),
+                    (*first, "cold", "seconds", "median"),
+                    (*first, "back_to_back", "outcomes", 2),
+                    ("manifest", "version"),
+                    ("apps", "missing"),
+                    *(("runs", "shop", "machine", key) for key in ("os", "chromium")),
+                    ("runs", "shop", "models", "healer", "model"),
+                    ("runs", "shop", "commands", 1),
+                    ("runs", "shop", "spent_usd"),
+                    ("flake_runs", "shop", "machine", "architecture"),
+                    ("flake_runs", "shop", "commands", 0),
+                    *(("starts", 0, key) for key in ("number", "started_at", "commit")),
+                    ("starts", 2, "reason"),
+                    *(("misses", "bugs_not_detected", 0, k) for k in ("case", "spec")),
+                    ("repeated", 0, "outcomes", 1),
+                    ("unanswered", 0, "spec"),
+                ),
+            ),
+            (
+                other,
+                baseline,
+                (
+                    ("runs", "shop", "commands", 0),
+                    ("runs", "shop", "perception"),
+                    ("verified", "tables", 0, "command"),
+                    ("verified", "tables", 0, "model", "model"),
+                ),
+            ),
+        ):
+            for path, wrong in product(paths, (["<z>"], {"<z>": "<z>"})):
+                with self.subTest(path, wrong=type(wrong).__name__):
+                    changed = deepcopy(held)
+                    *parents, last = path
+                    value = [[wrong]] if last == "missing" else wrong
+                    reduce(getitem, parents, changed)[last] = value
+                    self.put(changed, Path(place).stem)
+                    self.refuses(f"{place}: not a results file", test, other)
+            self.put(held)
+        self.printed(test, other)
+
+    def test_a_file_that_is_not_what_its_name_says(self) -> None:
+        test, other = self.put(two_apps()), self.put(dev())
+        said = "not the name that its contents give"
+        for place, held in ((test, two_apps()), (other, dev())):
+            for change in (
+                {"date": "2026-12-24"},
+                {"commit": "d" * 40},
+                {"split": "dev", "starts": None}
+                if place == test
+                else {"split": "test"},
+                {"overlay": dev("tree-only")["overlay"]},
+            ):
+                if "split" in change and place == other:
+                    change["starts"] = []
+                with self.subTest(place, change=[*change]):
+                    self.put(held | change, Path(place).stem)
+                    self.refuses(f"{place}: {said}", test, other)
+            self.put(held)
+
+    def test_a_run_whose_source_changed_and_a_commit_that_is_no_full_id(self) -> None:
+        test, other = self.put(two_apps()), self.put(dev())
+        said = "source_unchanged: false, so no commit has these numbers"
+        for place, held in ((test, two_apps()), (other, dev())):
+            moved = deepcopy(held)
+            moved["runs"]["shop"]["source_unchanged"] = False
+            self.put(moved)
+            self.refuses(f"{place}: {said}", test, other)
+            for commit in (COMMIT[:12], f"{COMMIT[:39]}`", f"{COMMIT}\n", COMMIT * 2):
+                with self.subTest(place, commit=commit):
+                    self.put(held | {"commit": commit})
+                    self.refuses(f"{place}: commit: not a full ID", test, other)
+            self.put(held)
+
+    def test_dev_files_that_one_table_cannot_hold(self) -> None:
+        test, baseline = self.put(two_apps()), self.put(dev())
+        ablation = self.put(dev("tree-only"))
+        said = "overlay: no file is the baseline, which has none"
+        self.refuses(said, test, ablation)
+        self.refuses(
+            f"{baseline}: overlay: that of {baseline} too", test, *[baseline] * 2
+        )
+        other = dev("tree-only") | {"commit": f"{COMMIT[:39]}d"}
+        self.put(other)
+        said = f"{ablation}: commit: not that of {baseline}"
+        self.refuses(said, test, ablation, baseline)
+
+    def test_the_test_file_and_the_dev_files_can_be_of_two_commits(self) -> None:
+        text = self.printed(
+            self.put(two_apps() | {"commit": "d" * 40}), self.put(dev())
+        )
+        for commit in ("d" * 40, COMMIT):
+            self.assertIn(f"made at commit [`{commit}`](", text)
+
+    def test_the_refusals_come_in_their_order(self) -> None:
+        """A command with every fault, which loses them one at a time."""
+        readme = self.readme("fake-text\n")
+        alone = f"{FOLDER}/{NAME}-dev-tree-only.json"
+        place = f"{FOLDER}/{NAME}-test.json"
+
+        def first(said: str, typed: str = place) -> None:
+            argv = (typed, alone, "--write")
+            self.assertEqual(self.run_it(*argv), (2, f"error: {said}\n"))
+            self.assertEqual(readme.read_text(), "fake-text\n")
+
+        place_of = "file 1: not bench/results/NAME.json with a name that `write` gives"
+        first(place_of, "fake.json")
+        split = "split: the first file has to be a test split's, without an overlay"
+        first(f"{alone}: {split}", alone)
+        first(f"{place}: no such file, or not one to read")
+        (self.root / place).write_text("fake-text")
+        table = place.replace(".json", ".md")
+        first(f"{table}: no such file, and the section links to it")
+        held = two_apps() | {"commit": COMMIT[:12], "date": "2026-12-24"}
+        held["runs"]["shop"]["source_unchanged"] = False
+        self.put("fake-text", Path(place).stem)
+        first(f"{place}: not a results file")
+        self.put(held, Path(place).stem)
+        first(f"{place}: not the name that its contents give")
+        self.put(held | {"date": "2026-12-23"})
+        said = "source_unchanged: false, so no commit has these numbers"
+        first(f"{place}: {said}")
+        self.put(two_apps() | {"commit": COMMIT[:12]})
+        first(f"{place}: commit: not a full ID")
+        self.put(two_apps())
+        first(f"{alone}: no such file, or not one to read")
+        self.put(dev("tree-only"))
+        first("overlay: no file is the baseline, which has none")
+        code, shown = self.run_it(place, "--write")
+        self.assertEqual(code, 2)
+        self.assertTrue(shown.startswith("error: README.md: has to have"), shown)
+
+    def test_an_error_that_is_not_our_own_shows_its_types_name_alone(self) -> None:
+        place = self.put(two_apps())
+        self.assertEqual(
+            self.run_it(place, "--write"), (2, "error: FileNotFoundError\n")
+        )
+        (self.root / "README.md").write_bytes(b"\xff fake")
+        self.assertEqual(
+            self.run_it(place, "--write"), (2, "error: UnicodeDecodeError\n")
+        )
