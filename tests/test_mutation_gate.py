@@ -336,7 +336,7 @@ def checkout(root: Path) -> Path:
     for path in (CORE, SCRIPT):
         (root / path).parent.mkdir(parents=True)
         (root / path).write_text("def f() -> int:\n    return 1\n")
-    (root / ".gitignore").write_text(".scratch/\nbin/\n")
+    (root / ".gitignore").write_text(".scratch/\n__pycache__/\nbin/\n")
     (root / ".github/shard-durations.json").write_text('{"test_core.py": 2.0}')
     (root / "bin").mkdir()
     (root / "bin/mutmut").write_text(FAKE_MUTMUT)
