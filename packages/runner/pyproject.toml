@@ -1,12 +1,20 @@
 [project]
-name = "aqa-runner"
+name = "aqa-platform-runner"
 version = "0.1.0"
 description = "The Agentic QA runner: run graph, tools, model router and browser session."
+readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = [
     "anthropic==1.9.0",
-    "aqa-core",
+    "aqa-platform-core",
     "h11==0.16.0",
     "langchain-anthropic==1.7.4",
     "langgraph==1.2.14",
@@ -17,6 +25,15 @@ dependencies = [
     "rapidocr==3.10.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/norbertesekiel47/agentic-qa-platform"
+Documentation = "https://github.com/norbertesekiel47/agentic-qa-platform#documentation"
+Issues = "https://github.com/norbertesekiel47/agentic-qa-platform/issues"
+
 [build-system]
 requires = ["uv_build>=0.11.15,<0.12"]
 build-backend = "uv_build"
+
+# The import name, which the distribution's name no longer gives (ADR-0036).
+[tool.uv.build-backend]
+module-name = "aqa_runner"

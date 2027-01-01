@@ -1,11 +1,29 @@
 [project]
-name = "aqa-core"
+name = "aqa-platform-core"
 version = "0.1.0"
 description = "Shared models for Agentic QA: spec, compiled script and verdicts."
-license = "Apache-2.0"
+readme = "README.md"
+# The MIT part is the vendored price map: LICENSE.litellm is its upstream's licence.
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE", "LICENSE.litellm"]
 requires-python = ">=3.14"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = ["pydantic==2.13.5", "pyyaml==6.0.3", "tzdata==2026.4"]
+
+[project.urls]
+Repository = "https://github.com/norbertesekiel47/agentic-qa-platform"
+Documentation = "https://github.com/norbertesekiel47/agentic-qa-platform#documentation"
+Issues = "https://github.com/norbertesekiel47/agentic-qa-platform/issues"
 
 [build-system]
 requires = ["uv_build>=0.11.15,<0.12"]
 build-backend = "uv_build"
+
+# The import name, which the distribution's name no longer gives (ADR-0036).
+[tool.uv.build-backend]
+module-name = "aqa_core"

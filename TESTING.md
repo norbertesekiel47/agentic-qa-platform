@@ -338,6 +338,8 @@ A change is mergeable only when every gate that runs passes. The jobs are in `.g
 | `pnpm lint` · `pnpm typecheck` · `vitest` · Playwright component/page tests | — | M7, with the dashboard, and its dependency audit |
 | Benchmark smoke (dev split) | — | M5, moved from M3 with the nightly dev-split run (ADR-0029's 2026-12-10 amendment); #366's T40, a keyless PR smoke, is optional. `aqa run` produces verdicts from M2 |
 
+**The release workflow isn't a gate.** `.github/workflows/release.yml` runs on a pushed `v*` tag only (ADR-0036's 2027-01-01 amendment), so its jobs never report on a pull request and must not become required checks: one would leave every pull request waiting. What it builds and how it is wired are tested before the merge, by `tests/test_release.py` in the `tests` shards: the build and a clean install, offline, for a release tag and a pre-release tag, and the workflow file's trigger, permissions, environments and order.
+
 The thresholds these gates hold, coverage included, are in [CONSTRAINTS.md](CONSTRAINTS.md).
 
 **Never** silence a check to go green: [CONSTRAINTS.md](CONSTRAINTS.md)'s Floor lists what that rules out, and a threshold moves only with the maintainer's approval.

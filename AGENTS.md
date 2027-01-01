@@ -43,7 +43,7 @@ tests/               Cross-package integration, isolation, fixtures (pages, inje
 docs/runbooks/       Operational runbooks
 ```
 
-The three `packages/` exist: uv workspace members with `src` layouts, imported as `aqa_core`, `aqa_runner` and `aqa_cli`. `bench/harness` is a member too (ADR-0027), and so is `spikes/hosted-chromium` (`aqa_hosted_chromium_spike`).
+The three `packages/` exist: uv workspace members with `src` layouts, imported as `aqa_core`, `aqa_runner` and `aqa_cli` and distributed as `aqa-platform-core`, `aqa-platform-runner` and `aqa-platform-cli` (ADR-0036). `bench/harness` is a member too (ADR-0027), and so is `spikes/hosted-chromium` (`aqa_hosted_chromium_spike`).
 
 ## 4. Commands
 
@@ -89,6 +89,14 @@ uv run coverage json -q -o - | jq .totals.percent_covered                      #
 .github/scripts/audit-lockfile.sh osv-scanner uv.lock bench/harness/checks-requirements.txt   # dependency audit: high or critical advisories, in each lockfile
 gitleaks git --no-banner --redact --verbose .                                  # secret scan: every commit
 fallow audit --base "$(git merge-base origin/main HEAD)" --format json --quiet --explain   # fallow: the branch's changes, as in its pull request
+
+# release.yml's steps (ADR-0036), not gates: a pushed v* tag runs them, and only the maintainer
+# pushes one. Never run the two publish lines by hand. The build line publishes nothing, so it
+# can be run with a tag of the pyproject files' version, such as v0.1.0rc1, for the variable.
+git merge-base --is-ancestor HEAD refs/remotes/origin/main                     # the tagged commit is on main
+python3 .github/scripts/build_release.py "$GITHUB_REF_NAME" dist               # build, check and install the three distributions
+uv publish --trusted-publishing always --publish-url https://test.pypi.org/legacy/ "dist/aqa_platform_$PART-"*   # one package to TestPyPI
+uv publish --trusted-publishing always "dist/aqa_platform_$PART-"*             # one package to PyPI, for a tag without rc
 
 # Narrower test runs, without --cov: the coverage floor holds for the whole suite only.
 uv run pytest tests/test_constraints.py                                        # one file: CONSTRAINTS.md's threshold checks

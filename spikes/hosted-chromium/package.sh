@@ -5,7 +5,8 @@
 #   - for microvm, also the zip Lambda builds its MicroVM image from,
 #     build/microvm-<commit>.zip next to this script.
 # The build context holds only what the trial installs: the workspace's
-# pyproject files, its lock, and the sources of the packages the trial needs.
+# pyproject files, its lock, and the sources of the packages the trial needs,
+# with the readme and the licence that their builds read.
 #
 # Usage: spikes/hosted-chromium/package.sh fargate|lambda|microvm
 set -euo pipefail
@@ -23,7 +24,8 @@ repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 cd "$repo"
 paths=(
   pyproject.toml uv.lock .python-version
-  packages/core packages/runner/pyproject.toml packages/runner/src
+  packages/core packages/runner/pyproject.toml packages/runner/README.md
+  packages/runner/LICENSE packages/runner/src
   packages/cli/pyproject.toml bench/harness/pyproject.toml
   spikes/hosted-chromium/pyproject.toml spikes/hosted-chromium/src
   spikes/hosted-chromium/Dockerfile

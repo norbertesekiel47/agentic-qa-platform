@@ -7,10 +7,10 @@ version = "0.1.0"
 requires-python = ">=3.14"
 dependencies = [
     "aqa-bench-harness",
-    "aqa-cli",
-    "aqa-core",
     "aqa-hosted-chromium-spike",
-    "aqa-runner",
+    "aqa-platform-cli",
+    "aqa-platform-core",
+    "aqa-platform-runner",
 ]
 
 [dependency-groups]
@@ -39,10 +39,10 @@ members = ["packages/*", "bench/harness", "spikes/hosted-chromium"]
 # Shared by every member (uv applies root sources workspace-wide).
 [tool.uv.sources]
 aqa-bench-harness = { workspace = true }
-aqa-cli = { workspace = true }
-aqa-core = { workspace = true }
 aqa-hosted-chromium-spike = { workspace = true }
-aqa-runner = { workspace = true }
+aqa-platform-cli = { workspace = true }
+aqa-platform-core = { workspace = true }
+aqa-platform-runner = { workspace = true }
 
 # The tool settings below point the tools at our code (ADR-0027). Their
 # thresholds mirror CONSTRAINTS.md, which owns them, and tests/test_constraints.py
