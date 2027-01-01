@@ -10,6 +10,7 @@ Run: uv run pytest bench/harness/test_readme_results.py
 
 import json
 import re
+import runpy
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -20,6 +21,7 @@ from itertools import count, product
 from operator import getitem
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import manifest
 import readme_results
@@ -496,6 +498,17 @@ class PrintTests(SectionTestCase):
         self.assertTrue(self.printed(*places).startswith("## Benchmark results\n"))
         self.assertEqual(files(), before)
         self.assertFalse((self.root / ".git").exists())
+
+    def test_the_file_itself_is_the_command(self) -> None:
+        script, shown = readme_results.__file__, StringIO()
+        with (
+            patch("sys.argv", [script, "fake.json"]),
+            redirect_stderr(shown),
+            self.assertRaises(SystemExit) as ended,
+        ):
+            runpy.run_path(script, run_name="__main__")
+        self.assertEqual(ended.exception.code, 2)
+        self.assertTrue(shown.getvalue().startswith("error: file 1: not "))
 
 
 class WrittenTests(ResultsTestCase):
