@@ -304,6 +304,14 @@ class TablesTests(VerifiedResultsTestCase):
         self.assertIn(
             "Nothing here is in a figure or an amount above.", section.split("###")[0]
         )
+        for said in (
+            "Only the model's own check counts here.",
+            "Another check that failed is shown in the run's row",
+            "counts nowhere: it makes no detection and no false alarm.",
+            "the bug isn't listed for still rules out an exact match.",
+            "the run is a miss with a bug on, and no false alarm on the clean app.",
+        ):
+            self.assertIn(said, section.split("###")[0])
         (_, first, second) = section.split("\n### ")
         self.assertIn("| Bugs detected | 1 of 2 (50.0%) | 9.5% to 90.5% | ", first)
         self.assertIn("| Bugs matched exactly | 1 of 2 (50.0%) | ", first)

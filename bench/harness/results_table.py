@@ -126,7 +126,7 @@ VERIFIED: Final = """## The verified tables
 
 A verified run replays an app's twins: copies of its specs, each with an expectation about how a page looks that a paid model judges. Each table is one run with one such model. Nothing here is in a figure or an amount above.
 
-Only the model's own check counts here. A bug counts as detected, and a run of the clean app as a false alarm, only when that check failed. Another check that failed is shown in the run's row in the results file and counts nowhere: it makes no detection and no false alarm. When the model gave no verdict, the run is a miss with a bug on, and no false alarm on the clean app."""
+Only the model's own check counts here. A bug counts as detected, and a run of the clean app as a false alarm, only when that check failed. Another check that failed is shown in the run's row in the results file and counts nowhere: it makes no detection and no false alarm. A failed check of something that the bug isn't listed for still rules out an exact match. When the model gave no verdict, the run is a miss with a bug on, and no false alarm on the clean app."""
 # Its rows, and the key of each one's figure. The first three are named as in *Results*.
 VERIFIED_FIGURES: Final = (
     *(

@@ -1,8 +1,9 @@
 """How a finished `aqa run` scores against its manifest row (TESTING.md §5).
 
 It is pure: run documents and step journals go in, and the records metrics.py
-computes the figures from come out. ADR-0015 has the definitions (its 2026-12-10 amendment, D3) and
-the rules that fill their gaps (its #259 amendment).
+computes the figures from come out. ADR-0015 has the definitions (its 2026-12-10 amendment, D3),
+the rules that fill their gaps (its #259 amendment) and how a run counts that a model
+checks (its #546 amendment).
 
 It sees only the runs it is given. It can't tell that a clean run, or a run of a
 spec that a case's manifest entry omits, was never passed, so running every spec
