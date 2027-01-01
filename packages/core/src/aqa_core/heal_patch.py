@@ -35,6 +35,17 @@ from aqa_core.project import SpecError, locator_levels
 from aqa_core.schema import StrictModel
 from aqa_core.text import SearchTimeoutError, any_has_pattern
 
+# What a heal that the spelling of a text check's claim ended says of it, in fixed
+# words the benchmark counts by (#261, #301): why a locator it wrote is refused, and
+# what it adds when it gave up after a pick that generation left without one.
+CLAIM_SPELLED: Final = (
+    "a heal finds no assertion's target by a string that spells its text check's claim"
+)
+CLAIM_DROPPED: Final = (
+    "a pick had no locator left once those that spell its text check's claim were "
+    "dropped, and they might not have found it alone either"
+)
+
 # The child-indexed pseudo-classes, typed or not (Selectors Level 4, §13.3
 # and §13.4, https://www.w3.org/TR/selectors-4/#child-index). They find an
 # element by its position among its siblings, which the locator grammar
@@ -111,12 +122,7 @@ def _spelling(strings: list[str], claims: Sequence[TextInTarget]) -> str | None:
             "a heal finds no assertion's target by a string where the search "
             "for its text check's pattern failed"
         )
-    if spelled:
-        return (
-            "a heal finds no assertion's target by a string that spells its "
-            "text check's claim"
-        )
-    return None
+    return CLAIM_SPELLED if spelled else None
 
 
 def _written(
