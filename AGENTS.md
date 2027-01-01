@@ -77,6 +77,7 @@ uv run mypy                                                                    #
 uv run mypy --platform linux                                                   # types: the same files, as Linux
 uv run mypy --strict --no-explicit-package-bases .claude/hooks bench/harness .github/scripts conftest.py   # types: scripts
 uv run pytest --cov                                                            # every test, and the coverage floor
+uv run python .github/scripts/check_test_first.py                              # each test-first module at 100% line and branch, on the coverage data of the run above or of the combined shards; CI's Linux data decides
 # CI runs the tests in shards and holds the floor on their combined data (ci.yml's tests and python
 # jobs). One shard as CI runs it, with SHARD set to its K/N, such as SHARD=2/8:
 uv run pytest --cov --cov-report= --cov-fail-under=0 --shard "$SHARD" --shard-record shard-record.json   # part of the suite: the floor waits for the combined data

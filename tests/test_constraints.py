@@ -9,17 +9,19 @@ import itertools
 import json
 import os
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 CONSTRAINTS = REPO / "CONSTRAINTS.md"
@@ -431,6 +433,176 @@ def test_shards_combined_below_the_floor_fail(tmp_path: Path) -> None:
 
     assert result.returncode == 2, result.stdout + result.stderr
     assert "Coverage failure" in result.stdout  # the floor failed it
+
+
+# --- coverage of each test-first module ------------------------------------------------
+
+# The script's MODULES maps TESTING.md §2's entries to files. It holds each file that
+# doesn't wait at 100%, on the coverage data of the directory it runs in.
+TEST_FIRST = REPO / ".github/scripts/check_test_first.py"
+MODULES = runpy.run_path(str(TEST_FIRST))["MODULES"]
+HELD: list[str] = [module.path for module in MODULES if not module.waits]
+ONE_IF = "def f(x: bool) -> int:\n    y = 0\n    if x:\n        y = 1\n    return y\n"
+
+
+def held_files(
+    root: Path, *, missed: Sequence[tuple[str, bool]] = (), without: str = ""
+) -> None:
+    """A file with one `if` at each held path under `root`, and two test files that
+    each take one side of every `if`, except the (path, side) pairs `missed`. There
+    is no file at the path `without`."""
+    there = [path for path in HELD if path != without]
+    for path in there:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(ONE_IF)
+    tests = root / "packages/demo/tests"
+    tests.mkdir(parents=True)
+    for side in (True, False):
+        taken = [path for path in there if (path, side) not in missed]
+        (tests / f"test_{side}.py").write_text(
+            f"import runpy\n\n\ndef test_{side}() -> None:\n"
+            f"    for path in {taken!r}:\n        runpy.run_path(path)['f']({side})\n"
+        )
+    # The config's other source directories: coverage warns when one is missing.
+    (root / "spikes").mkdir()
+    (root / ".claude/hooks").mkdir(parents=True)
+
+
+def check_test_first(root: Path) -> subprocess.CompletedProcess[str]:
+    """The check on `root`'s coverage data, with the repo's coverage config."""
+    config = str(REPO / "pyproject.toml")
+    return run([sys.executable, str(TEST_FIRST)], cwd=root, COVERAGE_RCFILE=config)
+
+
+measures = pytest.mark.parametrize(
+    "measure", [pytest_cov, combined_shards], ids=["one-run", "combined-shards"]
+)
+type Measure = Callable[[Path], subprocess.CompletedProcess[str]]
+
+
+def test_a_test_first_module_is_held_at_100() -> None:
+    # The check counts what never ran, so this is the one number it can hold.
+    assert threshold("Coverage, each test-first module") == 100
+
+
+@measures
+def test_test_first_modules_with_every_branch_taken_pass(
+    measure: Measure, tmp_path: Path
+) -> None:
+    held_files(tmp_path)
+    overall = measure(tmp_path)
+
+    result = check_test_first(tmp_path)
+
+    assert overall.returncode == 0, overall.stdout + overall.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    waiting = len(MODULES) - len(HELD)
+    assert f"{len(HELD)} held" in result.stdout
+    assert f"{waiting} waiting" in result.stdout
+
+
+@measures
+def test_a_branch_never_taken_fails_a_test_first_module_alone(
+    measure: Measure, tmp_path: Path
+) -> None:
+    short = HELD[5]
+    held_files(tmp_path, missed=[(short, False)])
+    overall = measure(tmp_path)
+
+    result = check_test_first(tmp_path)
+
+    # Above 99% in all, so the overall floor passes it.
+    assert overall.returncode == 0, overall.stdout + overall.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stderr == f"{short}: never run: 3->5\n"
+
+
+def test_the_test_first_check_names_every_line_and_branch_that_never_ran(
+    tmp_path: Path,
+) -> None:
+    first, last = HELD[0], HELD[-1]
+    held_files(tmp_path, missed=[(first, True), (last, False)])
+    pytest_cov(tmp_path)
+
+    result = check_test_first(tmp_path)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stderr == f"{first}: never run: 4, 3->4\n{last}: never run: 3->5\n"
+
+
+@pytest.mark.parametrize(
+    ("there", "problem"),
+    [(False, "no such file"), (True, "not in the coverage data")],
+    ids=["missing", "unmeasured"],
+)
+def test_a_held_path_without_coverage_fails_the_test_first_check(
+    tmp_path: Path, problem: str, *, there: bool
+) -> None:
+    path = HELD[5]
+    held_files(tmp_path, without=path)
+    overall = pytest_cov(tmp_path)
+    if there:
+        (tmp_path / path).write_text(ONE_IF)
+
+    result = check_test_first(tmp_path)
+
+    assert overall.returncode == 0, overall.stdout + overall.stderr
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stderr == f"{path}: {problem}\n"
+
+
+def test_no_coverage_data_fails_the_test_first_check(tmp_path: Path) -> None:
+    result = check_test_first(tmp_path)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "No data to report" in result.stderr
+
+
+def test_every_test_first_module_and_test_file_exists() -> None:
+    paths = [module.path for module in MODULES]
+    tests = [test for module in MODULES for test in module.tests]
+
+    assert len(set(paths)) == len(paths)
+    assert all(module.tests for module in MODULES)
+    assert all(Path(test).name.startswith("test_") for test in tests)
+    assert [each for each in (*paths, *tests) if not (REPO / each).is_file()] == []
+
+
+def test_the_test_first_map_is_testing_mds() -> None:
+    testing = (REPO / "TESTING.md").read_text()
+    scope = testing.split("\n## 2. ", 1)[1].split("\n## ", 1)[0]
+    entries = {entry for module in MODULES for entry in module.entries}
+    named = set(re.findall(r"`(bench/harness/\w+\.py)`", scope))
+
+    assert all(module.entries for module in MODULES)
+    assert sorted(entry for entry in entries if entry not in scope) == []
+    assert named, "TESTING.md §2 names no bench/harness module"
+    assert sorted(named - {module.path for module in MODULES}) == []
+
+
+def test_each_test_first_module_that_waits_is_planned_with_its_issue() -> None:
+    planned = CONSTRAINTS.read_text().split("\n## Planned\n", 1)[1]
+    rows = planned.split("\n## ", 1)[0].splitlines()
+
+    for module in MODULES:
+        if module.waits:
+            issue = re.match(r"#\d+(?=: \S)", module.waits)
+            assert issue, f"{module.path} waits for no issue: {module.waits}"
+            named = f"`{Path(module.path).name}`"
+            assert [row for row in rows if issue[0] in row and named in row], module
+
+
+def test_ci_checks_the_test_first_modules_on_the_combined_data() -> None:
+    workflow = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text())
+    python = workflow["jobs"]["python"]
+    commands = [step.get("run") for step in python["steps"]]
+    combine = commands.index("uv run coverage combine shards/*/.coverage")
+    check = commands.index("uv run python .github/scripts/check_test_first.py")
+
+    assert combine < check
+    assert "if" not in python["steps"][check]
+    assert "continue-on-error" not in python["steps"][check]
+    assert "continue-on-error" not in python
 
 
 # --- pytest strictness ---------------------------------------------------------------
