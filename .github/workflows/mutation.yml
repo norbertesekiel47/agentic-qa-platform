@@ -1,0 +1,196 @@
+# Mutation testing of the test-first modules (TESTING.md §8; ADR-0028's
+# 2027-01-01 amendment on #377). .github/scripts/mutation.py runs it and holds
+# CONSTRAINTS.md's floor.
+#
+# A full run takes many runner-hours, so it starts weekly, by hand, or when the
+# label `mutation-score` is added to a pull request that changes the gate. Other
+# pushes to such a pull request run `sample`, which holds no floor. None of these
+# jobs is a required check: most pull requests never start them.
+#
+# Runner, supply-chain and token notes: ci.yml's header (ADR-0019, ADR-0029). The
+# setup steps are its `tests` job's.
+
+name: mutation
+
+on:
+  schedule:
+    - cron: "23 1 * * 6"
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - .github/workflows/mutation.yml
+      - .github/scripts/mutation.py
+      - .github/scripts/check_test_first.py
+
+permissions:
+  contents: read
+
+# A push cancels the sample of an earlier one. A full run has a group of its own,
+# by its label, and nothing cancels it.
+concurrency:
+  group: mutation-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
+
+jobs:
+  # That mutants are really judged here: in a package, in a harness script, and
+  # with a browser. strict_replay.py's crashed mutmut on a Mac.
+  sample:
+    name: sample ${{ matrix.module }} ${{ matrix.shard }}
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - module: packages/core/src/aqa_core/text.py
+            shard: 1/1
+          - module: bench/harness/metrics.py
+            shard: 1/1
+          - module: packages/runner/src/aqa_runner/replays.py
+            shard: 1/1
+          - module: packages/runner/src/aqa_runner/strict_replay.py
+            shard: 1/10
+    env:
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      # The branch's own commit, not the merge commit GitHub makes: a score
+      # belongs to a commit that stays.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Install uv (checksum-verified)
+        # Scoped to this step: uv reads its settings from UV_* variables.
+        env:
+          UV_VERSION: 0.11.15
+          UV_SHA256: b03e572f010bea94a4a52d42671ba72981e12894f71576181a1d26ff68546da7
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $RUNNER_TEMP/uv.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/uv-bin"
+          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv-bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+      - name: Install the workspace from uv.lock
+        run: uv sync --locked
+      - name: Skip the nearest package mirror when it is slow
+        run: sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }
+      - name: Install Playwright's headless shell
+        timeout-minutes: 3
+        run: uv run playwright install --with-deps --only-shell chromium
+      - name: Record the runner's AppArmor setting for user namespaces
+        run: sysctl kernel.apparmor_restrict_unprivileged_userns
+      - name: Allow unprivileged user namespaces (ADR-0026)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Mutants of one module
+        env:
+          MODULE: ${{ matrix.module }}
+          SHARD: ${{ matrix.shard }}
+        run: uv run python .github/scripts/mutation.py --module "$MODULE" --shard "$SHARD"
+
+  shards:
+    name: shards ${{ matrix.shard }}/${{ strategy.job-total }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'mutation-score'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 350
+    strategy:
+      # Every shard runs to the end, so a run names every module it can't measure.
+      fail-fast: false
+      # GitHub runs 20 jobs at once for this account, and a pull request needs 13.
+      max-parallel: 6
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    env:
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Install uv (checksum-verified)
+        # Scoped to this step: uv reads its settings from UV_* variables.
+        env:
+          UV_VERSION: 0.11.15
+          UV_SHA256: b03e572f010bea94a4a52d42671ba72981e12894f71576181a1d26ff68546da7
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $RUNNER_TEMP/uv.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/uv-bin"
+          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv-bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+      - name: Install the workspace from uv.lock
+        run: uv sync --locked
+      - name: Skip the nearest package mirror when it is slow
+        run: sudo apt-cache gencaches && sudo timeout 10 apt-get install -y --download-only fonts-wqy-zenhei || { echo '::warning::nearest package mirror slow or failing, skipped'; sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt; }
+      - name: Install Playwright's headless shell
+        timeout-minutes: 3
+        run: uv run playwright install --with-deps --only-shell chromium
+      - name: Record the runner's AppArmor setting for user namespaces
+        run: sysctl kernel.apparmor_restrict_unprivileged_userns
+      - name: Allow unprivileged user namespaces (ADR-0026)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Its limit is under the job's, so a shard that runs out of time still
+      # uploads what it measured.
+      - name: Mutants of every module, one shard
+        timeout-minutes: 330
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: uv run python .github/scripts/mutation.py --shard "$SHARD"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutation-${{ matrix.shard }}
+          path: .scratch/mutation/records
+          include-hidden-files: true
+          if-no-files-found: error
+          # A re-run of the job replaces its earlier upload.
+          overwrite: true
+
+  score:
+    name: score
+    needs: shards
+    # A failed shard still has a record, and the score names what it lacks.
+    if: ${{ !cancelled() && needs.shards.result != 'skipped' }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    env:
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+      - name: Install uv (checksum-verified)
+        # Scoped to this step: uv reads its settings from UV_* variables.
+        env:
+          UV_VERSION: 0.11.15
+          UV_SHA256: b03e572f010bea94a4a52d42671ba72981e12894f71576181a1d26ff68546da7
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/uv.tar.gz" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $RUNNER_TEMP/uv.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/uv-bin"
+          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP/uv-bin" --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+          echo "$RUNNER_TEMP/uv-bin" >> "$GITHUB_PATH"
+      - name: Install the workspace from uv.lock
+        run: uv sync --locked
+      - name: Download the shards' records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-*
+          path: .scratch/mutation/records
+      - name: Mutation score and its floor (CONSTRAINTS.md)
+        run: uv run python .github/scripts/mutation.py --score
