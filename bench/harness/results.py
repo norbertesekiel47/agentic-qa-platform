@@ -990,8 +990,9 @@ def _repeated_figures(runs: Sequence[FlakeRun]) -> Json:
     """The figures of the repeated replays: flake over every app's specs together, and
     each designated spec's times apart. `$0` is what the watch saw in each replay."""
     found = metrics.flake([each for run in runs for each in run.replays])
+    by_app = {run.report.app: run.report for run in runs}
     flaky = [
-        {"app": run.report.app, "spec": spec}
+        _own_count(run.report, spec)
         for run in runs
         for spec in run.figures["flake"]["flaky"]
     ]
@@ -1001,7 +1002,7 @@ def _repeated_figures(runs: Sequence[FlakeRun]) -> Json:
             "pooled": _figure(found.pooled, NO_SPEC_PASSED),
             "incidence": _figure(found.incidence, NO_SPEC_PASSED),
             "broken": [
-                {"app": each.app, "spec": each.spec_id} for each in found.broken
+                _own_count(by_app[each.app], each.spec_id) for each in found.broken
             ],
             "flaky": flaky,
         },
@@ -1021,6 +1022,24 @@ def _repeated_figures(runs: Sequence[FlakeRun]) -> Json:
             "clients_built": 0,
             "replays": sum(len(run.report.runs) for run in runs),
         },
+    }
+
+
+def _own_count(report: FlakeReport, spec: str) -> Json:
+    """One spec's replays in the flake pass, and how each ended, in round order, which
+    is the receipts' (`flake_report.figures` refuses any other). No timing sample is in
+    it."""
+    outcomes = [
+        each.outcome
+        for each in report.runs
+        if (each.kind, each.spec) == ("flake", spec)
+    ]
+    return {
+        "app": report.app,
+        "spec": spec,
+        "replays": len(outcomes),
+        "passed": outcomes.count("passed"),
+        "outcomes": outcomes,
     }
 
 

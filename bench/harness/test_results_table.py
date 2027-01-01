@@ -605,6 +605,17 @@ def samples(*outcomes: str) -> dict[str, Any]:
     }
 
 
+def listed(spec: str, *outcomes: str) -> dict[str, Any]:
+    """One spec that never passed, or that both passed and failed."""
+    return {
+        "app": "shop",
+        "spec": spec,
+        "replays": len(outcomes),
+        "passed": outcomes.count("passed"),
+        "outcomes": list(outcomes),
+    }
+
+
 def repeated() -> Any:
     """`document`, with what flake reports fill in."""
     found = document()
@@ -617,8 +628,14 @@ def repeated() -> Any:
             "measured": True,
             "pooled": pooled,
             "incidence": upper(1, 3, 0.8647),
-            "broken": [{"app": "shop", "spec": "gamma"}],
-            "flaky": [{"app": "shop", "spec": "alpha"}],
+            "broken": [listed("gamma", *("inconclusive",) * 20)],
+            "flaky": [
+                listed(
+                    "alpha",
+                    *("passed", "unreachable", "inconclusive", "unreachable"),
+                    *("passed",) * 16,
+                )
+            ],
         },
         "replay_time": {
             "measured": True,
@@ -659,10 +676,10 @@ A flake run replays an app's specs over and over on the clean app. An unreliable
 ### Specs that never passed
 Each has a broken script, not an unreliable one, and is in neither rate above.
 
-- shop: gamma
+- shop: gamma: 20 of 20 replays didn't pass (20 inconclusive)
 
 ### Specs that both passed and failed
-- shop: alpha
+- shop: alpha: 3 of 20 replays didn't pass (2 unreachable, 1 inconclusive)
 
 ### Replay times
 | App | Spec | Steps | Replay | Passed | Time | Wider time | Samples that didn't pass |
@@ -709,6 +726,22 @@ class RepeatedTests(unittest.TestCase):
         self.assertEqual((WHOLE.count(today), WHOLE.count(after)), (1, 1))
         expected = WHOLE.replace(today, REPEATED_ROWS)
         self.assertEqual(render(repeated()), expected.replace(after, REPLAYS + after))
+
+    def test_each_listed_spec_counts_its_endings_as_they_first_came(self) -> None:
+        found = repeated()
+        ends = ("no_sandbox", "unreachable", "unreachable")
+        found["figures"]["flake"] |= {
+            "broken": [listed("gamma", *ends), listed("delta", "unreachable")],
+            "flaky": [listed("alpha", "passed", *ends, "passed")],
+        }
+        text = render(found)
+        told = "replays didn't pass (1 no_sandbox, 2 unreachable)\n"
+        self.assertIn(
+            f"- shop: gamma: 3 of 3 {told}"
+            "- shop: delta: 1 of 1 replays didn't pass (1 unreachable)\n",
+            text,
+        )
+        self.assertIn(f"- shop: alpha: 3 of 5 {told}", text)
 
     def test_a_list_with_no_spec_says_none(self) -> None:
         found = repeated()

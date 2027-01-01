@@ -10,7 +10,7 @@ import asyncio
 import json
 import shutil
 import unittest
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from io import StringIO
@@ -738,8 +738,67 @@ def failing(spec: str, rounds: Iterable[int]) -> dict[tuple[str, int, str], Ende
     return {("flake", n, spec): Ended("inconclusive") for n in rounds}
 
 
+def counted(app: str, spec: str, passed: Sequence[bool]) -> dict[str, object]:
+    """What a file lists of a spec whose replays `failing` ended."""
+    return {
+        "app": app,
+        "spec": spec,
+        "replays": len(passed),
+        "passed": passed.count(True),
+        "outcomes": ["passed" if each else "inconclusive" for each in passed],
+    }
+
+
 class FlakeFigureTests(ResultsTestCase):
     """What `write --flake` fills in (#454)."""
+
+    def test_a_listed_spec_has_its_own_count_from_the_flake_pass_alone(self) -> None:
+        """Timing samples of both specs end otherwise, and are in neither count (#549)."""
+        ends = {
+            ("flake", 3, "alpha"): Ended("unreachable"),
+            ("flake", 9, "alpha"): Ended("inconclusive"),
+            ("cold", 2, "alpha"): Ended("egress_blocked"),
+            ("back_to_back", 5, "alpha"): Ended("unreachable"),
+        }
+        theirs = failing("beta", range(1, 21))
+        theirs["flake", 20, "beta"] = Ended("unreachable")
+        theirs["cold", 1, "beta"] = Ended("egress_blocked")
+        flakes = self.flaked("conduit", ends), self.flaked("shop", theirs)
+        found = self.written(self.finish(), self.finish("shop"), flakes=flakes)
+        flake = found["figures"]["flake"]
+        good = ["passed"]
+        self.assertEqual(
+            flake["flaky"],
+            [
+                {
+                    "app": "conduit",
+                    "spec": "alpha",
+                    "replays": 20,
+                    "passed": 18,
+                    "outcomes": [
+                        *(*good * 2, "unreachable"),
+                        *(*good * 5, "inconclusive"),
+                        *good * 11,
+                    ],
+                }
+            ],
+        )
+        self.assertEqual(
+            flake["broken"],
+            [
+                {
+                    "app": "shop",
+                    "spec": "beta",
+                    "replays": 20,
+                    "passed": 0,
+                    "outcomes": [*["inconclusive"] * 19, "unreachable"],
+                }
+            ],
+        )
+        rates = [flake[name] for name in ("pooled", "incidence")]
+        self.assertEqual(
+            [(each["count"], each["total"]) for each in rates], [(2, 60), (1, 3)]
+        )
 
     def test_both_apps_reports_give_one_set_of_figures(self) -> None:
         """`alpha` is flaky in one app alone, and `beta` never passes in the other."""
@@ -769,8 +828,8 @@ class FlakeFigureTests(ResultsTestCase):
                 "measured": True,
                 "pooled": {"measured": True} | vars(together.pooled),
                 "incidence": {"measured": True} | vars(together.incidence),
-                "broken": [{"app": "shop", "spec": "beta"}],
-                "flaky": [{"app": "conduit", "spec": "alpha"}],
+                "broken": [counted("shop", "beta", (False,) * 20)],
+                "flaky": [counted("conduit", "alpha", flaky)],
             },
         )
 
@@ -828,9 +887,10 @@ class FlakeFigureTests(ResultsTestCase):
         self.assertEqual((code, table.read_bytes()), (0, first), shown)
 
         text = first.decode()
-        for name in ("broken", "flaky"):
-            ((app, spec),) = (each.values() for each in figures["flake"][name])
-            self.assertIn(f"\n- {app}: {spec}\n", text)
+        for name, lost in (("broken", 20), ("flaky", 2)):
+            (each,) = figures["flake"][name]
+            count = f"{lost} of 20 replays didn't pass ({lost} inconclusive)"
+            self.assertIn(f"\n- {each['app']}: {each['spec']}: {count}\n", text)
         for name in ("pooled", "incidence"):
             rate = figures["flake"][name]
             shown = f"{rate['count']} of {rate['total']} ({rate['point']:.1%})"
@@ -869,7 +929,7 @@ class FlakeFigureTests(ResultsTestCase):
             )
         self.assertEqual(
             found["flake"]["broken"],
-            [{"app": "conduit", "spec": spec} for spec in ("alpha", "beta")],
+            [counted("conduit", spec, (False,) * 20) for spec in ("alpha", "beta")],
         )
         self.assertEqual(
             (found["flake"]["measured"], found["flake"]["flaky"]), (True, [])
