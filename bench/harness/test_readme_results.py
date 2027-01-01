@@ -9,6 +9,7 @@ Run: uv run pytest bench/harness/test_readme_results.py
 """
 
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -905,3 +906,98 @@ class CheckTests(SectionTestCase):
                     text = text.replace(marker, "")
                 self.readme(text)
                 self.fails(MARKED)
+
+
+TYPED = f"[x](y)|\n`<z>`{END}"
+# What has to keep its shape in a file that `table` takes, or for all files of one table.
+KEPT = {"date", "split", "commit", "app", "why", "hash", "manifest", "given"}
+
+
+class EscapeTests(SectionTestCase):
+    """A link, a tag, a table cell, a line and the end marker, in every string."""
+
+    def planted(self, held: Any) -> dict[str, tuple[str, str]]:
+        """Put `TYPED`, each time with a number of its own, in place of every string in
+        `held` whose key isn't one of `KEPT`. For each, its first and its last key."""
+        placed: dict[str, tuple[str, str]] = {}
+
+        def change(found: Any, *path: str) -> Any:
+            if isinstance(found, dict):
+                return {key: change(each, *path, key) for key, each in found.items()}
+            if isinstance(found, list):
+                return [change(each, *path) for each in found]
+            if not isinstance(found, str) or path[-1] in KEPT:
+                return found
+            typed = f"#{len(placed)} {TYPED}"
+            placed[typed] = path[0], path[-1]
+            return typed
+
+        held |= change(held)
+        return placed
+
+    def rename(self, held: Any, old: str) -> str:
+        """Give the key `old` of an object `TYPED` for a name."""
+        new = f"{old} {TYPED}"
+        held[new] = held.pop(old)
+        return new
+
+    def test_no_string_of_a_file_breaks_out(self) -> None:
+        held, baseline, ablation = two_apps(), dev(), dev("tree-only")
+        baseline["verified"] = {"measured": True, "tables": [judged(app=TYPED)]}
+        for each in (held, baseline, ablation):
+            model = each["runs"]["shop"]["models"]["healer"]
+            model |= {"effort": "low", "fallback": "fake-model"}
+        held["apps"]["missing"] = ["fake-app"]
+        cold = held["figures"]["replay_time"]["specs"][0]["cold"]
+        cold["seconds"] = unmeasured("fake-reason")
+        ours, theirs = self.planted(held), self.planted(baseline)
+        # The name has to be the file's, and the apps those of the baseline.
+        name = ablation["overlay"].pop("name")
+        self.planted(ablation)
+        ablation["overlay"]["name"] = name
+        for each in (baseline, ablation):
+            each["apps"]["missing"] = [f"missing {TYPED}"]
+        names = [
+            self.rename(held["figures"]["by_category"], "visual"),
+            self.rename(held["runs"]["shop"]["models"], "healer"),
+            self.rename(ablation["overlay"]["values"], "heal.perception"),
+            f"missing {TYPED}",
+        ]
+        by_app = (held["runs"], held["flake_runs"], held["figures"]["by_app"])
+        names.extend(self.rename(part, "shop") for part in by_app)
+        for each in held["starts"][1:]:
+            each["app"] = names[-1]
+        places = [self.put(each) for each in (held, baseline, ablation)]
+        text = self.printed(*places)
+
+        for typed in names:
+            self.assertIn(escaped(typed), text)
+        # These are in the file's own Markdown, or in its JSON alone.
+        self.assertEqual(
+            {path for typed, path in ours.items() if escaped(typed) not in text},
+            {
+                *(("misses", key) for key in ("verdict", "outcome", "invariants")),
+                *(("model_checked", key) for key in ("case", "spec")),
+                *(("runs", key) for key in ("ended_at", "perception", "price_map")),
+                ("flake_runs", "ended_at"),
+                ("verified", "reason"),
+            },
+        )
+        self.assertLessEqual(
+            {
+                *(("runs", key) for key in ("commands", "perception", "model")),
+                *(("figures", key) for key in ("method", "median", "level")),
+                *(("verified", key) for key in ("command", "model", "cost_usd")),
+                ("verified", "notes"),
+            },
+            {path for typed, path in theirs.items() if escaped(typed) in text},
+        )
+        bare = re.sub(r"\\[!-/:-@\[-`{-~]", "", text)
+        for part in ("[x", "x]", "(y", ")|", "`<", "<z", "z>", "<!", "-->", END):
+            self.assertNotIn(part, bare)
+
+        path = self.readme(f"{BEFORE}{START}\n{END}{AFTER}")
+        self.assertEqual(self.run_it(*places, "--write"), (0, f"{path}\n"))
+        written = path.read_bytes().decode()
+        self.assertEqual((written.count(START), written.count(END)), (1, 1))
+        readme_results.check(self.root)
