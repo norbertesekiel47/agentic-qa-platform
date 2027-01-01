@@ -85,7 +85,7 @@ The 2026-09-28 amendment's spec-file checks now read each spec through `aqa_core
 
 ## Amendment (2026-12-10): a roster first, a content hash over the test split's cases, and a `--split test` guard (#366, D2)
 
-This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). #378 has since committed the roster with its seeded splits (`bench/roster.v1.json`; bench/README.md, *The split draw*). #374 has since built the `--split test` guard. #389 has since frozen the benchmark and committed the content hash (the 2026-12-29 amendment on the freeze).
+This settles who assigns the new cases' splits, what the freeze covers, and how "the test split runs once" is enforced. It shapes the roster (#378), the freeze (#389) and the results files' guard (#374). #378 has since committed the roster with its seeded splits (`bench/roster.v1.json`; bench/README.md, *The split draw*). #374 has since built the `--split test` guard. #389 has since frozen the benchmark and committed the content hash (the 2027-01-01 amendment).
 
 - **Assignment options** (#366):
   - (a) Roadmap-literal: authors set each case's split as they plant, and one freeze PR checks the counts.
@@ -101,7 +101,7 @@ This settles who assigns the new cases' splits, what the freeze covers, and how 
   - #374's runner refuses `--split test` except from a clean commit whose freeze hashes match, and only once per manifest version; a rerun needs a stated reason, which the results file records.
   - The leakage note above is part of the choice.
 - **Why** (#366): it removes the author's choice of which cases land in the test split, and makes any edit after the freeze visible.
-- **Consequences.** The content hash, which #389 committed on 2026-12-29, widens, without editing it, this ADR's 2026-09-28 Decision "Split freeze: the split assignment only": the split hash stays as it is, and the content hash sits beside it. TESTING.md §5 says how M3 assigns and freezes the split.
+- **Consequences.** The content hash, which #389 committed with the freeze, widens, without editing it, this ADR's 2026-09-28 Decision "Split freeze: the split assignment only": the split hash stays as it is, and the content hash sits beside it. TESTING.md §5 says how M3 assigns and freezes the split.
 
 ## Amendment (2026-12-10): factory builders may run the bench stacks once #368 lands (#366, D11)
 
@@ -459,9 +459,58 @@ The 2026-12-23 amendment on twins (#381) lists who applies its rule, and ends wi
 
 Its command, `bench/harness/verified.py`, now enforces the rule. It refuses to start, and names the IDs, unless the roster's twins are exactly the app's `visual: model` specs, the manifest and the roster pair the same cases and twins, and each of those cases is a dev bug whose row on the twin is `expectation_violated`. A test holds the committed manifest and roster to the same check.
 
-## Amendment (2026-12-29): the benchmark is frozen at a commit on `main`, and what a later change needs (#389)
+## Amendment (2026-12-29): a test run states the content hash (#540)
 
-The 2026-12-10 amendment (D2) asks #389 for the freeze and leaves two questions open: which commit the record names, and what someone has to do who changes a frozen file afterwards. The benchmark is frozen at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`. TESTING.md §5 has the record, and bench/README.md's *The freeze* has the two checks that `main` still has the frozen files.
+The test split runs once for each app, and a run counts from its start record, which is written before anything runs. So a start by accident counts too.
+
+Two missing files stop one today: the content hash, which #389 commits, and the compiled scripts, which #390 and #391 commit. After those, a full dev command with `dev` changed to `test` would pass the guard on an app's first run, because no refusal asks for anything that such a command doesn't have.
+
+**Chosen:** `run.py --split test` needs `--content-hash`, the first 12 to 64 characters of the hash in `bench/manifest.v1.content.sha256`. A resume needs it too, and `--split dev` refuses it. The value names what is run, nobody types it by habit, and it changes when a test case does. It guards against a slip. It is no secret, and it is published with the command line.
+
+**Turned down:**
+- a plain flag, such as `--yes`: it is typed by habit and names nothing;
+- a question at the terminal: a command without a terminal can't answer it, and the published line wouldn't show the answer;
+- an environment variable: it stays set for the next command, and it isn't in the published line;
+- the split hash: it stays the same when a test case's spec or check changes.
+
+### Where it stands in the guard's order
+
+- **Its form comes last among the options of refusal 3,** before the tree is read. So whoever slipped reads what the option is for, and not that the tree is dirty.
+- **Its value comes right after refusal 8.** Only then is the committed hash known to be there, unhidden and right.
+  - Turned down: comparing it with the file before refusals 6 and 8. The file can still be missing, uncommitted or stale then, so a match would say nothing.
+- **Both have one message.** It says what the option is for and where the value stands. It shows neither the hash nor what was typed, and no command that could be pasted.
+- **`starts.guard` takes the value as a required argument,** so no caller can leave it out.
+
+**It isn't in the plan.** The plan has the whole hash already (`freeze`), and a resume that typed another length would look like another run. It shows only in the command line, which is kept as typed.
+
+### The other commands
+
+None of these can reach a test case, so none has the option. Each test in the table failed on a fault planted in a copy on 2026-12-29: a flag switched on in the flake run, and for the others the check in the second column taken out.
+
+| Command | Why it can't reach a test case | The test |
+|---|---|---|
+| `pilot.py` | It keeps the app's dev cases only, no option names a case, and a patch has to be for one of those cases | `test_pilot.py`, `test_runs_clean_repeats_then_each_dev_flag_serially` |
+| `flake.py` | It switches to the clean app only | `test_flake.py`, `test_no_flag_is_switched_on_and_no_file_names_a_split_or_a_case` |
+| `verified.py` | Its cases come from the dev split, and a twin under a test case is refused | `test_verified.py`, `test_a_test_split_case_and_a_benign_one_are_refused_though_both_agree` |
+| An overlay | `overlays.laid` refuses any split but dev | `test_overlays.py`, `test_the_function_that_lays_one_refuses_any_split_but_dev` |
+
+`toggle.py` does switch test cases on, for its checks. No agent runs there and no start record is written, so that isn't a run of the test split.
+
+### What it doesn't stop
+
+- A test command that is copied whole, from the shell's history or from a published file. There the start record stops a second run.
+- A script that reads the file and fills the value in.
+- `flags.py set` with a test case, followed by an `aqa run` that is typed by hand.
+
+**State on 2026-12-29:** the hash file isn't committed yet (#389), so no value can pass. One that looks right gets refusal 6.
+
+**Who chose:** the factory, on 2026-12-29. The maintainer hasn't reviewed it.
+
+**Consequences.** The refusals keep their numbers. The plan, the start record, the reports and the exit codes don't change. *Cost impact:* none.
+
+## Amendment (2027-01-01): the benchmark is frozen at a commit on `main`, and what a later change needs (#389)
+
+The 2026-12-10 amendment (D2) asks #389 for the freeze and leaves two questions open: which commit the record names, and what someone has to do who changes a frozen file afterwards. The benchmark is frozen at `08e15ca684272ec38be7aeb4307d15664b7ce4d0`. TESTING.md §5 has the record, and bench/README.md's *The freeze* has the two checks that `main` still has the frozen files.
 
 ### Which commit is named
 
@@ -471,6 +520,14 @@ A commit can't hold its own SHA. A pull request lands by rebase or squash here, 
 - Turned down:
   - a second pull request that only records the first one's SHA. It gains nothing, and in between there would be a hash with no record;
   - the head of #389's own pull request. `main` has no such commit afterwards.
+
+### The toggle runs were made at an earlier commit
+
+#389 asks for toggle runs from the freeze commit. They were started at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`, which was meant to be it. #544 then corrected 14 specs and one row of Conduit's `config.yaml`, and its commit became the freeze commit.
+
+- **Chosen: the runs stand for the freeze commit.** Between the two commits, *The freeze*'s comparison prints those 15 files and no other. A toggle run can't see them: no image copies anything from `qa/`, and no check reads it. `toggle.py` only refuses to start when the manifest names an expectation that a spec doesn't have, or when a spec or the config doesn't parse.
+- Turned down: all six calls again from the freeze commit. They would run the same images and the same checks, for hours.
+- A later change gets no such exception. The steps below hold for a spec too.
 
 ### What a later change needs
 
@@ -489,7 +546,7 @@ The freeze commit stays the one above, so that one comparison always shows every
 
 ### What still stops `--split test`
 
-This is the state on 2026-12-29. The content hash was the last thing that `starts.py` refused for, and it is committed now. Two things still stop a run before any record is written:
+This is the state on 2027-01-01. The content hash was the last thing that `starts.py` refused for, and it is committed now. Two things still stop a run before any record is written:
 
 - **The missing scripts,** until #390 and #391 commit them. 8 of Conduit's 13 specs and all 17 of Medusa's have none, and `run.py` reads every script of the app before it writes the start record.
 - **`--content-hash`** (#540), before and after that. `--split test` needs it, a resume too: at least the first 12 characters of the hash in `bench/manifest.v1.content.sha256`. No dev command takes it, so a dev command with `dev` changed to `test` is refused.
@@ -498,8 +555,8 @@ What is left beyond these is what a person types for a dev run too: the key, `--
 
 ### Who chose
 
-- **The maintainer** was asked about the 80 cases and 24 counting rules of the one-page review, and answered on 2026-12-29: "I read it, freeze" ([the comment on #389](https://github.com/norbertesekiel47/agentic-qa-platform/issues/389#issuecomment-8211926307)). With this answer the page's counting rules were read and accepted, which are how a figure is counted in ADR-0015's amendments up to 2026-12-24. Later rules, and everything else in ADR-0015, weren't on the page.
-- **The factory** chose everything in this amendment on 2026-12-29. Its spec writer proposed it and its orchestrator accepted it. The maintainer is told of the rule for later changes, and hasn't reviewed any of this, nor #389's pull request, its toggle runs or its search for receipts.
+- **The maintainer** was asked about the 80 cases and 24 counting rules of the one-page review, and answered on 2026-12-29: "I read it, freeze" ([the comment on #389](https://github.com/norbertesekiel47/agentic-qa-platform/issues/389#issuecomment-8211926307)). With this answer the page's counting rules were read and accepted, which are how a figure is counted in ADR-0015's amendments up to 2026-12-24. Later rules, and everything else in ADR-0015, weren't on the page. Nor were the 14 reworded specs: #544 came after this answer, which doesn't cover it (ADR-0015's #544 amendment, *The maintainer*).
+- **The factory** chose everything in this amendment. Its spec writer proposed the kind of commit that is named and the steps for a later change, and its orchestrator accepted them on 2026-12-29. On 2027-01-01 the orchestrator chose #544's commit for the freeze, and that the earlier toggle runs stand for it. The maintainer is told of the rule for later changes, and hasn't reviewed any of this, nor #389's pull request, its toggle runs or its search for receipts.
 
 **Consequences.**
 - An update of the checks image's packages, a security fix included, fails the content hash's test until the five steps are done. So does a spec that #390 or #391 has to reword, if a test case names it.

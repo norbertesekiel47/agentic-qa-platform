@@ -37,7 +37,7 @@ uv run python bench/harness/toggle.py <app> --case <case-id>   # switch on only 
 uv run python bench/harness/toggle.py medusa --smoke   # no case: can a check work on the stack that is up? Resets the store
 
 uv run python bench/harness/run.py <app> --split dev --max-usd USD --out .scratch/<new dir> [--case <case-id> ...] [--spec <id> ...] [--overlay NAME] [--root DIR]   # the dev split through aqa run's path, scored; it makes paid model calls (Benchmark run, below), on the committed config or on an ablation's (Overlays, below)
-uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
+uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scratch/<new dir> --content-hash <start of the content hash> [--rerun-reason TEXT]   # the test split, which runs once for each app; read The test split, below, first
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--verified .scratch/<verified dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none and, for a dev baseline, the twins' verified runs (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
 uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]   # the committed files of a dev baseline and its ablations, side by side in one Markdown file (The comparison table, below)
@@ -166,6 +166,11 @@ An expectation that no check can prove stops its whole spec from compiling, so t
 - **Pairs with no row and no answer** are listed apart from the off-target findings, and are in neither their count nor their total. A case's manifest entry omits the spec, and neither run of it gave an answer.
 - **Detections by an invariant alone** are published separately. Some bugs throw an error while the page still does what the spec expects, so only an invariant can catch them.
 - **Specs with cases from both splits.** In Conduit: `update-settings`, `follow-author`, `retag-article`, `delete-comment`, `failed-sign-in`. In Medusa: `filter-products`, `add-to-cart`, `update-cart`, `checkout-shipping`, `guest-checkout`, `declined-card`, `browse-category`, `switch-region`. A runner fix made on a dev case in one of them can also help its test cases.
+- **Fourteen specs were reworded before the freeze,** on 2026-12-30, because plans from the clean specs gave no check, or the wrong one, or left it to chance ([ADR-0015](../ADRs/0015-benchmark-design.md)'s #544 amendment). In Medusa: `guest-checkout`, `declined-card`, `checkout-address`, `manage-addresses`, `order-history`, `switch-region`, `product-details`, `browse-category`, `checkout-shipping`, `update-cart`, `filter-products`. In Conduit: `follow-author`, `page-through-articles`, `retag-article`. One `subjects` row of `update-settings-model` was removed too.
+  - *Who had seen what:* the wordings follow `REVIEW.md`'s checks, which were there before, and the plans were made with no app, browser or flag. But those who chose them weren't blind. The orchestrator had seen what every test case on all fourteen changes. The two builders who wrote some of the texts had seen planted changes too, on several of these specs. The amendment says who had seen what. Each of the fourteen has a test case.
+  - *How sure the plans are:* each final text has at least two plans that are right in the reworded rows. `manage-addresses` has 4 of 5, and 6 of 7 with two earlier plans of the same sentence: the fifth checked expectation 1 on the whole page and named no element. `declined-card` has 2 of 3. Explore refuses both odd plans before its first action. `page-through-articles`, `checkout-shipping` and `filter-products` have 4 of 4, and the other nine 3 of 3.
+  - *`manage-addresses` 1 names its pattern,* so its result says nothing about how the tool plans such a claim in plain words.
+  - The maintainer hasn't reviewed the wordings.
 - **Mechanisms in both splits.** A family keeps one user action's cases together, not one kind of fault, so similar faults sit on both sides. Two pairs are closest, the dev case first: an element stretched over controls (conduit-bug-005 and conduit-bug-014), and text in a gray too light to read (conduit-bug-025 and medusa-bug-027). Both splits also have requests that fail with HTTP 500, TypeErrors thrown after an action worked, TypeErrors that stop one, actions that leave the visitor on a page they should leave, and steps that lead to the wrong page.
 - **The test bugs aren't independent.** The 40 of them come from 27 families, and one cause can decide a whole family.
 - **Model checks are measured on Conduit only.** Every `visual: model` twin is Conduit's, because every dev visual case is, so the verified table says nothing about Medusa.
@@ -198,12 +203,12 @@ The 30 specs don't cover everything the apps do. What they leave out, and why:
 
 ## The freeze
 
-The benchmark was frozen on 2026-12-29 at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`, a commit on `main` (#389). TESTING.md §5 has the record: both hashes, the toggle runs, the approval and the later changes. Two checks say whether `main` still has the frozen files:
+The benchmark was frozen on 2027-01-01 at `08e15ca684272ec38be7aeb4307d15664b7ce4d0`, a commit on `main` (#389). TESTING.md §5 has the record: both hashes, the toggle runs, the approval and the later changes. Two checks say whether `main` still has the frozen files:
 
 ```bash
 uv run pytest bench/harness/test_freeze.py     # the counts, the specs and both hashes
 git fetch origin
-git diff --stat cc2687f85125bd62f6de4663a8eb71e257b59fb6 origin/main -- \
+git diff --stat 08e15ca684272ec38be7aeb4307d15664b7ce4d0 origin/main -- \
   bench/manifest.v1.json bench/manifest.v1.split.sha256 bench/roster.v1.json bench/roster.v1.split.sha256 \
   bench/apps ':(exclude)bench/apps/*/qa/.compiled/*' \
   ':(exclude)bench/apps/*/README.md' ':(exclude)bench/apps/*/qa/REVIEW.md' \
@@ -218,7 +223,7 @@ The second command prints nothing while everything is as it was frozen. Any file
 - **Only the comparison** shows a change to the rest of a dev row, a spec that only dev cases name, an app, a `qa/config.yaml`, `toggle.py` or `flags.py`. No test makes it, because CI's test jobs fetch no history.
 - **Neither looks at** what may change: the compiled scripts with their baselines, the harness's other files, and the apps' README and REVIEW.
 
-A later change to a frozen file is a pull request of its own, with new toggle runs, a line in the record and the maintainer's approval. ADR-0022's 2026-12-29 amendment on the freeze (#389) has the steps, and what can't change under this manifest version.
+A later change to a frozen file is a pull request of its own, with new toggle runs, a line in the record and the maintainer's approval. ADR-0022's 2027-01-01 amendment (#389) has the steps, and what can't change under this manifest version.
 
 ## Benchmark run
 
@@ -236,7 +241,7 @@ That is 6 planned runs, with a worst case of 1.80 USD and an expected limit of 0
   - no `--max-usd`, or one that isn't a finite amount, is above 1,000 USD or is less than one run's `heal_model_usd`. The bound of 1,000 USD catches a slip in the typing. It is no permission to spend;
   - a dirty source tree, an `--out` that exists (`--resume` takes one, *Resuming a stopped run*, below), an app with no stack, or an invalid stack variable;
   - a `--case` that isn't a dev case of the app, and a `--spec` that isn't one of its specs or is a twin;
-  - a `--rerun-reason` with `--split dev`;
+  - a `--rerun-reason` or a `--content-hash` with `--split dev`;
   - an `--overlay` that *Overlays*, below, says is refused, once the app's QA project has loaded and before the named cases and specs are looked up;
   - a selected spec that the pilot's admission refuses (*Pilot acceptance*, below), such as one with no compiled script;
   - on a full run, a case that no result could score, such as a bug whose `expectation_violated` rows are all on twins. The command finds out by scoring a plain pass of every planned pair;
@@ -322,7 +327,7 @@ The last three hold for each value, so one that counts doesn't excuse one that d
 uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out .scratch/<its dir> --case conduit-benign-001 --case conduit-benign-002 --spec post-comment --spec favorite-article --resume
 ```
 
-It works on both splits, as often as needed, after a Ctrl-C, an error, the spending limit, a kill, a closed terminal or a power cut. `--max-usd` can differ. `--rerun-reason` can't be given, because the run keeps the reason it has.
+It works on both splits, as often as needed, after a Ctrl-C, an error, the spending limit, a kill, a closed terminal or a power cut. `--max-usd` can differ. `--rerun-reason` can't be given, because the run keeps the reason it has. On the test split, `--content-hash` has to be typed again (*The test split*, below), and may have another length.
 
 - **What is kept.** Every receipt. No run that has one is made again, and nothing that an earlier command wrote is changed or deleted.
 - **What runs.** The runs that are missing, in the plan's order. The images are built once, just before the command's first switch. A case whose runs are all there isn't switched on. When no run is missing, the command builds nothing and checks no money: it switches back to the clean app and writes the report.
@@ -383,12 +388,12 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
 
 ### The test split
 
-`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449 and #457 amendments have the reasons). The test split is meant to run once for each app and manifest version.
+`--split test` runs an app's test cases the same way, behind a guard (`harness/starts.py`; ADR-0022's #374, #449, #457 and #540 amendments have the reasons). The test split is meant to run once for each app and manifest version.
 
 **What the guard refuses.** Each refusal is exit 2, before the first Docker call, and leaves no `--out` and no start record. A refused resume leaves both as they were. It says `--split test:` and names a path, a ref, a stash entry, a worktree, an app or an option. The path of a file in `results/starts/` and the name of a branch or a tag are in quotes, with escapes, unless they have only ASCII letters, digits, `.`, `_`, `-` and `/`. Refusal 6 prints a path as it is. In this order:
 1. Code from another checkout, or a copy of it. The harness, `aqa_runner` and `aqa_core` that run have to be the ones of the checkout whose commit the report names. So `--root` can't name another checkout, and the Python environment can't belong to one. The script you start has to be that checkout's `bench/harness/run.py`, and each harness module it loads has to come from its own file there.
 2. An absolute path in `--out`, `--root` or the script's own path, because the command line is published as you type it.
-3. `--case` or `--spec`: the test split runs whole. Then `--overlay`, whatever its name, an empty or unknown one included: the test split runs on the committed config alone (*Overlays*, above).
+3. `--case` or `--spec`: the test split runs whole. Then `--overlay`, whatever its name, an empty or unknown one included: the test split runs on the committed config alone (*Overlays*, above). Last, no `--content-hash`, or one that isn't 12 to 64 characters, each of them `0` to `9` or `a` to `f`.
 4. A dirty tree. As on dev, untracked files count and `--out` doesn't. One thing more is left out: an untracked start record of a run at the commit that is checked out, byte for byte as the command writes it. So one app's record doesn't stop the other's run, and it can appear while the other runs. Any other file or change in `results/starts/` makes the tree dirty. An `--out` that holds that folder or is inside it is refused too, however it is spelled.
 5. A start record that Git or another worktree has, or may have, and this checkout doesn't, whichever app you ask for:
    - one in `HEAD` that is gone from the disk;
@@ -407,7 +412,7 @@ Otherwise the run is over: on dev, start again with a new `--out`; on the test s
    Apart from what can't be read and any other file in that folder, a stash or a worktree without such a record refuses nothing, and neither does a `*.partial` file in one.
 6. What a clean `git status` can hide: a file marked `skip-worktree` or `assume-unchanged`, an `--out` in place of a path that Git tracks, or a hash file that isn't committed.
 7. A split hash that is missing, or that isn't the manifest's.
-8. A content hash that is missing, or that isn't what `freeze.py` computes now.
+8. A content hash that is missing, or that isn't what `freeze.py` computes now. Then a `--content-hash` that isn't the start of it. The message is the one that refusal 3 has for this option, and shows neither the hash nor what you typed.
 9. An app with no test case.
 10. An app that ran before, with no `--rerun-reason`. The reason is 1 to 200 printable characters on one line, with no space at either end. It is refused on a first run.
     - `--resume` starts no run, so a stricter check takes this one's place: the plan built now must have a start record here, and it must be the app's newest. The run goes on under that record, with the reason it has. No record is written, and it stays one run.
@@ -497,6 +502,8 @@ From then on, give `git stash apply` a commit from that first list, and never us
   They can go on naming the commit, because `refs/stash` or the log's next line still does. That is no entry any more, so go on, and leave it out at step 5.
 
 **A start record** is `results/starts/v1.<app>.<n>.json`, with `n` counted from 1 for each app. It holds `schema_version`, `app`, `manifest`, `number`, `commit`, `plan` (the plan's hash), `reason` (null on a first run) and `started_at`. From the moment it is in place, the run counts, finished or not. The guard reads every record, committed or not. It refuses the whole folder when a file in it isn't a record, or when an app's numbers have a gap, which is what a deleted record leaves. A `*.partial` file is a record that never got into place. Git ignores it, and so does the guard.
+
+**The content hash in the command.** Each `--split test` command of the steps below needs `--content-hash`, a resumed one too. It says which frozen benchmark you mean, so that a dev command with one word changed can't start the test split. The value stands in `manifest.v1.content.sha256`: open the file, read the hash there, and type its first 12 characters or more. The value is no secret, and it is published with the command. A script, an alias or a `$(…)` that fills it in takes the protection away.
 
 **Steps.**
 1. Make both checks of *The freeze*, above, the second with the commit that the runs start from in place of `origin/main`. Stop when it prints a file that the record doesn't name. That commit is a later one than the freeze commit, which `run.py` refuses: it has no content hash file, and most specs have no script there. The fetch also lets the guard see the records on GitHub. In the checkout of the commit that the runs start from, run `uv sync --locked` before the first app. It installs what `uv.lock` names and removes any other package. Check each stack with `flags.py clean <app>`, since a run counts even if Docker then fails. Start each app from the root of that checkout, in turn or at once from two shells. The two apps can't run from two worktrees, since each would lack the other's record. Start each run with `uv run`, as above, never with the environment's Python directly or with `--no-sync`. Put `--out` under `.scratch/`, which git ignores, so that neither run makes the other's tree dirty.

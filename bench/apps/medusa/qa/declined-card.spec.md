@@ -5,7 +5,7 @@ preconditions:
   start_url: /dk/products/sweatshirt
   reset: { http: "POST /test-api/reset?fixture=seed" }
   probes:
-    orders_count: "GET /test-api/orders/count?email=guest@medusa.test"
+    guest_orders_count: "GET /test-api/orders/count?email=guest@medusa.test"
 steps:
   - Add the sweatshirt to the cart
   - Open the cart

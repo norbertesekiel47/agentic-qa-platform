@@ -10,7 +10,7 @@ and what a stopped run leaves.
 Run: uv run python bench/harness/run.py conduit --split dev --max-usd 5 --out DIR
      [--case ID ...] [--spec ID ...] [--overlay NAME]
      uv run python bench/harness/run.py conduit --split test --max-usd USD --out DIR
-     [--rerun-reason TEXT]
+     --content-hash HASH [--rerun-reason TEXT]
      either, typed again with --resume, goes on with the run that stopped in DIR (#430)
 """
 
@@ -609,6 +609,8 @@ def _guarded(
     if args.split == "dev":
         if args.rerun_reason is not None:
             raise ValueError("--rerun-reason: only with --split test")
+        if args.content_hash is not None:
+            raise ValueError("--content-hash: only with --split test")
         return _clean(args, tools), ()
     with starts.refusing():
         starts.admit(args.root, "run.py", args.typed)
@@ -619,9 +621,15 @@ def _guarded(
             raise ValueError(
                 "--overlay: the test split runs on the committed config alone"
             )
+        content_hash = starts.stated(args.content_hash)
         source = _clean(args, tools)
         return source, starts.guard(
-            args.root, args.out, args.app, args.rerun_reason, resume=args.resume
+            args.root,
+            args.out,
+            args.app,
+            args.rerun_reason,
+            content_hash=content_hash,
+            resume=args.resume,
         )
 
 
@@ -693,6 +701,12 @@ def _parser() -> argparse.ArgumentParser:
         "--overlay",
         metavar="NAME",
         help="run one ablation configuration of bench/overlays/, on dev alone",
+    )
+    parser.add_argument(
+        "--content-hash",
+        metavar="HASH",
+        help="which frozen benchmark --split test is to run, so that no slip starts it: "
+        f"the first 12 to 64 characters of the hash in {freeze.CONTENT_HASH}",
     )
     parser.add_argument(
         "--rerun-reason",

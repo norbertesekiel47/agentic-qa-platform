@@ -7,12 +7,12 @@ preconditions:
 steps:
   - Open "Medusa Sweatpants" from the store's list of products
 expect:
-  - The sweatpants' own page is shown, at the address /dk/products/sweatpants
+  - The sweatpants' own page is shown, at the path /dk/products/sweatpants, with any query or none
   - The page's heading reads "Medusa Sweatpants"
   - The page shows the description "Reimagine the feeling of classic sweatpants. With our cotton sweatpants, everyday essentials no longer have to be ordinary."
   - The product's price is €10.00
   - The sizes S, M, L and XL are offered
-  - text: The product's first photo fills its frame from top to bottom, with the sweatpants in their natural proportions
+  - text: The frame of the product's first photo is filled from top to bottom, with the sweatpants in their natural proportions
     visual: deterministic
 invariants: { inherit: true }
 tags: [products]
