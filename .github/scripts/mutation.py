@@ -132,7 +132,9 @@ def stage(module: Module) -> None:
     for old in (STAGE, RUN):
         if old.exists():
             shutil.rmtree(old)
-    git("clone", "--quiet", "--shared", ".", str(STAGE))
+    # CI checks out a commit, not a branch, and Git would explain that to the log.
+    quiet = ("-c", "advice.detachedHead=false")
+    git(*quiet, "clone", "--quiet", "--shared", ".", str(STAGE))
     (STAGE / "src").mkdir()
     for name in ("core", "runner", "cli"):
         link = STAGE / f"src/aqa_{name}"
@@ -202,8 +204,8 @@ def report(judged: Judged) -> None:
     """What a shard found in one module: counts, then each mutant not plainly killed."""
     path, digits = judged["path"], judged["digits"]
     mine = {n: said for n, said in judged["outcomes"].items() if n[-1] in digits}
-    counts = ", ".join(f"{n} {said}" for said, n in Counter(mine.values()).items())
-    say(f"{path} [{digits}]: {counts or 'none'}, in {judged['seconds']} s")
+    counts = summary(Counter(mine.values()))
+    say(f"{path}, mutants ending in {digits}: {counts}, in {judged['seconds']} s")
     for name, said in mine.items():
         if said != "killed":
             say(f"  {said}: {name}")
@@ -211,8 +213,9 @@ def report(judged: Judged) -> None:
         say(f"  FAILED: {problem}")
 
 
-def run_shard(modules: Sequence[Module], k: int, n: int, prefix: str) -> None:
-    """Judge shard `k` of `n` of `modules`, and keep a record of each as it's done."""
+def run_shard(modules: Sequence[Module], shard: tuple[int, int], prefix: str) -> None:
+    """Judge shard K of N of `modules`, and keep a record of each as it's done."""
+    k, n = shard
     if changed := git("status", "--porcelain", "--", *JUDGED_BY):
         sys.exit(f"a score belongs to a commit, and these differ from HEAD:\n{changed}")
     record = Record(
@@ -224,7 +227,7 @@ def run_shard(modules: Sequence[Module], k: int, n: int, prefix: str) -> None:
     mine = split(modules, n)[k - 1]
     for module in modules:
         if module.path in mine:
-            say(f"{module.path} [{mine[module.path]}]: started")
+            say(f"{module.path}: started")
             record["modules"].append(judge(module, mine[module.path]))
             kept.write_text(json.dumps(record))
             report(record["modules"][-1])
@@ -345,9 +348,9 @@ def main() -> None:
     if args.score:
         score()
     elif args.module:
-        run_shard([paths[args.module]], *args.shard, f"{Path(args.module).stem}-")
+        run_shard([paths[args.module]], args.shard, f"{Path(args.module).stem}-")
     else:
-        run_shard(MODULES, *args.shard, "")
+        run_shard(MODULES, args.shard, "")
 
 
 if __name__ == "__main__":
