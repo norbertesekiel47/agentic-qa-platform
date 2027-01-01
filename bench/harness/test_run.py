@@ -65,7 +65,7 @@ KEY = "fake-provider-key"
 MODEL = "claude-sonnet-5-5"
 SOURCE = Source("c" * 40, "t" * 40, False)
 MOVED = SOURCE._replace(commit="d" * 40)
-MACHINE = Machine("Fake 1.0", "fake64", "149.0.1.2")
+MACHINE = Machine("Fake 1.0", "fake64", "149.0.1.2", "Fake CPU", 12, 24)
 # A million tokens cost a dollar, so a test can say what a response costs.
 PRICED = {
     MODEL: {

@@ -88,6 +88,7 @@ type Input = Annotated[
 type Usd = Annotated[Decimal, Field(ge=0)]
 # Not `Literal[0]`, which takes `false` and 0.0 even in a strict model.
 type Zero = Annotated[int, Field(ge=0, le=0)]
+type Positive = Annotated[int, Field(ge=1)]
 
 
 class _Read(BaseModel):
@@ -147,6 +148,10 @@ class Machine(_Read):
     os: str
     architecture: str
     chromium: str
+    # Null when it couldn't be read, and never missing.
+    processor: str | None
+    logical_processors: Positive | None
+    memory_gib: Positive | None
 
 
 class Model(_Read):

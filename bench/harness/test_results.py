@@ -590,6 +590,29 @@ class RefusalTests(ResultsTestCase):
                 said = self.refuses(self.edited(self.good, changed))
                 self.assertRegex(said, rf"report\.json: {name}: ")
 
+    def test_a_machine_without_its_hardware(self) -> None:
+        """As in a report from before #549. A value that couldn't be read is null."""
+        for name in ("processor", "logical_processors", "memory_gib"):
+
+            def unread(report: Any, name: str = name) -> None:
+                report["machine"][name] = None
+
+            def lacking(report: Any, name: str = name) -> None:
+                del report["machine"][name]
+
+            def nothing(report: Any, name: str = name) -> None:
+                report["machine"][name] = 0
+
+            with self.subTest(name):
+                shown = self.written(self.edited(self.good, unread))
+                machine = shown["runs"]["conduit"]["machine"]
+                self.assertEqual(machine, MACHINE._asdict() | {name: None})
+                for path in self.files():
+                    path.unlink()
+                for wrong in (lacking, nothing):
+                    said = self.refuses(self.edited(self.good, wrong))
+                    self.assertRegex(said, r"report\.json: machine: ")
+
     def test_a_run_that_stopped_or_was_narrowed(self) -> None:
         """As run.py leaves them, not edited."""
         self.fresh("narrowed")

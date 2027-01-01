@@ -340,6 +340,11 @@ class TablesTests(VerifiedResultsTestCase):
         for each in (first, second):
             self.assertIn(r"- Command: bench\/harness\/verified\.py conduit ", each)
             self.assertIn(
+                "Chromium 149\\.0\\.1\\.2, processor: Fake CPU, logical processors: 12, "
+                "memory: 24 GiB\n",
+                each,
+            )
+            self.assertIn(
                 "Nothing counts verified runs, so this one", each.replace("\\", "")
             )
 
@@ -386,8 +391,8 @@ class TablesTests(VerifiedResultsTestCase):
         self.assertEqual(self.main("table", str(file))[0], 0)
         text = table.read_text()
         section = text.partition("## The verified tables\n")[2].partition("\n## ")[0]
-        # Four of the model, one of them in the heading too, and three of the machine.
-        self.assertEqual(section.count(shown), 5 + 3 + 3)
+        # Four of the model, one of them in the heading too, and six of the machine.
+        self.assertEqual(section.count(shown), 5 + 6 + 3)
         self.assertNotIn(typed, text)
 
 

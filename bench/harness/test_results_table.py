@@ -71,7 +71,14 @@ def run(start: int | None) -> dict[str, Any]:
     }
     return {
         "commands": ["bench/harness/run.py shop --split test"],
-        "machine": {"os": "Fake 1.0", "architecture": "arm64", "chromium": "149.0.1.2"},
+        "machine": {
+            "os": "Fake 1.0",
+            "architecture": "arm64",
+            "chromium": "149.0.1.2",
+            "processor": "Fake CPU",
+            "logical_processors": 12,
+            "memory_gib": 24,
+        },
         "models": {"healer": healer},
         "perception": "tree_only",
         "price_map": "abc123",
@@ -311,7 +318,7 @@ These are in no figure above. They count only in a table of their own: not measu
 ### shop
 - Commit: `{COMMIT}`
 - Command: bench\\/harness\\/run\\.py shop \\-\\-split test
-- Machine: Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2
+- Machine: Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2, processor: Fake CPU, logical processors: 12, memory: 24 GiB
 - Models: healer: claude\\-x (anthropic), effort none, fallback none
 - Perception: tree\\_only
 - Price list: abc123
@@ -698,7 +705,7 @@ Each has a broken script, not an unreliable one, and is in neither rate above.
 ### Flake runs
 | App | Command | Machine | Ended |
 |---|---|---|---|
-| shop | bench\\/harness\\/flake\\.py shop \\-\\-out \\.scratch\\/x | Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2 | 2026-12-24T10:00:00Z |
+| shop | bench\\/harness\\/flake\\.py shop \\-\\-out \\.scratch\\/x | Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2, processor: Fake CPU, logical processors: 12, memory: 24 GiB | 2026-12-24T10:00:00Z |
 
 """
 EXACT = "exact (Clopper-Pearson), one-sided upper, 95%"
@@ -781,8 +788,21 @@ class RepeatedTests(unittest.TestCase):
         ours["commands"] = [typed]
         ours["machine"] = dict.fromkeys(ours["machine"], typed)
         text = render(found)
-        self.assertEqual(text.count("\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"), 1 + 3)
+        self.assertEqual(text.count("\\[x\\]\\(y\\)\\|\\u000a\\<z\\>"), 1 + 6)
         self.assertNotIn(typed, text)
+
+    def test_hardware_that_was_not_read_says_so_on_every_line(self) -> None:
+        found = repeated()
+        names = ("processor", "logical_processors", "memory_gib")
+        for run in (found["runs"]["shop"], found["flake_runs"]["shop"]):
+            run["machine"] |= dict.fromkeys(names)
+        text = render(found)
+        unread = (
+            "Fake 1\\.0, arm64, Chromium 149\\.0\\.1\\.2, processor: not read, "
+            "logical processors: not read, memory: not read"
+        )
+        self.assertIn(f"- Machine: {unread}\n", text)
+        self.assertIn(f" | {unread} | 2026-12-24T10:00:00Z |\n", text)
 
 
 class EscapeTests(unittest.TestCase):
@@ -828,7 +848,7 @@ class EscapeTests(unittest.TestCase):
         shop["models"] = {typed: dict.fromkeys(names, typed)}
         shop["price_map"] = typed
         text = render(found)
-        self.assertEqual(text.count(shown), 1 + 3 + 5 + 1)
+        self.assertEqual(text.count(shown), 1 + 6 + 5 + 1)
         self.assertNotIn(typed, text)
 
     def test_a_character_that_does_not_print_shows_as_its_code(self) -> None:

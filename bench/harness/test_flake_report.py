@@ -24,7 +24,7 @@ from results import intact
 from test_run_inputs import Bench
 
 SOURCE = Source("c" * 40, "t" * 40, False)
-MACHINE = Machine("Fake 1.0", "fake64", "149.0.1.2")
+MACHINE = Machine("Fake 1.0", "fake64", "149.0.1.2", "Fake CPU", 12, 24)
 PRIVATE = "fake-sensitive http://fake-sensitive.test/page"
 # A full run of two specs, of which `alpha` alone is timed.
 PLAN: dict[str, Any] = {

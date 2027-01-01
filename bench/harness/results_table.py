@@ -549,7 +549,15 @@ def _run(results: Any, app: str, run: Any) -> str:
 
 def _machine(machine: Any) -> str:
     system = f"{escaped(machine['os'])}, {escaped(machine['architecture'])}"
-    return f"{system}, Chromium {escaped(machine['chromium'])}"
+    hardware = ", ".join(
+        f"{what}: {'not read' if value is None else escaped(str(value)) + unit}"
+        for what, value, unit in (
+            ("processor", machine["processor"], ""),
+            ("logical processors", machine["logical_processors"], ""),
+            ("memory", machine["memory_gib"], " GiB"),
+        )
+    )
+    return f"{system}, Chromium {escaped(machine['chromium'])}, {hardware}"
 
 
 def _stops(run: Any, others: Sequence[str]) -> list[str]:
