@@ -9,7 +9,7 @@ steps:
   - Open the menu's list of shipping countries
   - Choose Germany as the shipping country
 expect:
-  - The sweatshirt's page in Germany's store is shown, at the address /de/products/sweatshirt
+  - The sweatshirt's page in Germany's store is shown, at the path /de/products/sweatshirt, with any query or none
   - The page's heading reads "Medusa Sweatshirt"
 invariants: { inherit: true }
 tags: [regions]

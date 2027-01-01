@@ -12,7 +12,7 @@ steps:
   - Go to the home page
   - Open "Your Feed"
 expect:
-  - Your Feed is the feed shown
+  - Your Feed is the feed shown, at the address /?feed=following
   - Your Feed lists anna's articles "Flaky tests are bugs" and "Welcome to Conduit"
 invariants: { inherit: true }
 tags: [profile, feed]

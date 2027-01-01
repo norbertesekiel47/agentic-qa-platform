@@ -14,7 +14,7 @@ steps:
   - Go to the home page
   - Open the "reliability" tag's feed from Popular Tags
 expect:
-  - The "reliability" tag's feed is the feed shown
+  - The "reliability" tag's feed is the feed shown, at the address /tag/reliability
   - The feed lists "Flaky tests are bugs" with the description "Find the race before it finds you."
   - The article is listed with both its old tag "testing" and its new tag "reliability"
 invariants: { inherit: true }

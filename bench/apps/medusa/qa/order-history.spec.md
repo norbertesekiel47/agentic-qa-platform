@@ -13,8 +13,8 @@ steps:
   - Open the past order's details
 expect:
   - 'The page says "Order number: 1"'
-  - The order lists the Medusa Sweatshirt in size M, with a quantity of 2
-  - text: The order's status is readable, with a contrast ratio of at least 4.5:1
+  - 'The order''s table of items shows "Medusa Sweatshirt Variant: M 2x"'
+  - text: The line that shows the order's status is readable, with a contrast ratio of at least 4.5:1
     visual: deterministic
 invariants: { inherit: true }
 tags: [account]
