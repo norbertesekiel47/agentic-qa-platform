@@ -41,6 +41,8 @@ uv run python bench/harness/run.py <app> --split test --max-usd USD --out .scrat
 uv run python bench/harness/results.py write .scratch/<run dir> [.scratch/<run dir> ...] [--flake .scratch/<flake dir> ...] [--verified .scratch/<verified dir> ...] [--root DIR]   # finished runs, one for each app, into one results file, with each app's flake run or none and, for a dev baseline, the twins' verified runs (Results files, below)
 uv run python bench/harness/results.py table bench/results/<name>.json   # write the Markdown again from the JSON alone
 uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]   # the committed files of a dev baseline and its ablations, side by side in one Markdown file (The comparison table, below)
+uv run python bench/harness/readme_results.py bench/results/<test name>.json [bench/results/<dev name>.json ...] [--root DIR]   # print README's results section from a test-split file, with or without a dev baseline and its ablations, and write nothing (README's results section, below)
+uv run python bench/harness/readme_results.py bench/results/<test name>.json [bench/results/<dev name>.json ...] --write [--root DIR]   # put that section between its two markers in README.md
 uv run python bench/harness/flake.py <app> --out .scratch/<new dir> [--diagnostic [--repeat N] [--spec <id> ...]]   # flake, replay time and the $0 strict replay cost on the clean app, with no model call (Flake and replay time, below)
 uv run python bench/harness/verified.py <app> --max-usd USD --out .scratch/<new dir> [--overlay NAME]   # the app's twins in verified mode, scored, under a limit of their own; it makes paid model calls (The twins, in verified mode, below)
 
@@ -643,6 +645,54 @@ The files are read in the order typed, and the first that one of 1 to 6 refuses 
 - **Which `HEAD` it read.** The Markdown has the runs' commit and the files' names, and not the commit that the files were read at.
 
 Exit 0 means that the file is written, and its path is the one line on stdout.
+
+### README's results section
+
+`readme_results.py` writes the part of the root [README.md](../README.md) that holds the benchmark's results, from committed results files, and a test holds that part to the files (#398; ADR-0015's #398 amendment has the reasons and what was turned down). README has no such part yet. It comes once the test split has run.
+
+```bash
+uv run python bench/harness/readme_results.py bench/results/<test name>.json [bench/results/<dev name>.json ...] [--write] [--root DIR]
+```
+
+- **It reads** the files that you name from the disk, so you can see the section before you commit a new file. Type each as its place from the repository's root, `bench/results/<name>.json`. The first is the test split's. Any others are a dev baseline and its ablations, in any order. It starts no Docker, no browser, no model and no Git.
+- **Without `--write`** it prints the section and writes nothing.
+- **With `--write`** it replaces what stands between the two markers in `README.md`, and prints README's path. Every byte outside the markers stays.
+- **It works out nothing.** Each figure is printed as the file's own Markdown prints it, or as the comparison does, or says "not measured" with the file's reason. There is no sum, no difference, no target and no "met".
+- **A command from a file** has `uv run python` put before it. The file has the command from the script's name on, and the scripts can't be run by their names alone.
+- The same files always give the same bytes.
+
+**The markers** are two lines of README, each alone on its line, and the section isn't there without them. Nobody has added them yet. The first time, put both where the section goes, one right under the other, and run the command with `--write`:
+
+```markdown
+<!-- benchmark results: start. bench/harness/readme_results.py writes what is between these two lines, and a test compares it with the files it names. -->
+<!-- benchmark results: end -->
+```
+
+**The check** is a test in `harness/test_readme_results.py`, which CI runs on every pull request. The section ends with the command that made it. The test reads the files in that command from the disk, which in CI is the commit, and fails unless they give exactly the section that README has. It fails too when the command would refuse one of them, when a marker is missing or there twice, or when the markers were deleted and the section stayed. A README with no marker and without the command passes.
+
+So when a later change prints a cell, a heading or a fixed text in another way, that test fails until the section is written again from the same files. Run the command in the section with `--write`, and commit README with the change.
+
+**Refusals.** Exit 2, with nothing written, and a message that names a file or a key and never what was typed or held. In this order:
+1. a place of another shape, as for the comparison. The message has only its number among the files;
+2. a first file whose name isn't that of a test split's without an overlay, or a later one whose name says `test`;
+3. a file that isn't there, or a test split's without its `.md` beside it, since the section links to that;
+4. one that isn't a results file of this `schema_version`, or that has a list or an object where one value is printed;
+5. one whose name isn't the one that its `date`, `commit`, `split` and overlay give;
+6. one with a run whose `source_unchanged` is false;
+7. one whose `commit` isn't a full ID, since the section links to it;
+8. dev files that the comparison refuses side by side: none without an overlay, two of one configuration, or another `commit`, `manifest`, `apps` or `hashes` than the baseline's;
+9. with `--write`, a README that doesn't have each marker exactly once, alone on its line, the start before the end.
+
+The files are read in the order typed, and the first that one of 1 to 7 refuses ends the command. The test file and the dev files can be of two commits: each part of the section names its own.
+
+**What the check can't see.**
+- **A figure typed elsewhere in README.** It reads what is between the markers.
+- **A results file that was edited by hand,** when the section was written again from it. Nothing is judged against the reports again: `write` did that once.
+- **A change to a value of a file that the section doesn't print,** such as what the tool said in a run that it got wrong.
+- **What the linked Markdown holds.** It only has to be there. `results.py table` writes it again from the JSON.
+- **A bare web address in a reason that somebody typed.** GitHub makes a link of it, though it was escaped (#524).
+
+Exit 0 means that the section is printed, or that README is written.
 
 ## Flake and replay time
 
