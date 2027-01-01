@@ -614,6 +614,8 @@ class ClosingReceiptTests(ResumeTestCase):
                         "settled": True,
                         "proposed": False,
                         "model_checks": [],
+                        "heals_claim_dropped": 0,
+                        "heals_claim_refused": 0,
                         "seconds": None,
                         "switch_seconds": None,
                         "calls": calls,
@@ -1108,6 +1110,7 @@ class FileTests(RefusalTestCase):
             (
                 *("outcome", "failed_expectations", "violated_invariants"),
                 *("complete", "settled", "proposed", "model_checks"),
+                *("heals_claim_dropped", "heals_claim_refused"),
             )
         )
         third, mark = r"runs/0003\.json: ", r"runs/0003\.started\.json: "
@@ -1133,6 +1136,14 @@ class FileTests(RefusalTestCase):
                 "refused evidence": (
                     lambda: self.signed(3, **null),
                     f"{third}outcome: null",
+                ),
+                "no count of one form": (
+                    lambda: self.signed(3, heals_claim_dropped=None),
+                    f"{third}heals_claim_dropped: ",
+                ),
+                "a negative count of the other": (
+                    lambda: self.signed(3, heals_claim_refused=-1),
+                    f"{third}heals_claim_refused: ",
                 ),
                 "a gap": (
                     without("0003.json", "0003.started.json"),

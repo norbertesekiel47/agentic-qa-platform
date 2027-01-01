@@ -86,6 +86,7 @@ type Input = Annotated[
     str, Field(pattern=r"^(manifest|(spec|script):[a-z0-9]+(-[a-z0-9]+)*)$")
 ]
 type Usd = Annotated[Decimal, Field(ge=0)]
+type Natural = Annotated[int, Field(ge=0)]
 # Not `Literal[0]`, which takes `false` and 0.0 even in a strict model.
 type Zero = Annotated[int, Field(ge=0, le=0)]
 
@@ -114,6 +115,8 @@ class Receipt(_Read):
     settled: bool
     proposed: bool
     model_checks: list[ModelCheck]
+    heals_claim_dropped: Natural
+    heals_claim_refused: Natural
     calls: list[Call]
     digest: Hash
 
@@ -132,6 +135,8 @@ class Receipt(_Read):
             settled=self.settled,
             proposed=self.proposed,
             model_checks=tuple(self.model_checks),
+            heals_claim_dropped=self.heals_claim_dropped,
+            heals_claim_refused=self.heals_claim_refused,
         )
 
 

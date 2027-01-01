@@ -484,6 +484,82 @@ class FinishedRunTest(unittest.TestCase):
                 self.assertNotIn(PAGE_TEXT, repr(ended(went)))
 
 
+# The reasons of the two heals that a claim's spelling ended, as test_heal_bind.py
+# pins them (#301), and of one that nothing of the kind ended.
+LEFT_NONE = (
+    "a pick had no locator left once those that spell its text check's claim were "
+    "dropped, and they might not have found it alone either"
+)
+SPELLS = (
+    "/targets/summary/locators/0/css: a heal finds no assertion's target by a string "
+    "that spells its text check's claim"
+)
+NO_ELEMENT = "drift: heal gave up: the healer found no element for the meaning"
+DROPPED = f"{NO_ELEMENT}; {LEFT_NONE} (no match)"
+REFUSED = f"drift: replay refused the heal's repair: {SPELLS} (no match)"
+
+
+class ClaimCountTest(unittest.TestCase):
+    """The heals that the spelling of a check's claim ended, by our own fixed words
+    (ADR-0025's #301 amendment)."""
+
+    def counted(self, *reasons: str | None) -> tuple[int, int]:
+        """`heals_claim_dropped` and `heals_claim_refused` of a run whose first checks
+        drifted, for `reasons`."""
+        checks = ("a0", "a1", "a2")[: len(reasons)]
+        went = Went(checks=dict.fromkeys(checks, "binding_unresolved"))
+        made = document(went)
+        told = [each for each in entries(made) if each.get("assertion") in checks]
+        for each, reason in zip(told, reasons, strict=True):
+            self.assertEqual(each["verdict"], "inconclusive")
+            each["reason"] = reason
+        run = finished_run(made, script(), journal(went))
+        self.assertNotIn("claim were", repr(run))
+        self.assertNotIn("spells its", repr(run))
+        return run.heals_claim_dropped, run.heals_claim_refused
+
+    def test_each_form_has_its_own_count(self) -> None:
+        self.assertEqual(self.counted(DROPPED), (1, 0))
+        self.assertEqual(self.counted(REFUSED), (0, 1))
+        self.assertEqual(self.counted(DROPPED, REFUSED), (1, 1))
+
+    def test_each_heal_counts_once_however_often_it_was_refused(self) -> None:
+        self.assertEqual(self.counted(DROPPED, DROPPED), (2, 0))
+        self.assertEqual(self.counted(REFUSED, REFUSED), (0, 2))
+        twice = REFUSED.replace(SPELLS, f"{SPELLS}; {SPELLS.replace('0', '1')}")
+        self.assertEqual(self.counted(twice), (0, 1))
+
+    def test_another_heal_that_came_to_nothing_and_no_heal_are_none(self) -> None:
+        for reason in (
+            f"{NO_ELEMENT} (no match)",
+            "drift: heal gave up (no match)",
+            "drift: replay refused the heal's repair: /steps: refused (no match)",
+            "drift: strict replay doesn't heal (no match)",
+            None,
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.counted(reason), (0, 0))
+        for went in (PASSED, HEALED, STOPPED):
+            with self.subTest(went=went):
+                run = ended(went)
+                counts = run.heals_claim_dropped, run.heals_claim_refused
+                self.assertEqual(counts, (0, 0))
+
+    def test_a_reason_that_is_no_heals_and_quotes_one_is_none(self) -> None:
+        """As the text of a page could, in an error that quotes it."""
+        for quoted in (LEFT_NONE, SPELLS, DROPPED, REFUSED):
+            with self.subTest(quoted=quoted):
+                self.assertEqual(self.counted(quoted.removeprefix("drift: ")), (0, 0))
+                self.assertEqual(self.counted(f"Error: {quoted}"), (0, 0))
+                self.assertEqual(self.counted(f"drift: {quoted}"), (0, 0))
+
+    def test_a_document_without_the_field_reads_as_none(self) -> None:
+        made = document()
+        for each in entries(made):
+            del each["reason"]
+        self.assertEqual(finished_run(made, script(), journal()), ended())
+
+
 class RefusalsCase(unittest.TestCase):
     def refusal(self, refused: Callable[[], object]) -> str:
         """What `refused` raises says. It is our own message, and neither it nor
@@ -549,6 +625,11 @@ class DocumentRefusalsTest(RefusalsCase):
                 entries(made)[place][name] = PAGE_TEXT
                 said = self.refusal(partial(finished_run, made, script(), journal()))
                 self.assertIn(f"verdicts.{place}", said)
+        # A reason can be any text, and nothing but text.
+        made = document()
+        entries(made)[2]["reason"] = [PAGE_TEXT]
+        said = self.refusal(partial(finished_run, made, script(), journal()))
+        self.assertIn("sign-in: the document's verdicts.2.reason", said)
 
     def test_a_verdict_on_two_things_at_once_is_refused(self) -> None:
         made = document()

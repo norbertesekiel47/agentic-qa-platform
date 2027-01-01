@@ -116,6 +116,13 @@ _UNREACHED: Final = "an allowed host or the egress proxy couldn't be reached"
 # and why a completed step a repair inserted gets none (#325).
 _NOT_PASSED: Final = "heal rebound its target, but the run didn't pass"
 _INSERTED_NOT_PASSED: Final = "heal inserted this step, but the run didn't pass"
+# How a drifted subject's reason starts once its heal gave up and said why, and once
+# replay refused its repair, which the benchmark counts by (#301).
+_DRIFT: Final = "drift: "
+_GAVE_UP: Final = "heal gave up"
+_REFUSED: Final = "replay refused the heal's repair: "
+HEAL_GAVE_UP: Final = f"{_DRIFT}{_GAVE_UP}: "
+REPAIR_REFUSED: Final = f"{_DRIFT}{_REFUSED}"
 
 
 @dataclass(frozen=True)
@@ -548,7 +555,7 @@ def _assertion_verdict(result: AssertionResult) -> tuple[Verdict, str | None]:
 
 def _drift(misses: tuple[Miss, ...], why: str = "strict replay doesn't heal") -> str:
     said = f" ({', '.join(misses)})" if misses else ""
-    return f"drift: {why}{said}"
+    return f"{_DRIFT}{why}{said}"
 
 
 @dataclass(frozen=True)
@@ -702,11 +709,11 @@ def _why_drifted(repair: Repaired | None) -> str:
     if repair is None:
         return "it went to no heal"
     if repair.problems:
-        return f"replay refused the heal's repair: {'; '.join(repair.problems)}"
+        return f"{_REFUSED}{'; '.join(repair.problems)}"
     if repair.script is not None:
         return "drifted again after its repair"
     said = "" if repair.basis is None else f": {repair.basis.said}"
-    return f"heal gave up{said}"
+    return f"{_GAVE_UP}{said}"
 
 
 def _cited(repaired: Repaired, redactor: Redactor, *, bound: bool) -> dict[str, object]:

@@ -27,8 +27,16 @@ from machine import Machine
 from metrics import BenignPair, BugPair, CleanRun, UnscoredPair
 from pilot import Source
 from run_report import Money, Progress, Setting, Start
-from scoring import FinishedRun, ModelCheck, PairRuns, score, stopped_run
+from scoring import (
+    FinishedRun,
+    ModelCheck,
+    PairRuns,
+    finished_run,
+    score,
+    stopped_run,
+)
 from test_run_inputs import Bench
+from test_scoring import DROPPED, REFUSED, Went, document, entries, journal, script
 
 SOURCE = Source("c" * 40, "t" * 40, False)
 PASSED = FinishedRun(
@@ -251,6 +259,32 @@ class ReceiptTests(unittest.TestCase):
         refused = run_report.receipt(mark, None, (), seconds=1.0)
         self.assertIsNone(refused["model_checks"])
 
+    def test_a_receipt_counts_the_heals_a_claims_spelling_ended_and_quotes_none(
+        self,
+    ) -> None:
+        """Two integers, and nothing of the reasons they were counted from (#301)."""
+        private = "fake-page-words"
+        heal = DROPPED.replace("the meaning;", f"the meaning {private};")
+        went = Went(checks=dict.fromkeys(("a0", "a1", "a2"), "binding_unresolved"))
+        made = document(went)
+        drifted = [
+            each for each in entries(made) if each.get("assertion") in went.checks
+        ]
+        for each, reason in zip(drifted, (heal, heal, REFUSED), strict=True):
+            each["reason"] = reason
+        found = receipt(finished_run(made, script(), journal(went)))
+        counts = "heals_claim_dropped", "heals_claim_refused"
+        self.assertEqual([found[name] for name in counts], [2, 1])
+        text = json.dumps(found)
+        for said in (private, "claim were", "spells its", "heal gave up", "locators"):
+            self.assertNotIn(said, text)
+
+        mark = run_report.mark(START, "r3")
+        refused = run_report.receipt(mark, None, (), seconds=1.0)
+        self.assertEqual([refused[name] for name in counts], [None, None])
+        stopped = run_report.receipt(mark, stopped_run("alpha"), (), seconds=None)
+        self.assertEqual([stopped[name] for name in counts], [0, 0])
+
     def test_a_repeat_names_the_run_it_repeats(self) -> None:
         first = receipt(replace(PASSED, outcome="unreachable"))
         again = run_report.receipt(
@@ -278,6 +312,8 @@ class ReceiptTests(unittest.TestCase):
                 "settled": True,
                 "proposed": False,
                 "model_checks": [],
+                "heals_claim_dropped": 0,
+                "heals_claim_refused": 0,
                 "seconds": None,
                 "calls": [call().model_dump(mode="json")],
                 "repeats": None,
