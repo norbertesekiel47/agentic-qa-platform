@@ -812,7 +812,14 @@ Benchmark v1 is this benchmark as it was frozen: the cases, their split, their s
 | The runs' commit | `commit` in the test split's results file | Yes, as an app's first run |
 | The commit with the results, on `main` | The release's text | Only as one more run, with a `--rerun-reason` |
 
-**The tag `bench-v1` names the runs' commit.** There, a published command is an app's first run, typed as it stands, on the code that made the numbers. At the commit with the results it would be one more run, with one more option, on code that may have changed since. The tagged commit's own tree doesn't have the results files, so the release holds them.
+**The tag `bench-v1` names the runs' commit.** There, a published command is an app's first run, typed as it stands, on the code that made the numbers. At the commit with the results it would be one more run, with one more option, on code that may have changed since. The tagged commit's own tree can't have the test split's results file, which is named after that commit, so the release holds it with the other files.
+
+**So the runs have to be made at a commit of `main`.** Pushing the tag publishes the runs' commit with everything before it, and a commit that never landed on `main` may hold what no review and no secret scan has seen. `make` refuses such a commit, but by then the one run is spent. So check it before the first start. This has to print `on main`:
+
+```bash
+git fetch origin
+git merge-base --is-ancestor HEAD origin/main && echo "on main"
+```
 
 **Making the release, and checking it:**
 
@@ -832,10 +839,10 @@ uv run python bench/harness/bench_release.py check .scratch/<dir> [--root DIR]
 4. an `--out` that exists;
 5. a file that Git doesn't have at `HEAD`, the Markdown beside a JSON included;
 6. one that isn't a results file, whose name isn't the one that its contents give, or that has a run whose `source_unchanged` is false;
-7. a test split's file with a `commit` that Git doesn't have, or that doesn't come after `--freeze` in the history;
+7. a test split's file with a `commit` that Git doesn't have, that doesn't come after `--freeze` in the history, or that isn't in the history of the commit with the results;
 8. a frozen file that Git doesn't have at that commit, a hash file that doesn't hold exactly one sha256, or two split hash files that differ;
 9. a test split's file whose `freeze`, `manifest.version` or `manifest.hash` isn't what the frozen files give;
-10. a test split's file with a start record that isn't one, a command that isn't one line of printable characters, or a machine whose system, architecture or Chromium version isn't text.
+10. a test split's file with a start record that isn't one, a command that isn't one line of printable characters or isn't as `run.py` or `flake.py` records one, a machine whose system, architecture or Chromium version isn't text, or an app's name or a machine with an `@name`, which GitHub would make a mention of.
 
 An option that the command doesn't have is exit 2 too, in `argparse`'s own words, which repeat it.
 
@@ -868,6 +875,7 @@ uv run playwright install --with-deps --only-shell chromium
 
 **What `check` can't see:**
 - where the tag points. Step 3 below prints that;
+- whether `--freeze` named the freeze commit. `make` takes any commit before the runs' commit, and `check` takes the one that the text names. Step 2 below compares that one's content hash with the text's;
 - a results file that was edited by hand before it was committed. `results.py write` judged it against the reports once, and nothing does so again;
 - whether the Markdown beside a JSON is that JSON's. `results.py table` writes it again from the JSON, and `git diff` then shows whether it changed.
 
@@ -875,7 +883,7 @@ uv run playwright install --with-deps --only-shell chromium
 
 The maintainer's steps, for after #397. Nothing in this repository pushes the tag or makes the release on its own.
 
-1. Wait until `main` has the start records, the test split's JSON and Markdown, and every other file to publish. Then make the release and check it. The first command has to print nothing:
+1. Wait until `main` has the start records, the test split's JSON and Markdown, and every other file to publish. Then make the release and check it. Take `<freeze commit>` from TESTING.md §5's line *The freeze commit* in that checkout. It isn't the commit that the toggle runs were made from. The first command has to print nothing:
    ```bash
    git status --porcelain
    git fetch origin
@@ -884,7 +892,12 @@ The maintainer's steps, for after #397. Nothing in this repository pushes the ta
    uv run python bench/harness/bench_release.py make bench/results/<test name>.json [bench/results/<file> ...] --freeze <freeze commit> --out .scratch/bench-v1
    uv run python bench/harness/bench_release.py check .scratch/bench-v1
    ```
-2. Read `.scratch/bench-v1/release.md`. It has the commit for the next step.
+2. Read `.scratch/bench-v1/release.md`. It has the commit for the next step. Then check the freeze commit that it names, since `make` and `check` take any earlier one. The second command has to print the text's hash of *Test cases, their specs and their checks*:
+   ```bash
+   git worktree add --detach .scratch/bench-v1-freeze <freeze commit>
+   uv run python bench/harness/freeze.py --root .scratch/bench-v1-freeze
+   git worktree remove .scratch/bench-v1-freeze
+   ```
 3. Push the tag. The last command has to print the runs' commit:
    ```bash
    git tag bench-v1 <runs' commit>

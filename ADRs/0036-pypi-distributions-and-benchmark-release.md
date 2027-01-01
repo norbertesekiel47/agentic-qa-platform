@@ -38,10 +38,10 @@ D8's (a) asks for a tag `bench-v1` and a GitHub release, and says neither which 
 
 **Three commits matter,** and no two of them can be one:
 - **the freeze commit,** which #389 records in TESTING.md §5. `run.py` refuses the test split there, since it has no content hash file;
-- **the runs' commit,** which the test split's results file holds as `commit`;
+- **the runs' commit,** which the test split's results file holds as `commit`. It has to be on `main` before the runs start, since the tag publishes it with its whole history, and `make` refuses one that isn't in the history of the commit with the results;
 - **the commit with the results,** on `main`, which holds the start records and `bench/results/`.
 
-**The tag names the runs' commit.** A clone of the tag alone has no ref with a start record, so the guard (ADR-0022) lets a stranger start each app there as a first run, with the command as it was published, on the code that made the numbers. One line compares the tag with the results file. The tagged tree doesn't have the results, so the release holds them.
+**The tag names the runs' commit.** A clone of the tag alone has no ref with a start record, so the guard (ADR-0022) lets a stranger start each app there as a first run, with the command as it was published, on the code that made the numbers. One line compares the tag with the results file. The tagged tree can't have the test split's results file, which is named after that commit, so the release holds it.
 - *Turned down:* tagging the commit with the results. There a reproduction is a second run with one more option, a `--rerun-reason`, on code that may have moved since the runs.
 - *Turned down:* changing the guard to let an ordinary clone through. It is what keeps the test split to one run for each app, and a clone of the tag alone passes it as it is.
 - *Turned down:* an annotated tag. Cloning one prints a warning that the tag isn't a commit, and `git rev-parse bench-v1` prints the tag's own ID.
@@ -51,6 +51,6 @@ D8's (a) asks for a tag `bench-v1` and a GitHub release, and says neither which 
 **The release's text is generated and checked.** `bench/harness/bench_release.py make` writes the text and the files from Git alone, so the same commits give the same bytes, and `check` makes both again and names each difference, in the published release too. The whole text is compared and not only its hashes, because a changed command would matter as much as a changed hash. So `check` has to run from the commit that the release was made at, which the text names.
 - **No figure is in the text.** The results files in the release have them, each with its interval.
 - **Each command gets `uv run python` in front.** A results file holds only what came after it, such as `bench/harness/run.py conduit ...`, which nobody can run as it stands. Nothing else in a command is changed, and no option is taken out of one.
-- **What a results file holds can't change the text's structure.** Commands and reasons stand in fences that nothing in them can end, and are refused when they aren't one line of printable characters.
+- **What a results file holds can't change the text's structure.** Commands and reasons stand in fences that nothing in them can end, and are refused when they aren't one line of printable characters. So is a command that `run.py` or `flake.py` wouldn't have recorded, since the text says to type it as it stands, and an `@name` in an app's name or a machine, which GitHub makes a mention of even when it is escaped.
 
-**What `check` can't see:** where the tag points, a results file that was edited by hand before it was committed, and whether the Markdown beside a JSON is that JSON's.
+**What `check` can't see:** where the tag points, whether the freeze commit is the one that TESTING.md §5 records (it takes the one that the text names), a results file that was edited by hand before it was committed, and whether the Markdown beside a JSON is that JSON's. bench/README.md has a step for the first two.
