@@ -297,6 +297,28 @@ def test_every_mutant_is_in_exactly_one_shard(
     assert units == Counter((m.path, digit) for m in modules for digit in "0123456789")
 
 
+def test_two_units_that_fill_a_shard_each_never_meet_in_one(
+    gate: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A tenth of `heavy` is 0.95 of an equal share, so cuts at each twelfth of the
+    # whole put two in one shard, which then takes twice as long as the others.
+    seconds = {"test_light.py": 80_000, "test_heavy.py": 300_000}
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/shard-durations.json").write_text(json.dumps(seconds))
+    for name in ("light.py", "heavy.py"):
+        (tmp_path / name).write_text("x = 1\n")
+    monkeypatch.chdir(tmp_path)
+    map_type = type(gate["MODULES"][0])
+    modules = [
+        map_type(name, ("an entry",), (f"test_{name}",))
+        for name in ("light.py", "heavy.py")
+    ]
+
+    shards: list[dict[str, str]] = gate["split"](modules, 12)
+
+    assert max(len(shard.get("heavy.py", "")) for shard in shards) == 1
+
+
 def test_no_test_first_module_hides_a_line_from_mutmut(gate: dict[str, Any]) -> None:
     assert [at for m in gate["MODULES"] for at in gate["exempted"](m.path)] == []
 
