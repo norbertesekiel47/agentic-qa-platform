@@ -308,7 +308,7 @@ class TablesTests(VerifiedResultsTestCase):
             "Only the model's own check counts here.",
             "Another check that failed is shown in the run's row",
             "counts nowhere: it makes no detection and no false alarm.",
-            "the bug isn't listed for still rules out an exact match.",
+            "on an expectation that no model checks, still rules out an exact match.",
             "the run is a miss with a bug on, and no false alarm on the clean app.",
         ):
             self.assertIn(said, section.split("###")[0])
