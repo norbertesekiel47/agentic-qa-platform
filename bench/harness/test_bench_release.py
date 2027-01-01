@@ -370,8 +370,9 @@ def apart(text: str) -> tuple[list[str], list[str]]:
 def leaves(held: Any) -> Iterator[tuple[Any, Any]]:
     """Each object or list below `held`, with the key of each number that it has,
     written as a number or as an amount of money."""
-    pairs = held.items() if isinstance(held, dict) else enumerate(held)
-    for key, value in list(pairs):
+    keys = list(held) if isinstance(held, dict) else list(range(len(held)))
+    for key in keys:
+        value = held[key]
         if isinstance(value, dict | list):
             yield from leaves(value)
         elif re.fullmatch(r"[0-9.]+", str(value)):

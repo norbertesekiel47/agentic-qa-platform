@@ -133,7 +133,9 @@ def _split(place: str) -> tuple[str | None, str | None]:
     """The split and the overlay in the name of the results file at `place`. The
     comparison's has neither."""
     named = _PLACE.fullmatch(place)
-    return (named[2], named[3]) if named else (None, None)
+    if named is None:
+        return None, None
+    return named[2], named[3]
 
 
 def _places(typed: Sequence[str]) -> list[str]:
