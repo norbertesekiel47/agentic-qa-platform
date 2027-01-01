@@ -22,9 +22,11 @@ from unittest.mock import patch
 
 import bench_release
 import manifest
+import roster
 import starts
 from results_table import file_name
 from test_comparison import dev
+from test_results import ResultsTestCase
 from test_results_table import document, repeated
 from test_run_test_split import GuardedBench
 from test_starts import Repo, record
@@ -726,3 +728,188 @@ class RefusalTests(ReleaseTestCase):
 
         with patch.object(Path, "write_bytes", full):
             self.refuses("OSError")
+
+
+RIGHT = ["release.md and files/: OK, each is what Git gives"]
+WRONG = "release.md: not the text that `make` gives"
+
+
+class CheckTests(ReleaseTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.text = self.made()
+
+    def check(self, root: Path | None = None) -> tuple[int, list[str]]:
+        code, shown = release("check", str(self.out), f"--root={root or self.root}")
+        return code, shown.splitlines()
+
+    def reads(self, text: str, root: Path | None = None) -> tuple[int, list[str]]:
+        """What `check` says once the release's text is `text`."""
+        (self.out / "release.md").write_bytes(text.encode())
+        return self.check(root)
+
+    def test_what_make_wrote_is_right_however_its_lines_end(self) -> None:
+        text = self.text
+        for name, same in {
+            "as it was written": text,
+            "another line ending": text.replace("\n", "\r\n"),
+            "no newline at the end": text.removesuffix("\n"),
+            "two at the end": f"{text}\n",
+            "two of the other kind": f"{text}\r\n\r\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.reads(same), (0, RIGHT))
+
+    def test_git_alone_says_what_is_right(self) -> None:
+        """Not the disk, and not a later commit."""
+        for place in (self.test, *FROZEN):
+            self.put(place, "Made up: edited later\n")
+        self.assertEqual(self.check(), (0, RIGHT))
+        self.repo.commit()
+        self.assertEqual(self.check(), (0, RIGHT))
+
+    def test_each_difference_in_a_file_is_named(self) -> None:
+        folder = self.out / "files"
+        for name, raw in self.files().items():
+            with self.subTest(name):
+                (folder / name).write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+                said = f"files/{name}: not what Git has"
+                self.assertEqual(self.check(), (1, [said]))
+                (folder / name).unlink()
+                self.assertEqual(self.check(), (1, [f"files/{name}: missing"]))
+                (folder / name).write_bytes(raw)
+        (folder / "extra.txt").write_text("fake-text")
+        (folder / "a\x1b[31m").write_text("fake-text")
+        (folder / "roster.v1.json").unlink()
+        (folder / "roster.v1.json").mkdir()
+        self.assertEqual(
+            self.reads(self.text.replace("harmless", "fake-word")),
+            (
+                1,
+                [
+                    r"'files/a\x1b[31m': doesn't belong to the release",
+                    "files/extra.txt: doesn't belong to the release",
+                    "files/roster.v1.json: not what Git has",
+                    WRONG,
+                ],
+            ),
+        )
+
+    def test_without_its_files_each_is_missing(self) -> None:
+        names = sorted(self.files())
+        (self.out / "files").rename(self.out / "elsewhere")
+        said = [f"files/{each}: missing" for each in names]
+        self.assertEqual(self.check(), (1, said))
+
+    def test_any_other_difference_in_the_text_counts(self) -> None:
+        digest = sha256(FROZEN["bench/roster.v1.json"])
+        changed = f"{int(digest[0], 16) ^ 1:x}{digest[1:]}"
+        for name, (old, new) in {
+            "a digit of a hash": (digest, changed),
+            "a word": ("Don't merge.", "Do merge."),
+            "a command": ("--split test --resume", "--split test --resume "),
+            "a reason": ("Power cut", "Power cuts"),
+            "a file's name": ("| `roster.v1.json` |", "| `roster.json` |"),
+            "a blank line": ("\n\n## Files", "\n\n\n## Files"),
+            "a line above it all": ("This is the", "\nThis is the"),
+            "a byte that is no text": ("None is repeated", "None is \udcff repeated"),
+        }.items():
+            with self.subTest(name):
+                text = self.text.replace(old, new, 1)
+                self.assertNotEqual(text, self.text)
+                raw = text.encode(errors="surrogateescape")
+                (self.out / "release.md").write_bytes(raw)
+                self.assertEqual(self.check(), (1, [WRONG]))
+
+    def test_what_it_cannot_compare(self) -> None:
+        silent = "release.md: doesn't say what it was made from"
+        refused = "release.md: `make` would refuse what it was made from"
+        (frozen,) = re.findall(r"- \*\*The benchmark was frozen.*\n", self.text)
+        shape = (
+            "not bench/results/NAME.json with a name that `write` gives, nor "
+            "bench/results/comparison-SHA.md"
+        )
+        first = "the first file has to be a test split's, without an overlay"
+        no_rows = re.sub(r"(?m)^\| `.*\n", "", self.text)
+        nobody, text = "d" * 40, self.text
+        for name, (changed, said) in {
+            "nothing in it": ("", silent),
+            "no freeze commit": (text.replace(frozen, ""), silent),
+            "two of them": (text.replace(frozen, frozen * 2), silent),
+            "no whole commit": (text.replace(self.at, "fake"), silent),
+            "no files": (no_rows, silent),
+            "another freeze commit": (
+                text.replace(self.freeze, nobody),
+                f"{refused}: --freeze: Git has no such commit",
+            ),
+            "another results commit": (
+                text.replace(self.at, nobody),
+                f"{refused}: the results files' commit: Git has no such commit",
+            ),
+            "no test split's file": (
+                text.replace(Path(self.test).stem, Path(self.dev).stem),
+                f"{refused}: {self.dev}: {first}",
+            ),
+            "a place of another shape": (
+                text.replace(f"`{self.dev}`", "`bench/results/../fake.json`"),
+                f"{refused}: file 2: {shape}",
+            ),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.reads(changed), (2, [f"error: {said}"]))
+        with self.subTest("a clone without the commits"):
+            shallow = self.out.with_name("clone")
+            here = f"file://{self.root}"
+            self.repo.git("clone", "-q", "--depth=1", here, str(shallow))
+            said = f"error: {refused}: --freeze: Git has no such commit"
+            self.assertEqual(self.reads(text, shallow), (2, [said]))
+        (self.out / "release.md").unlink()
+        self.assertEqual(self.check(), (2, ["error: release.md: no such file"]))
+
+
+class WrittenTests(ResultsTestCase):
+    def test_what_write_gives_can_be_released_and_checked(self) -> None:
+        """Faked runs of both apps, `conduit`'s the second of two, each with a flake
+        run, and the file that `results.py write` makes of them."""
+        frozen = self.repo.git("rev-parse", "HEAD").strip()
+        self.bench.write(roster.ROSTER, "{}\n")
+        split = (self.root / manifest.SPLIT_HASH).read_text()
+        self.bench.write(roster.SPLIT_HASH, split)
+        runs = self.repo.commit()
+        self.finish(split="test")
+        self.fresh("again")
+        self.ran("--rerun-reason", REASON)
+        folders = self.out, self.finish("shop", split="test")
+        flakes = self.flaked(), self.flaked("shop")
+        found = self.written(*folders, flakes=flakes)
+        self.repo.commit()
+        (place,) = (path for path in self.files() if path.suffix == ".json")
+        out = self.root / ".scratch" / "release"
+        typed = ("make", f"{FOLDER}/{place.name}", f"--freeze={frozen}", f"--out={out}")
+        self.assertEqual(release(*typed, "--root=."), (0, f"{out}\n"))
+        self.assertEqual(release("check", str(out), "--root=.")[0], 0)
+        lines = (out / "release.md").read_text().splitlines()
+        self.assertEqual(
+            [line for line in lines if ", started " in line],
+            [
+                f"{each['app']}, run {each['number']}, started {each['started_at']}, "
+                f"commit {runs}, in these results: {shown}, reason for running again: "
+                f"{reason}"
+                for each, shown, reason in zip(
+                    found["starts"],
+                    ("no", "yes", "yes"),
+                    ("none", REASON, "none"),
+                    strict=True,
+                )
+            ],
+        )
+        commands = [
+            f"uv run python {command}"
+            for app in APPS
+            for kind in ("runs", "flake_runs")
+            for command in found[kind][app]["commands"]
+        ]
+        self.assertEqual(
+            [line for line in lines if line.startswith("uv run python ")], commands
+        )
+        self.assertEqual(len(commands), 4)

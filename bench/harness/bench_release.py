@@ -1,13 +1,15 @@
-"""Benchmark v1's release, made from committed files (#399; ADR-0036's amendment on
-`bench-v1`; bench/README.md, *Benchmark v1*).
+"""Benchmark v1's release, made from committed files and checked against them (#399;
+ADR-0036's amendment on `bench-v1`; bench/README.md, *Benchmark v1*).
 
-`make` writes the release's text and its files into a new folder. It reads Git and
-nothing else, repeats no figure, and starts no Docker, no browser and no model: the one
-program that it starts is `git`. A refusal is a ValueError that names a file by its
-checked place or its number, a key or an option, never what was typed or held.
+`make` writes the release's text and its files into a new folder, and `check` makes them
+again and names what differs. Both read Git for what is right, repeat no figure, and
+start no Docker, no browser and no model: the one program that they start is `git`. A
+refusal is a ValueError that names a file by its checked place or its number, a key or an
+option, never what was typed or held.
 
 Run: uv run python bench/harness/bench_release.py make bench/results/NAME.json
      [bench/results/FILE ...] --freeze COMMIT --out DIR [--root DIR]
+     uv run python bench/harness/bench_release.py check DIR [--root DIR]
 """
 
 import argparse
@@ -17,7 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -29,7 +31,7 @@ import starts
 from comparison import _PLACE, _UNFIT, FOLDER, _text
 from pydantic import ValidationError
 from results_table import _list, _machine, _table
-from starts import _env
+from starts import _env, _printed
 
 REPOSITORY: Final = "https://github.com/norbertesekiel47/agentic-qa-platform"
 RELEASE: Final = "release.md"
@@ -41,6 +43,10 @@ FROZEN: Final = (
 _COMPARISON: Final = re.compile(rf"{FOLDER}/comparison-[0-9a-f]{{12}}\.md")
 _ID: Final = re.compile("[0-9a-f]{40}|[0-9a-f]{64}")
 _SHA256: Final = re.compile("[0-9a-f]{64}")
+# A row of the release's table that names one of the results files.
+_LISTED: Final = re.compile(
+    rf"^\| `[^`\n]+` \| `({FOLDER}/[^`\n]+)` \| `", re.MULTILINE
+)
 # The values that `_machine` prints as they were typed. In a list, `escaped` would
 # escape nothing.
 _TYPED: Final = ("os", "architecture", "chromium")
@@ -168,7 +174,9 @@ def _read(root: Path, commit: str, place: str, whose: str) -> File:
 
 def _results(root: Path, source: Source) -> list[File]:
     """The results files, each JSON with the Markdown beside it."""
-    wanted = []
+    if not _has(root, source.at):
+        raise ValueError("the results files' commit: Git has no such commit")
+    wanted: list[str] = []
     for place in source.places:
         name, suffix = place.rsplit(".", 1)
         wanted += [place, f"{name}.md"] if suffix == "json" else [place]
@@ -263,7 +271,7 @@ def _runs(held: Any) -> dict[str, dict[str, Any]]:
 def _commands(held: Any) -> list[str]:
     """Each app's heading, and its commands as they were typed, but for the `uv run
     python` in front: the file leaves that out, and no command starts without it."""
-    blocks = []
+    blocks: list[str] = []
     for app, runs in _runs(held).items():
         blocks.append(f"### {_text(app)}")
         for what, run in runs.items():
@@ -355,26 +363,103 @@ def make(root: Path, typed: Sequence[str], frozen_at: str, out: Path) -> None:
         raise
 
 
+def check(root: Path, folder: Path) -> list[str]:
+    """Each difference between the release in `folder` and the one that Git gives for
+    what its text says it was made from, a line for each."""
+    try:
+        raw = (folder / RELEASE).read_bytes()
+    except FileNotFoundError:
+        raise ValueError(f"{RELEASE}: no such file") from None
+    text = _plain(raw.decode(errors="surrogateescape"))
+    release = _again(root, _source(text))
+    lines = _compared(folder / FILES, {each.name: each.raw for each in release.files})
+    if text != _plain(release.text):
+        lines.append(f"{RELEASE}: not the text that `make` gives")
+    return lines
+
+
+def _plain(text: str) -> str:
+    """`text` without what GitHub can change in a release's: how a line ends, and the
+    newlines after the last one."""
+    return text.replace("\r\n", "\n").rstrip("\n")
+
+
+def _source(text: str) -> Source:
+    """What the release's `text` says it was made from. None of it is judged yet."""
+    found = _LISTED.findall(text)
+    places = [each for each in found if f"{each.removesuffix('.md')}.json" not in found]
+    commits = [_named(shape, text) for shape in (READ_AT, FROZEN_AT)]
+    if not places or [len(each) for each in commits] != [1, 1]:
+        raise ValueError(f"{RELEASE}: doesn't say what it was made from")
+    (at,), (frozen_at,) = commits
+    return Source(places, at, frozen_at)
+
+
+def _named(shape: str, text: str) -> list[str]:
+    """Each commit that a line of `text` names as `shape` does."""
+    line = re.escape(shape).replace(re.escape("{}"), f"({_ID.pattern})")
+    return re.findall(f"^- {line}$", text, re.MULTILINE)
+
+
+def _again(root: Path, source: Source) -> Release:
+    """The release of `source`, which a text gave, once `make` would take it."""
+    try:
+        places = _places(source.places)
+        _refuse_freeze(root, source.frozen_at)
+        return _released(root, source._replace(places=places))
+    except ValueError as error:
+        raise ValueError(
+            f"{RELEASE}: `make` would refuse what it was made from: {_shown(error)}"
+        ) from None
+
+
+def _compared(folder: Path, wanted: Mapping[str, bytes]) -> list[str]:
+    """What of `wanted`, files by name, `folder` lacks or has otherwise, and what else
+    is there."""
+    there = {each.name: each for each in folder.iterdir()} if folder.is_dir() else {}
+    lines = []
+    for name in sorted({*wanted, *there}):
+        place = _printed(f"{FILES}/{name}")
+        if name not in there:
+            lines.append(f"{place}: missing")
+        elif name not in wanted:
+            lines.append(f"{place}: doesn't belong to the release")
+        elif not there[name].is_file() or there[name].read_bytes() != wanted[name]:
+            lines.append(f"{place}: not what Git has")
+    return lines
+
+
+def _shown(error: Exception) -> str:
+    """Our own message, or the type of any other error, which can quote a file."""
+    return str(error) if type(error) is ValueError else type(error).__name__
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Make the release of Benchmark v1 from committed files."
+        description="Make the release of Benchmark v1 from committed files, or check one."
     )
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("make", help="write the release's text and its files")
     one.add_argument("files", nargs="+", metavar=f"{FOLDER}/FILE")
     one.add_argument("--freeze", required=True, metavar="COMMIT")
     one.add_argument("--out", type=Path, required=True, metavar="DIR")
-    one.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
+    other = commands.add_parser("check", help="compare a release with what Git gives")
+    other.add_argument("folder", type=Path, metavar="DIR")
+    for each in (one, other):
+        each.add_argument("--root", type=Path, default=manifest.REPO_ROOT)
     args = parser.parse_args(argv)
     try:
-        make(args.root, args.files, args.freeze, args.out)
+        if args.command == "make":
+            make(args.root, args.files, args.freeze, args.out)
+            print(args.out)
+            return 0
+        lines = check(args.root, args.folder)
     except (ValueError, OSError) as error:
-        # Any error but our own can quote what a file holds.
-        shown = str(error) if type(error) is ValueError else type(error).__name__
-        print(f"error: {shown}", file=sys.stderr)
+        print(f"error: {_shown(error)}", file=sys.stderr)
         return 2
-    print(args.out)
-    return 0
+    right = f"{RELEASE} and {FILES}/: OK, each is what Git gives"
+    print("\n".join(lines) or right)
+    return 1 if lines else 0
 
 
 if __name__ == "__main__":
