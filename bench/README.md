@@ -280,7 +280,7 @@ It prints one JSON object:
 - `rows`, each with its `app`, `case`, `spec`, `run`, `outcome` and both counts. A bug's row was lost when it has no exact match, and a benign change's when it wasn't healed. Each of these is in the results file's `misses`, with the same `app`, `case`, `spec` and `run`;
 - `heals`, both counts summed over every run, those of the clean app and repeats included.
 
-It fails (exit 5) on a report of another split than dev, and on one whose receipts lack the counts, so an old report never reads as 0. The results file doesn't hold the counts. So commit the command's whole output with the text that publishes the results, beside the command line and the commit.
+It fails (exit 5) on a report of another split than dev, and on one whose receipts lack the counts, so an old report never reads as 0. Only exit 0 gives a count: when `jq` can't open a file, it exits 2 and still prints what it made of the others. The results file doesn't hold the counts. So commit the command's whole output with the text that publishes the results, beside the command line and the commit.
 
 ### Overlays
 
