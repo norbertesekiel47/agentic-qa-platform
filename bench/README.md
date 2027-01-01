@@ -43,6 +43,8 @@ uv run python bench/harness/results.py table bench/results/<name>.json   # write
 uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]   # the committed files of a dev baseline and its ablations, side by side in one Markdown file (The comparison table, below)
 uv run python bench/harness/flake.py <app> --out .scratch/<new dir> [--diagnostic [--repeat N] [--spec <id> ...]]   # flake, replay time and the $0 strict replay cost on the clean app, with no model call (Flake and replay time, below)
 uv run python bench/harness/verified.py <app> --max-usd USD --out .scratch/<new dir> [--overlay NAME]   # the app's twins in verified mode, scored, under a limit of their own; it makes paid model calls (The twins, in verified mode, below)
+uv run python bench/harness/bench_release.py make bench/results/<test name>.json [bench/results/<file> ...] --freeze <full commit> --out .scratch/<new dir> [--root DIR]   # Benchmark v1's release, its text and its files, from committed files alone; it publishes nothing (Benchmark v1, below)
+uv run python bench/harness/bench_release.py check .scratch/<dir> [--root DIR]   # compare a release that was made or downloaded with what Git gives (Benchmark v1, below)
 
 uv run python bench/harness/pilot.py <app> --out .scratch/<new dir> [--spec <id> ...] [--repeat 3] [--compiled-dir DIR] [--patches DIR]
 uv run python bench/harness/pilot.py conduit --spec login --spec read-article --spec post-comment --spec favorite-article --spec publish-article --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the five pilot specs' committed scripts and the hand-written benign patches
@@ -797,6 +799,128 @@ Each entry in `stops` has `after_run`, the number of the last run that has a rec
 | 3 | Stopped short, the source changed or couldn't be read at the end, the switch back to the clean app failed, or the report couldn't be written, which leaves no `report.json`. Once the report is written, a last line that can't be printed changes nothing. When the stop is `no_response`, look at the provider's usage page first (*A cost that isn't known*, above) |
 | 12 | A test secret can't be used, and nothing in exit 2's list was wrong. Also found before any Docker call |
 | 130 | Interrupted, up to the moment when the command has read the source for the last time and starts on its report. It wins over 3. A Ctrl-C after that moment is too late: the report keeps its table and its `exit`. When `unpriced.calls` isn't 0, look at the provider's usage page first, as above |
+
+## Benchmark v1
+
+Benchmark v1 is this benchmark as it was frozen: the cases, their split, their specs and their checks, with what the tool answered on them. **It isn't published yet.** #399 holds what is left, the tag `bench-v1` and the GitHub release of the same name. [ADR-0036](../ADRs/0036-pypi-distributions-and-benchmark-release.md)'s amendment on `bench-v1` has the choices and what was turned down.
+
+**Three commits matter.**
+
+| Commit | Where it is recorded | Can a run of the test split start there? |
+|---|---|---|
+| The freeze commit | TESTING.md §5 | No. It has no content hash file |
+| The runs' commit | `commit` in the test split's results file | Yes, as an app's first run |
+| The commit with the results, on `main` | The release's text | Only as one more run, with a `--rerun-reason` |
+
+**The tag `bench-v1` names the runs' commit.** There, a published command is an app's first run, typed as it stands, on the code that made the numbers. At the commit with the results it would be one more run, with one more option, on code that may have changed since. The tagged commit's own tree can't have the test split's results file, which is named after that commit, so the release holds it with the other files.
+
+**So the runs have to be made at a commit of `main`.** Pushing the tag publishes the runs' commit with everything before it, and a commit that never landed on `main` may hold what no review and no secret scan has seen. `make` refuses such a commit, but by then the one run is spent. So check it before the first start. This has to print `on main`:
+
+```bash
+git fetch origin
+git merge-base --is-ancestor HEAD origin/main && echo "on main"
+```
+
+**Making the release, and checking it:**
+
+```bash
+uv run python bench/harness/bench_release.py make bench/results/<test name>.json [bench/results/<file> ...] --freeze <full commit> --out .scratch/<new dir> [--root DIR]
+uv run python bench/harness/bench_release.py check .scratch/<dir> [--root DIR]
+```
+
+- **`make` writes a new folder** and prints its path. `release.md` is the release's text: the three commits, the version and the hashes that were frozen, each file with its sha256, every start of the test split, each app's commands with the machine they ran on, and how to run them again. It repeats no figure. `files/` has each file byte for byte as Git has it.
+- **The files** are the five frozen ones at the runs' commit (`manifest.v1.json`, `roster.v1.json`, the split hash of each, and the content hash), and the results files that you name, at `HEAD`. Name the test split's JSON first. After it, name any dev results files and `bench/results/comparison-<sha>.md`, in any order. The Markdown beside each JSON comes along without being named, and a file named twice is in the release once.
+- **It reads nothing from the disk or a clock,** so commit the files first. The same commits and files always give the same bytes. It starts no Docker, no browser and no model, and the one program that it runs is `git`.
+
+**What `make` refuses.** Exit 2, with nothing written, and a message that names a file by its place or its number, a key or an option, and never what was typed or held. In this order:
+1. a place of another shape than `bench/results/<name>.json`, with a name that `results.py write` gives, or `bench/results/comparison-<sha>.md`. The message has only its number among the files;
+2. a first file whose name isn't a test split's without an overlay, or a later one whose name says `test`;
+3. a `--freeze` that isn't a full commit ID, or that isn't a commit Git has;
+4. an `--out` that exists;
+5. a file that Git doesn't have at `HEAD`, the Markdown beside a JSON included;
+6. one that isn't a results file, whose name isn't the one that its contents give, or that has a run whose `source_unchanged` is false;
+7. a test split's file with a `commit` that Git doesn't have, that doesn't come after `--freeze` in the history, or that isn't in the history of the commit with the results;
+8. a frozen file that Git doesn't have at that commit, a hash file that doesn't hold exactly one sha256, or two split hash files that differ;
+9. a test split's file whose `freeze`, `manifest.version` or `manifest.hash` isn't what the frozen files give;
+10. a test split's file with a start record that isn't one, a command that isn't one line of printable characters or isn't as `run.py` or `flake.py` records one, a machine whose system, architecture or Chromium version isn't text, or an app's name or a machine with an `@name`, which GitHub would make a mention of.
+
+An option that the command doesn't have is exit 2 too, in `argparse`'s own words, which repeat it.
+
+**What `check` compares.** It takes the files' places, the commit that they were read at and the freeze commit from `release.md`, makes the release again from Git, and prints one line for each difference. In the text, `\r\n` counts as `\n`, and newlines at the end don't count, since GitHub can change both. Any other difference counts.
+
+| Exit | Meaning |
+|---|---|
+| 0 | `release.md` and every file are what Git gives. It says so in one line |
+| 1 | Something differs: a file in `files/` that is missing, that isn't what Git has or that doesn't belong there, or `release.md` |
+| 2 | It can't compare: there is no `release.md`, the text doesn't say what it was made from, or `make` would refuse that, as in a clone without the commits |
+
+**Checking the published release.** In an ordinary clone, check out the commit that the results files were read at, which the release's text names, since a later version of the command may word the text differently. Then type the commands of step 5 below. With `shasum` alone, save the lines of the release's text that start with a sha256 as `hashes.txt`, in a folder with the release's files, and type `shasum -a 256 -c hashes.txt` there. That shows that the files are the ones the text names, and not that Git has them.
+
+**Running it again.** Clone the tag alone:
+
+```bash
+git clone --single-branch --branch bench-v1 https://github.com/norbertesekiel47/agentic-qa-platform.git
+cd agentic-qa-platform
+uv sync --locked
+uv run playwright install --with-deps --only-shell chromium
+```
+
+- **In such a clone** each app starts as a first run, so the published commands need no option more. The release's text says what else you need and what it costs. `RecipeTests` in `harness/test_bench_release.py` tries this clone line, and the next two cases, on the guard.
+- **An ordinary clone is refused** at the tag, because its `main` holds the records of our runs: `it has a start record that HEAD doesn't, so merge it first`. Don't merge. Make the clone above.
+- **After `git fetch --tags`** the clone above is refused in the same way, once a later tag holds those records. A plain `git fetch` is fine.
+- **A source archive won't do,** because the commands read the commit from Git.
+- **Only `run.py --split test` has this check.** The dev, flake and verified commands run in any clone.
+
+**When v1 is spent.** The v1 test set is spent once its results influence a design decision (TESTING.md §5, ADR-0015). The next release then needs a new test set, v2.
+
+**What `check` can't see:**
+- where the tag points. Step 3 below prints that;
+- whether `--freeze` named the freeze commit. `make` takes any commit before the runs' commit, and `check` takes the one that the text names. Step 2 below compares that one's content hash with the text's;
+- a results file that was edited by hand before it was committed. `results.py write` judged it against the reports once, and nothing does so again;
+- whether the Markdown beside a JSON is that JSON's. `results.py table` writes it again from the JSON, and `git diff` then shows whether it changed.
+
+### Publishing it
+
+The maintainer's steps, for after #397. Nothing in this repository pushes the tag or makes the release on its own.
+
+1. Wait until `main` has the start records, the test split's JSON and Markdown, and every other file to publish. Then make the release and check it. Take `<freeze commit>` from TESTING.md §5's line *The freeze commit* in that checkout. It isn't the commit that the toggle runs were made from. The first command has to print nothing:
+   ```bash
+   git status --porcelain
+   git fetch origin
+   git switch --detach origin/main
+   uv sync --locked
+   uv run python bench/harness/bench_release.py make bench/results/<test name>.json [bench/results/<file> ...] --freeze <freeze commit> --out .scratch/bench-v1
+   uv run python bench/harness/bench_release.py check .scratch/bench-v1
+   ```
+2. Read `.scratch/bench-v1/release.md`. It has the commit for the next step. Then check the freeze commit that it names, since `make` and `check` take any earlier one. The second command has to print the text's hash of *Test cases, their specs and their checks*:
+   ```bash
+   git worktree add --detach .scratch/bench-v1-freeze <freeze commit>
+   uv run python bench/harness/freeze.py --root .scratch/bench-v1-freeze
+   git worktree remove .scratch/bench-v1-freeze
+   ```
+3. Push the tag. The last command has to print the runs' commit:
+   ```bash
+   git tag bench-v1 <runs' commit>
+   git push origin refs/tags/bench-v1
+   git ls-remote origin refs/tags/bench-v1
+   ```
+4. Publish:
+   ```bash
+   gh release create bench-v1 --verify-tag --title "Benchmark v1" --notes-file .scratch/bench-v1/release.md .scratch/bench-v1/files/*
+   ```
+5. Check what was published:
+   ```bash
+   gh release download bench-v1 --dir .scratch/bench-v1-published/files
+   gh release view bench-v1 --json body --jq .body > .scratch/bench-v1-published/release.md
+   uv run python bench/harness/bench_release.py check .scratch/bench-v1-published
+   ```
+6. Look at it as a stranger would. The second command has to print the runs' commit, and the third only tags:
+   ```bash
+   git clone --single-branch --branch bench-v1 https://github.com/norbertesekiel47/agentic-qa-platform.git .scratch/bench-v1-clone
+   git -C .scratch/bench-v1-clone rev-parse HEAD
+   git -C .scratch/bench-v1-clone for-each-ref --format='%(refname)'
+   ```
+7. Change this section's sentence that says it isn't published, in a pull request that closes #399.
 
 ## Pilot acceptance
 
