@@ -1,5 +1,5 @@
 [project]
-name = "aqa-core"
+name = "aqa-platform-core"
 version = "0.1.0"
 description = "Shared models for Agentic QA: spec, compiled script and verdicts."
 license = "Apache-2.0"
@@ -9,3 +9,7 @@ dependencies = ["pydantic==2.13.5", "pyyaml==6.0.3", "tzdata==2026.4"]
 [build-system]
 requires = ["uv_build>=0.11.15,<0.12"]
 build-backend = "uv_build"
+
+# The import name, which the distribution's name no longer gives (ADR-0036).
+[tool.uv.build-backend]
+module-name = "aqa_core"

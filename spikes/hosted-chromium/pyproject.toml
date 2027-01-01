@@ -9,7 +9,7 @@ description = "The hosted-compute spike's trial: sandboxed Chromium, timed and m
 license = "Apache-2.0"
 requires-python = ">=3.14"
 dependencies = [
-    "aqa-runner",
+    "aqa-platform-runner",
     "awslambdaric==4.1.0; sys_platform == 'linux'",
     "playwright==1.63.0",
 ]

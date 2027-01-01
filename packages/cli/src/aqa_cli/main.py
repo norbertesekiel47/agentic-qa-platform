@@ -20,7 +20,7 @@ app = typer.Typer(add_completion=False, pretty_exceptions_show_locals=False)
 
 def _show_version(value: bool) -> None:
     if value:
-        typer.echo(f"aqa {metadata.version('aqa-cli')}")
+        typer.echo(f"aqa {metadata.version('aqa-platform-cli')}")
         raise typer.Exit()
 
 

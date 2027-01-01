@@ -9,10 +9,10 @@ resolution-markers = [
 [manifest]
 members = [
     "aqa-bench-harness",
-    "aqa-cli",
-    "aqa-core",
     "aqa-hosted-chromium-spike",
-    "aqa-runner",
+    "aqa-platform-cli",
+    "aqa-platform-core",
+    "aqa-platform-runner",
     "aqa-workspace",
 ]
 constraints = [{ name = "litellm", specifier = "<0" }]
@@ -71,39 +71,56 @@ name = "aqa-bench-harness"
 version = "0.1.0"
 source = { virtual = "bench/harness" }
 dependencies = [
-    { name = "aqa-core" },
-    { name = "aqa-runner" },
+    { name = "aqa-platform-core" },
+    { name = "aqa-platform-runner" },
     { name = "playwright" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "aqa-core", editable = "packages/core" },
-    { name = "aqa-runner", editable = "packages/runner" },
+    { name = "aqa-platform-core", editable = "packages/core" },
+    { name = "aqa-platform-runner", editable = "packages/runner" },
     { name = "playwright", specifier = "==1.63.0" },
 ]
 
 [[package]]
-name = "aqa-cli"
+name = "aqa-hosted-chromium-spike"
+version = "0.1.0"
+source = { editable = "spikes/hosted-chromium" }
+dependencies = [
+    { name = "aqa-platform-runner" },
+    { name = "awslambdaric", marker = "sys_platform == 'linux'" },
+    { name = "playwright" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aqa-platform-runner", editable = "packages/runner" },
+    { name = "awslambdaric", marker = "sys_platform == 'linux'", specifier = "==4.1.0" },
+    { name = "playwright", specifier = "==1.63.0" },
+]
+
+[[package]]
+name = "aqa-platform-cli"
 version = "0.1.0"
 source = { editable = "packages/cli" }
 dependencies = [
-    { name = "aqa-core" },
-    { name = "aqa-runner" },
+    { name = "aqa-platform-core" },
+    { name = "aqa-platform-runner" },
     { name = "rich" },
     { name = "typer" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "aqa-core", editable = "packages/core" },
-    { name = "aqa-runner", editable = "packages/runner" },
+    { name = "aqa-platform-core", editable = "packages/core" },
+    { name = "aqa-platform-runner", editable = "packages/runner" },
     { name = "rich", specifier = "==15.0.0" },
     { name = "typer", specifier = "==0.27.2" },
 ]
 
 [[package]]
-name = "aqa-core"
+name = "aqa-platform-core"
 version = "0.1.0"
 source = { editable = "packages/core" }
 dependencies = [
@@ -120,29 +137,12 @@ requires-dist = [
 ]
 
 [[package]]
-name = "aqa-hosted-chromium-spike"
-version = "0.1.0"
-source = { editable = "spikes/hosted-chromium" }
-dependencies = [
-    { name = "aqa-runner" },
-    { name = "awslambdaric", marker = "sys_platform == 'linux'" },
-    { name = "playwright" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aqa-runner", editable = "packages/runner" },
-    { name = "awslambdaric", marker = "sys_platform == 'linux'", specifier = "==4.1.0" },
-    { name = "playwright", specifier = "==1.63.0" },
-]
-
-[[package]]
-name = "aqa-runner"
+name = "aqa-platform-runner"
 version = "0.1.0"
 source = { editable = "packages/runner" }
 dependencies = [
     { name = "anthropic" },
-    { name = "aqa-core" },
+    { name = "aqa-platform-core" },
     { name = "h11" },
     { name = "langchain-anthropic" },
     { name = "langgraph" },
@@ -156,7 +156,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = "==1.9.0" },
-    { name = "aqa-core", editable = "packages/core" },
+    { name = "aqa-platform-core", editable = "packages/core" },
     { name = "h11", specifier = "==0.16.0" },
     { name = "langchain-anthropic", specifier = "==1.7.4" },
     { name = "langgraph", specifier = "==1.2.14" },
@@ -173,10 +173,10 @@ version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "aqa-bench-harness" },
-    { name = "aqa-cli" },
-    { name = "aqa-core" },
     { name = "aqa-hosted-chromium-spike" },
-    { name = "aqa-runner" },
+    { name = "aqa-platform-cli" },
+    { name = "aqa-platform-core" },
+    { name = "aqa-platform-runner" },
 ]
 
 [package.dev-dependencies]
@@ -194,10 +194,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aqa-bench-harness", virtual = "bench/harness" },
-    { name = "aqa-cli", editable = "packages/cli" },
-    { name = "aqa-core", editable = "packages/core" },
     { name = "aqa-hosted-chromium-spike", editable = "spikes/hosted-chromium" },
-    { name = "aqa-runner", editable = "packages/runner" },
+    { name = "aqa-platform-cli", editable = "packages/cli" },
+    { name = "aqa-platform-core", editable = "packages/core" },
+    { name = "aqa-platform-runner", editable = "packages/runner" },
 ]
 
 [package.metadata.requires-dev]
