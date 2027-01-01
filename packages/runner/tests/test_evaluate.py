@@ -8,15 +8,17 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+from aqa_core.compiled import Assertion
 from aqa_core.config import ProjectConfig
 from aqa_runner import probes
 from aqa_runner.browser_session import BrowserSession, open_browser_session
 from aqa_runner.document_origins import PolicyEvent
 from aqa_runner.egress_proxy import EgressProxy
-from aqa_runner.evaluation import AssertionResult, Evaluation, evaluate
+from aqa_runner.evaluation import AssertionResult, Evaluation, bounded, evaluate
 from aqa_runner.redaction import NO_SECRETS, Redactor
 from playwright.async_api import async_playwright
 
@@ -197,6 +199,40 @@ def test_each_check_kind_is_not_evaluated_on_a_page_that_stopped_answering(
     assert events == ()
     assert app.probe_reads == {}
     assert time.monotonic() - started < 20
+
+
+def test_a_timeout_of_the_looks_own_is_not_the_pages_silence() -> None:
+    async def look() -> None:
+        raise TimeoutError("fake: the look's own")
+
+    with pytest.raises(TimeoutError, match=r"^fake: the look's own$"):
+        asyncio.run(bounded(look(), 1))
+
+
+def test_a_check_of_no_known_kind_raises_and_has_no_outcome(tmp_path: Path) -> None:
+    # No script validates with one. Were a kind added to the format and not
+    # here, its checks would end the run, and never pass or fail.
+    async def answering() -> str:
+        return "the page's text"
+
+    start = "http://app.example.test"
+    session = SimpleNamespace(redactor=NO_SECRETS, visible_text=answering)
+    evaluation = Evaluation(
+        targets={},
+        spec=a_spec(tmp_path, ProjectConfig(), start_url="/"),
+        start=start,
+        gate=gate(allowed=(start,)),
+        budget=1,
+        redactor=NO_SECRETS,
+    )
+    unknown = SimpleNamespace(id="a1", check="a_kind_to_come")
+
+    with pytest.raises(AssertionError, match="a_kind_to_come"):
+        asyncio.run(
+            evaluate(
+                cast(BrowserSession, session), cast(Assertion, unknown), evaluation
+            )
+        )
 
 
 def test_an_evaluation_scanning_with_another_redactor_than_its_sessions_is_refused(

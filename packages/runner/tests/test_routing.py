@@ -10,19 +10,21 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import re
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 
 import pytest
 from aqa_runner.browser_session import BrowserSession, open_browser_session
 from aqa_runner.egress import EgressGate, EgressPolicy
 from aqa_runner.egress_proxy import BlockedAttempt, BlockedAttempts, EgressProxy
-from aqa_runner.routing import refused_attempt, refused_sockets
-from playwright.async_api import BrowserContext, async_playwright
+from aqa_runner.routing import install_routes, refused_attempt, refused_sockets
+from playwright.async_api import BrowserContext, WebSocketRoute, async_playwright
 
 from packages.runner.tests.egress_fixtures import egress_proxy, serving
 from packages.runner.tests.test_egress_sessions import APP, EVIL, app_gate, load
@@ -141,6 +143,68 @@ def test_with_nothing_allowed_routing_takes_every_socket() -> None:
     nothing = EgressPolicy(allowed_origins=(), subresource_hosts=(), private_origins=())
 
     assert refused_sockets(nothing).search("wss://app.example.test/") is not None
+
+
+@dataclass
+class RoutedContext:
+    """A browser context that only keeps the socket handler it is given: a real
+    one never hands that handler an allowed socket, which `refused_sockets`
+    doesn't match."""
+
+    on_socket: Callable[[WebSocketRoute], Awaitable[None]] | None = None
+
+    async def route(self, _pattern: str, _handler: object) -> None:
+        pass
+
+    async def route_web_socket(
+        self,
+        _pattern: re.Pattern[str],
+        handler: Callable[[WebSocketRoute], Awaitable[None]],
+    ) -> None:
+        self.on_socket = handler
+
+
+@dataclass
+class RoutedSocket:
+    """A socket handed to that handler, and what the handler did with it."""
+
+    url: str
+    done: list[str] = field(default_factory=list)
+
+    def connect_to_server(self) -> None:
+        self.done.append("connected")
+
+    async def close(self) -> None:
+        self.done.append("closed")
+
+
+@pytest.mark.parametrize(
+    ("url", "done", "recorded"),
+    [
+        ("ws://app.example.test:8080/socket", ["connected"], []),
+        (
+            "ws://evil.example.test:8080/",
+            ["closed"],
+            [BlockedAttempt("websocket", "ws", "evil.example.test", 8080)],
+        ),
+    ],
+    ids=["allowed", "refused"],
+)
+def test_the_socket_handler_judges_again_each_socket_it_is_handed(
+    url: str, done: list[str], recorded: list[BlockedAttempt]
+) -> None:
+    # Were `refused_sockets` to match an allowed socket, the page would keep it.
+    context, blocked, socket = RoutedContext(), BlockedAttempts(), RoutedSocket(url)
+
+    async def scenario() -> None:
+        await install_routes(cast(BrowserContext, context), POLICY, blocked)
+        assert context.on_socket is not None
+        await context.on_socket(cast(WebSocketRoute, socket))
+
+    asyncio.run(scenario())
+
+    assert socket.done == done
+    assert list(blocked.counts) == recorded
 
 
 # The calls each of a session's browser contexts received, in order, so a

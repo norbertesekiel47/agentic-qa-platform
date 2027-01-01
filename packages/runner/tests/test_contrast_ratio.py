@@ -141,6 +141,7 @@ def test_a_colour_that_isnt_rgb_or_rgba_is_refused(colour: str, where: str) -> N
         answer(node(layers={"colour": WHITE, "image": False})),
         answer(node(layers=[{"colour": WHITE}])),
         answer(nodes={}),
+        answer(nodes=[node(), 7]),
     ],
     ids=[
         "none",
@@ -156,6 +157,7 @@ def test_a_colour_that_isnt_rgb_or_rgba_is_refused(colour: str, where: str) -> N
         "layers that aren't a list",
         "a layer without image",
         "nodes that aren't a list",
+        "a node that is a number",
     ],
 )
 def test_an_answer_of_any_other_shape_is_refused(read: object) -> None:

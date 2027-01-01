@@ -6,10 +6,12 @@ amendment on the egress proxy; SECURITY.md §7). Test-first (TESTING.md §2)."""
 import asyncio
 import socket
 import struct
-from typing import Any
+from typing import Any, cast
 
+import h11
 import pytest
 from aqa_runner.egress import Connection, EgressGate, EgressPolicy
+from aqa_runner.egress_peers import Peer
 from aqa_runner.egress_proxy import (
     KEPT_ATTEMPTS,
     BlockedAttempt,
@@ -115,6 +117,31 @@ def test_a_browser_connection_carries_one_request() -> None:
     # The second was never read, so never judged.
     assert [each.path for each in origin.seen] == ["/first"]
     assert egress.refusals == []
+
+
+def test_a_browser_read_again_before_its_answer_raises_and_gives_no_second_request() -> (
+    None
+):
+    async def scenario() -> list[h11.Event]:
+        reader = asyncio.StreamReader()
+        reader.feed_data(
+            get("http://app.example.test/first")
+            + get("http://evil.example.test/second")
+        )
+        unwritten = cast(asyncio.StreamWriter, None)
+        browser = Peer(h11.Connection(h11.SERVER), reader, unwritten)
+        events = [await browser.next(), await browser.next()]
+        # Waiting for more to read would never end, so it may not wait at all.
+        async with asyncio.timeout(5):
+            with pytest.raises(RuntimeError, match="a peer that waits"):
+                await browser.next()
+        return events
+
+    request, end = asyncio.run(scenario())
+
+    assert isinstance(request, h11.Request)
+    assert request.target == b"http://app.example.test/first"
+    assert isinstance(end, h11.EndOfMessage)
 
 
 def test_an_unreachable_upstream_drops_a_plain_request() -> None:

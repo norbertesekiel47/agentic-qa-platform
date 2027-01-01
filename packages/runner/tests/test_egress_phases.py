@@ -564,6 +564,25 @@ def test_leaving_the_proxy_between_phases_closes_cleanly() -> None:
         _ = proxy.url
 
 
+def test_a_phase_cannot_begin_outside_the_proxys_body() -> None:
+    # A phase opened there would be one that no exit ends.
+    async def scenario() -> EgressProxy:
+        proxy = EgressProxy(gate(allowed=("http://127.0.0.1:9",)))
+        with pytest.raises(RuntimeError, match="async with"):
+            await proxy.begin_phase()
+        async with proxy:
+            await proxy.end_phase()
+        with pytest.raises(RuntimeError, match="async with"):
+            await proxy.begin_phase()
+        return proxy
+
+    proxy = asyncio.run(scenario())
+
+    # Nothing was opened, so there is no phase to end.
+    with pytest.raises(RuntimeError, match="no open phase"):
+        asyncio.run(proxy.end_phase())
+
+
 def test_a_phase_cannot_begin_while_one_is_open_or_ending(watch: Watch) -> None:
     async def scenario() -> tuple[PhaseTraffic, int, int]:
         async with raw_upstream() as silent:
