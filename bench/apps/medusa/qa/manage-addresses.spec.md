@@ -22,9 +22,9 @@ steps:
   - Choose Sweden as the country
   - Save the address, with no phone number
 expect:
-  - The address book shows the saved address with its new city, Astrid Holm, Testvej 12, 2100, Aarhus, DK
-  - The address book no longer shows an address in Copenhagen
-  - The address book shows the second address, Maja Lindgren, Storgatan 5, 11455, Stockholm, SE
+  - The address book shows the saved address with its new city, "Astrid Holm Testvej 12 2100, Aarhus DK"
+  - The address book's text matches the pattern \A(?![\s\S]*Copenhagen), so no address in it is in Copenhagen any more
+  - The address book shows the second address, "Maja Lindgren Storgatan 5 11455, Stockholm SE"
 invariants: { inherit: true }
 tags: [account]
 ---
