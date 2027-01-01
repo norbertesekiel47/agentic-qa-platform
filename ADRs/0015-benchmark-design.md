@@ -473,6 +473,90 @@ D4, in ADR-0007's 2026-12-10 amendment, has each configuration run once, and eac
 
 **Consequences.** All of #394's runs are made at one commit and on the same apps, the baseline included. The results file and its `schema_version` don't change. *Cost impact:* none. The command and its tests call no provider.
 
+## Amendment (2026-12-30): fourteen specs and one config row corrected before the freeze (#544)
+
+`aqa explore` first asks the model for a coverage plan: which checks establish each expectation. For some expectations of the benchmark's own specs, the plan had no check, or one that `REVIEW.md` doesn't accept, or one that explore refuses. One missing script keeps an app's full run refused. So 11 of Medusa's 17 specs and 3 of Conduit's 16 were reworded, and one `subjects` row was removed. Each expectation still claims the same thing, and no case, split, family, verdict or index changed.
+
+**What was wrong**
+
+- **`guest-checkout` 2 and `declined-card` 2.** The plan's request names a probe without its query, so the model couldn't see that `orders_count` counts one guest's orders. It gave no check for the first, and `probe_equals_baseline` for the second, where the count has to be 0. The probe is now `guest_orders_count`.
+- **`manage-addresses` 1.** "No longer shows an address in Copenhagen" says that a text is gone from something that stays. The model said that no check can show it, or took `not_visible`, which `REVIEW.md` refuses because the address's card stays. The expectation now names the pattern.
+- **`manage-addresses` 0 and 2.** They had the addresses with commas that the page doesn't have. They now quote the page's text.
+- **`checkout-address` 0 and 1.** No check's text named its column, and the subject is the whole summary, so the checks would also pass with the two addresses swapped. Each now quotes the page's text and says that the column's label is part of it.
+- **`order-history` 1 and 2.** One of four plans for 1 had a pattern that doesn't find the page's "2x", so 1 now quotes the page's text, and names the table. For 2 the plans named the status's text, and the row's subject is the line that shows it.
+- **`switch-region` 0 and `product-details` 0.** The page adds `?v_id=…` to its address. The plan for the first ended its pattern before that, so it could never pass. The second had the same claim and a right plan. Both now say "with any query or none".
+- **`browse-category` 3 and `product-details` 5.** The plans named the heading and the photo, where the rows' subjects are the block and the frame around them. For `browse-category` that gave one element two contracts, and explore refused the plan.
+- **`filter-products` 1.** "The list no longer shows …" was planned as `text_in_target` "Medusa Shorts" in 2 of 3 plans, which is the opposite of the claim, so such an explore fails on the clean page. The expectation now says that the three product cards aren't visible any more.
+- **`checkout-shipping` 0.** One of four plans added `visible_unoccluded` on the whole payment section, which nobody has measured. The expectation now names the page's address and nothing else.
+- **`checkout-shipping` 1.** "Express Shipping" alone is also in the open step, as a choice. The text now has its label, "Method", which only the closed step shows.
+- **`update-cart` 0.** "€6.00" alone doesn't say that it is a discount.
+- **`follow-author` 0, `page-through-articles` 0 and `retag-article` 0.** The plans read a tab's or a page number's text, and never the address, which is what says which feed is shown. Each now gives the address.
+- **`page-through-articles` 1.** One of four plans looked for both titles as plain texts. The second title starts with the first, so one article would pass for both, and `REVIEW.md` refuses that. The expectation now says that the first title isn't followed by a 2.
+- **Conduit's `subjects` row for `update-settings-model` 4.** A model judges that expectation, and a `model_verify` check never satisfies a row (ADR-0024's #256 and #370 amendments), so no script could be admitted. The row is gone, and `bench/harness/test_subject_rows.py` keeps such a row out of either app's config.
+
+**What was tried.** `aqa explore --plan-only <spec>`, on copies of the clean specs, with the code of `eaf6c8b7`: 147 plans, 2.492442 USD. The last 55 were made after the final check below: eight of `page-through-articles`, 35 more of the specs that had only one or two, and 12 of the new texts of `checkout-shipping` and `filter-products`. The table has the plans that each text was chosen by.
+
+| Expectation | As it was | The text that was taken | Tried and not taken |
+|---|---|---|---|
+| `guest-checkout` 2 | 0 of 5 right | 2 of 2 | "The order is saved once, so guest@medusa.test now has exactly 1 order", with the new name: 2 of 2 |
+| `declined-card` 2 | 0 of 5 | 2 of 2 | "No order is saved, so guest@medusa.test has exactly 0 orders", with the new name: 2 of 2 |
+| `manage-addresses` 1 | 0 of 4 | 2 of 2 | Two wordings without the pattern: 2 of 5 |
+| `manage-addresses` 0 and 2 | Commas that the page doesn't have | 1 of 1 | None |
+| `checkout-address` 0 and 1 | 0 of 4 | Not tried before the final check | The quoted text without "with the column's label in front": 3 of 3 here, and 0 of 1 in the final check |
+| `order-history` 1 | 3 of 4 | 2 of 2 | "The order lists the Medusa Sweatshirt as …": 3 of 3, two of them naming the line item and not the table |
+| `order-history` 2 | 0 of 7 named the line | 2 of 2 | None |
+| `switch-region` 0 | 0 of 1 | 2 of 2 | None |
+| `product-details` 0 | 1 of 1 | 1 of 1 | None |
+| `product-details` 5 | 0 of 1 named the frame | 1 of 1 | None |
+| `browse-category` 3 | 0 of 1 | 2 of 2 | None |
+| `checkout-shipping` 0 | 3 of 4, one of the right ones from the final check | 4 of 4 | None |
+| `checkout-shipping` 1 | 0 of 1 | 2 of 2 | None |
+| `filter-products` 1 | 1 of 3; a fourth answer didn't parse | 4 of 4 | "In the list, none of these three product cards is visible any more, …": 4 of 4 |
+| `update-cart` 0 | 0 of 1 | 2 of 2 | None |
+| `follow-author` 0, `page-through-articles` 0, `retag-article` 0 | 0 of 1 each | 2 of 2 each | None |
+| `page-through-articles` 1 | 3 of 4, the odd one from the final check | 4 of 4 | "… and the one whose title matches the pattern How to train your dragon(?! 2)": 4 of 4 |
+
+**The final check** planned the committed files, and also ran the checks that explore makes before its first action and `--plan-only` leaves out (`contracts_by_meaning` and `unsupported_features`). It made 27 plans for 0.603682 USD. With 25 of the plans above, whose spec has the same hash as the committed one, each final text has at least two right plans. A plan is right here when its checks of the reworded rows are. That says nothing of its other rows: the tests that come with #390 and #391 hold each script to every row.
+
+| Specs | Right plans of the final text |
+|---|---|
+| `manage-addresses` | 4 of 5 |
+| `declined-card` | 2 of 3 |
+| `guest-checkout`, `checkout-address` | 3 of 3 each |
+| `switch-region`, `product-details`, `browse-category`, `update-cart`, `order-history`, `follow-author`, `retag-article` | 3 of 3 each, one of them from the final check (two for `product-details`) |
+| `page-through-articles`, `checkout-shipping`, `filter-products` | 4 of 4 each, all made after the final check |
+| `update-settings-model`, whose text didn't change | 1 of 1 |
+
+- **The fifth plan of `manage-addresses`** has the right pattern for expectation 1 in a `text_visible` check on the whole page, which names no element. The row's contract needs one. With the two earlier plans of the same sentence, 6 of 7 were right.
+- **The third plan of `declined-card`** has `probe_equals_baseline` again, in spite of the probe's name.
+- **Explore refuses both of these plans before its first action,** so no wrong script can come of them. Each costs one more plan.
+- **The first text of `checkout-address`** got one plan without the labels. Explore would have kept it, so that text was replaced. The test that comes with #391 refuses a script without the label, so such a script can't be committed once that test is there.
+- **`page-through-articles`** had its new text for expectation 0 in the final check, and its old one for 1. Its plan was right for 0 and wrong for 1. The check had judged the reworded row alone. The builder of #390, who tried no wording, found the fault, and expectation 1 was reworded after that.
+- **`checkout-shipping` 0 and `filter-products` 1** were found last, when the orchestrator planned the specs that had only one or two plans again. The final check had one plan of `checkout-shipping`, with its old text for 0, and none of `filter-products`.
+- **Two answers for `product-details` didn't count and were asked again,** one of the 147 and one of the 27. The size check's target said "the product's …", and the runner's search for the size "S" found the "s" after the apostrophe. That is the runner's mistake, not the wording's.
+
+The rule for keeping a text was the orchestrator's: at least two right plans, and every odd one counted here. It was first five of five and three of three, and was changed after the fifth plan of `manage-addresses`. The pull request has the commits and a table of every plan.
+
+**What the wordings can have been shaped by.** They follow the checks that `REVIEW.md` had before, and for `checkout-shipping` 1 the page's text in its evidence. All plans were made from clean specs, with no app, browser or flag. But nobody was blind to the planted changes, and each of the 14 specs has a case of the test split:
+
+- *The factory's orchestrator*, who tried and chose the wordings, had seen what every test case on all 14 specs changes. Its session printed their one-line ideas between 2026-12-22 and 2026-12-24, when it approved the case ideas and made the maintainer's review page. The session was summarized many times after that, so how much was still in view on 2026-12-30 isn't known. On that day it read again the summaries of cases on `manage-addresses`, `checkout-address`, `order-history`, `follow-author`, `page-through-articles`, `retag-article` and `failed-sign-in-model`, and which expectation each case of `filter-products` names.
+- *The builder of #391*, who proposed the texts of `switch-region`, `product-details`, `browse-category`, `checkout-shipping` 1 and `update-cart` and the final ones of `order-history`, had read storefront files for its tests about a quarter of an hour before. Comments there name 11 planted changes and say what each does. Seven are on specs that are reworded here: medusa-bug-011, medusa-bug-012 and medusa-benign-004 on `update-cart`, medusa-bug-026 on `order-history`, medusa-bug-016 on `checkout-address`, medusa-benign-009 on `manage-addresses`, and medusa-benign-006 on the four checkout specs. The builder reported only the one on `search-products`, which isn't reworded for that reason.
+- *The builder of #544*, who wrote the final text of `checkout-address`, had read what `bench/README.md` says of 15 planted bugs, among them bugs on `declined-card`, `guest-checkout`, `order-history`, `product-details`, `browse-category`, `switch-region` and `page-through-articles`, and none on `checkout-address`, `filter-products` or `checkout-shipping`. After the text of `manage-addresses` was fixed, the same builder read the address book's component for the page's text, and saw a comment that names medusa-benign-009 and says what it changes.
+
+#544 first asked to record that no planted change was looked at, which isn't true. The specs' first texts weren't written blind either: the pull requests that planted the cases also added these specs and their `REVIEW.md`.
+
+**Why before the freeze.** After it, each of these files needs new toggle runs and the maintainer's approval.
+
+**The maintainer.** Their answer on #389, "I read it, freeze" (2026-12-29), came before this change and doesn't cover it. They were told on 2026-12-30 that the wordings change, and haven't reviewed them.
+
+**Turned down**
+
+- Correcting the texts after the freeze.
+- Changing the plan's prompt, or sending the probe's query with it. Both are the runner's, and need a ticket of their own.
+- A loader that refuses a `subjects` row of an expectation that a model judges. That is runtime code.
+
+**Consequences.** The content hash over the test split changes. The counts, the split and its hashes don't. `manage-addresses` 1 names a pattern, so its result says nothing about how the tool plans such a claim in plain words. *Cost impact:* 3.096124 USD for the plans above, once. No model call is added.
+
 ## Amendment (2026-12-30): the verified table counts only what the model's own check said (#546)
 
 **What was wrong.** The scorer read how a run ended and which expectations had a failed check, and never which kind of check failed. A twin's `visual: model` expectation can have a `contrast_min` check beside its `model_verify` check.

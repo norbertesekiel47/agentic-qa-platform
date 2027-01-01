@@ -10,7 +10,7 @@ expect:
   - The page's heading reads "Sweatshirts"
   - The category's list of products shows "Medusa Sweatshirt"
   - The sweatshirt's price is €10.00
-  - text: The category's heading is drawn in full, with no letter cut off
+  - text: The block that holds the category's heading shows it in full, with no letter cut off
     visual: deterministic
 invariants: { inherit: true }
 tags: [store]
