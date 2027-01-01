@@ -126,8 +126,9 @@ SPREAD = r"median 3\.0 s\, slowest 5\.0 s"
 NO_BUG = r"not measured\: There was no bug to detect"
 MACHINE = r"Fake 1\.0, arm64, Chromium 149\.0\.1\.2"
 MODEL = r"claude\-x (anthropic), effort none, fallback none"
-RUN = r"bench\/harness\/run\.py shop \-\-split test"
-FLAKE_RUN = r"bench\/harness\/flake\.py shop \-\-out \.scratch\/x"
+# A file has a command from its script's name on, and the section has all that is typed.
+RUN = r"uv run python bench\/harness\/run\.py shop \-\-split test"
+FLAKE_RUN = r"uv run python bench\/harness\/flake\.py shop \-\-out \.scratch\/x"
 VERIFIER = r"claude\-y (anthropic), effort none, fallback none"
 NO_CLEAN = r"not measured\: No spec ran on the clean app"
 # The whole section, so a changed word, a lost blank line or a part out of its order shows.
@@ -227,7 +228,7 @@ Cold is a spec's first replay after the app's containers were recreated, in a ne
 | App | Runs | Command | Models | Machine | Spent on models |
 |---|---|---|---|---|---|
 | conduit | test split | {RUN} | healer: {MODEL} | {MACHINE} | 0\.09 USD |
-| shop | test split | {RUN}; again | healer: {MODEL} | {MACHINE} | 0\.09 USD |
+| shop | test split | {RUN}; uv run python again | healer: {MODEL} | {MACHINE} | 0\.09 USD |
 | conduit | repeated replays | {FLAKE_RUN} | none | {MACHINE} | none |
 | shop | repeated replays | {FLAKE_RUN} | none | {MACHINE} | none |
 
@@ -276,8 +277,8 @@ What to read with these numbers:
 - fake\-note
 
 The verified tables are in the baseline's file. Their commands:
-- conduit, judged by claude\-y: fake\-command
-- shop, judged by claude\-y: fake\-command
+- conduit, judged by claude\-y: uv run python fake\-command
+- shop, judged by claude\-y: uv run python fake\-command
 
 ---
 

@@ -359,7 +359,13 @@ def _made(held: Any) -> str:
 
 
 def _commands(*runs: Any) -> str:
-    return "; ".join(_text(each) for run in runs for each in run["commands"])
+    return "; ".join(_typed(each) for run in runs for each in run["commands"])
+
+
+def _typed(command: Any) -> str:
+    """All that is typed for the recorded `command`. A file has it from the script's name
+    on, as Python saw it, and the scripts can't be run by their names alone."""
+    return f"uv run python {_text(command)}"
 
 
 def _models(models: Any) -> str:
@@ -404,7 +410,7 @@ def _developed(files: Sequence[File]) -> list[str]:
     if verified["measured"]:
         commands = _list(
             f"{_text(each['app'])}, judged by {_text(each['model']['model'])}: "
-            f"{_text(each['command'])}"
+            f"{_typed(each['command'])}"
             for each in verified["tables"]
         )
         blocks.append(
