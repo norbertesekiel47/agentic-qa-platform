@@ -82,51 +82,56 @@ STOPS: Final = {
     "clean_unanswered": "a spec gave no answer twice on the clean app",
 }
 
-MEASURED: Final = """## What was measured
-
-The tool checks a web app against specs: short tests written in plain English. To measure it, known changes were switched on one at a time in a copy of an open-source app, every spec was run each time, and the tool's answers were compared with the right ones, which were written down beforehand.
+# README's results section (readme_results.py) has these texts too, under headings of its
+# own. So where one stands below a heading here, the two are apart.
+MEASURED_TEXT: Final = """The tool checks a web app against specs: short tests written in plain English. To measure it, known changes were switched on one at a time in a copy of an open-source app, every spec was run each time, and the tool's answers were compared with the right ones, which were written down beforehand.
 
 - **Bug:** a planted fault that makes something a spec expects untrue. The tool should report a problem.
 - **Harmless change:** the page changes, but everything the specs expect is still true. The tool should repair its script and pass.
 - **Clean app:** nothing is switched on. The tool should report nothing."""
+MEASURED: Final = f"## What was measured\n\n{MEASURED_TEXT}"
 
-RESULTS: Final = """## Results
+RESULTS_TEXT: Final = "An interval shows how far the true rate could plausibly be from the measured one. Few cases make a wide interval."
+RESULTS: Final = f"## Results\n\n{RESULTS_TEXT}"
 
-An interval shows how far the true rate could plausibly be from the measured one. Few cases make a wide interval."""
-
-DEFINITIONS: Final = """- **Detected:** at least one spec failed on something the bug was known to break.
+DEFINED: Final = """- **Detected:** at least one spec failed on something the bug was known to break.
 - **Matched exactly:** in every spec listed for the bug, the tool gave exactly the known answer, and every other check passed.
 - **General page check:** an error the page raised, a failed server request or a broken image, not something the spec's text expects.
 - **Repaired:** in every spec listed for the change, the tool noticed it, found the element again, and every expectation then passed. Passing without a repair counts as a miss.
 - **Problems reported by other specs:** reports by specs that the change wasn't listed under. They may be real effects that nobody listed.
-- **Repair attempt:** any run that called a paid model, whether or not the repair worked. A run cut short when its command stopped is left out, because what it spent isn't the cost of a whole attempt.
+- **Repair attempt:** any run that called a paid model, whether or not the repair worked. A run cut short when its command stopped is left out, because what it spent isn't the cost of a whole attempt."""
+# With the way to `bench/` from the page that it stands on.
+LIMITS: Final = "[bench/README.md]({}README.md#what-the-results-must-say) lists the limits to read with these numbers."
+DEFINITIONS: Final = f"{DEFINED}\n\n{LIMITS.format('../')}"
 
-[bench/README.md](../README.md#what-the-results-must-say) lists the limits to read with these numbers."""
-
-FLAKE_RUNS: Final = """## Repeated replays
-
-A flake run replays an app's specs over and over on the clean app. An unreliable replay is one that didn't pass, whatever it ended as, of a spec that passed at least once. Nothing limits how often such a run may be made, so this one may have been made again after an earlier one, and only the report that was given shows."""
-BROKEN: Final = """### Specs that never passed
-Each has a broken script, not an unreliable one, and is in neither rate above."""
+FLAKE_RUNS_TEXT: Final = """A flake run replays an app's specs over and over on the clean app. An unreliable replay is one that didn't pass, whatever it ended as, of a spec that passed at least once. Nothing limits how often such a run may be made, so this one may have been made again after an earlier one, and only the report that was given shows."""
+FLAKE_RUNS: Final = f"## Repeated replays\n\n{FLAKE_RUNS_TEXT}"
+BROKEN_TITLE: Final = "Specs that never passed"
+BROKEN_TEXT: Final = (
+    "Each has a broken script, not an unreliable one, and is in neither rate above"
+)
+FLAKY_TITLE: Final = "Specs that both passed and failed"
 TIMES: Final = """- **Time:** the replay's own, as the tool prints it, with the spec's reset. It leaves out starting Python, admitting the spec, starting and stopping Playwright's driver, and writing the run's two documents.
 - **Wider time:** adds the driver's start and stop and those two documents. It still isn't the whole process.
 - **Cold:** a spec's first replay after the app's containers were recreated, in a new browser. It isn't a cold machine: the disk cache and Docker may be warm.
 - **Back to back:** the same spec replayed again at once.
 - **A sample that didn't pass** gives no time, and isn't counted as an unreliable replay. None is replaced."""
 
-REPEATED: Final = """### Runs repeated because the first gave no answer
+REPEATED_TITLE: Final = "Runs repeated because the first gave no answer"
+REPEATED: Final = f"""### {REPEATED_TITLE}
 The repeat is the one that counts in the figures."""
-UNANSWERED: Final = """### Specs that gave no answer twice, where none was expected
+UNANSWERED_TITLE: Final = "Specs that gave no answer twice, where none was expected"
+UNANSWERED: Final = f"""### {UNANSWERED_TITLE}
 These are in no figure."""
-MODEL_CHECKED: Final = """### Checks that a model makes
+MODEL_CHECKED_TITLE: Final = "Checks that a model makes"
+MODEL_CHECKED: Final = f"""### {MODEL_CHECKED_TITLE}
 These are in no figure above. They count only in a table of their own:"""
 SEE_VERIFIED: Final = "see *The verified tables*, below"
 
-VERIFIED: Final = """## The verified tables
-
-A verified run replays an app's twins: copies of its specs, each with an expectation about how a page looks that a paid model judges. Each table is one run with one such model. Nothing here is in a figure or an amount above.
+VERIFIED_TEXT: Final = """A verified run replays an app's twins: copies of its specs, each with an expectation about how a page looks that a paid model judges. Each table is one run with one such model. Nothing here is in a figure or an amount above.
 
 Only the model's own check counts here. A bug counts as detected, and a run of the clean app as a false alarm, only when that check failed. Another check that failed is shown in the run's row in the results file and counts nowhere: it makes no detection and no false alarm. A failed invariant, or a failed check on an expectation that no model checks, still rules out an exact match. When the model gave no verdict, the run is a miss with a bug on, and no false alarm on the clean app."""
+VERIFIED: Final = f"## The verified tables\n\n{VERIFIED_TEXT}"
 # Its rows, and the key of each one's figure. The first three are named as in *Results*.
 VERIFIED_FIGURES: Final = (
     *(
@@ -345,10 +350,7 @@ def _replays(results: Any) -> list[str]:
     flake, times = figures["flake"], figures["replay_time"]
     if not flake["measured"]:
         return []
-    broken, flaky = (
-        _list(f"{each['app']}: {each['spec']}" for each in flake[name])
-        for name in ("broken", "flaky")
-    )
+    broken, flaky = (_list(map(_replayed, flake[name])) for name in ("broken", "flaky"))
     samples = [
         (
             each["app"],
@@ -373,12 +375,18 @@ def _replays(results: Any) -> list[str]:
     ]
     return [
         FLAKE_RUNS,
-        f"{BROKEN}\n\n{broken}",
-        f"### Specs that both passed and failed\n{flaky}",
+        f"### {BROKEN_TITLE}\n{BROKEN_TEXT}.\n\n{broken}",
+        f"### {FLAKY_TITLE}\n{flaky}",
         f"### Replay times\n{timed}",
         TIMES,
         f"### Flake runs\n{_table(('App', 'Command', 'Machine', 'Ended'), made)}",
     ]
+
+
+def _replayed(found: Any) -> str:
+    """One spec that never passed, or that both passed and failed. Nothing of it is
+    escaped: README's section, which has it too, escapes the whole."""
+    return f"{found['app']}: {found['spec']}"
 
 
 def _steps(timed: Any) -> str:

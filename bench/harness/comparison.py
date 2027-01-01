@@ -74,30 +74,45 @@ class File(NamedTuple):
 def _read(root: Path, number: int, typed: str) -> File:
     """The dev results file that was `typed` as the file of that `number`, as Git has it.
     Its place is judged before it is shown or becomes part of a command."""
+    _refuse_split(number, typed)
+    try:
+        raw = starts.file_at(root, "HEAD", typed)
+    except ValueError:
+        raise ValueError(f"{typed}: Git has no such file at HEAD") from None
+    return _checked(typed, raw, lambda file: compared([file]))
+
+
+def _named_file(number: int, typed: str) -> re.Match[str]:
+    """The place that was `typed` as the file of that `number`, once it has its shape."""
     named = _PLACE.fullmatch(typed)
     if named is None:
         raise ValueError(
             f"file {number}: not {FOLDER}/NAME.json with a name that `write` gives"
         )
-    if named[2] != "dev":
+    return named
+
+
+def _refuse_split(number: int, typed: str) -> None:
+    """Refuse a place that isn't a dev file's by its name."""
+    if _named_file(number, typed)[2] != "dev":
         raise ValueError(f"{typed}: split: the table is of the dev split alone")
-    try:
-        raw = starts.file_at(root, "HEAD", typed)
-    except ValueError:
-        raise ValueError(f"{typed}: Git has no such file at HEAD") from None
+
+
+def _checked(place: str, raw: str | bytes, shown: Callable[[File], object]) -> File:
+    """The results file at `place`, which holds `raw`, once `shown` can print it."""
     try:
         held = json.loads(raw)
         results_table.render(held)  # as `results.py table` judges it
-        file = File(typed, (held["overlay"] or {"name": ""})["name"], held)
-        name, _, _ = results_table.file_name(held), file.shared, compared([file])
+        file = File(place, (held["overlay"] or {"name": ""})["name"], held)
+        name, _, _ = results_table.file_name(held), file.shared, shown(file)
         kept = all(run["source_unchanged"] for run in held["runs"].values())
     except _UNFIT:
-        raise ValueError(f"{typed}: not a results file") from None
-    if name != named[1]:
-        raise ValueError(f"{typed}: not the name that its contents give")
+        raise ValueError(f"{place}: not a results file") from None
+    if name != Path(place).stem:
+        raise ValueError(f"{place}: not the name that its contents give")
     if not kept:
         raise ValueError(
-            f"{typed}: source_unchanged: false, so no commit has these numbers"
+            f"{place}: source_unchanged: false, so no commit has these numbers"
         )
     return file
 
@@ -130,14 +145,8 @@ def compared(files: Sequence[File]) -> str:
         f"```bash\n{' '.join([COMMAND, *(each.place for each in files)])}\n```",
         results_table.OPENING["dev"],
         CHANCE,
-        (
-            f"Every run was made at commit {_text(held['commit'])}. Each figure is "
-            f"over every app in the files: {' and '.join(map(_text, held['runs']))}."
-        ),
-        *(
-            f"**{_text(app)} is not in these files.** No figure below covers it."
-            for app in held["apps"]["missing"]
-        ),
+        f"Every run was made at commit {_text(held['commit'])}. {_covered(held)}",
+        *_missing(held),
         results_table.RESULTS,
         _table(("Configuration", "Its overlay sets", *titles), map(_figures, files)),
         results_table.DEFINITIONS,
@@ -147,6 +156,18 @@ def compared(files: Sequence[File]) -> str:
         _judged(held["verified"]),
     ]
     return "\n\n".join(blocks) + "\n"
+
+
+def _covered(held: Any) -> str:
+    apps = " and ".join(map(_text, held["runs"]))
+    return f"Each figure is over every app in the files: {apps}."
+
+
+def _missing(held: Any) -> list[str]:
+    return [
+        f"**{_text(app)} is not in these files.** No figure below covers it."
+        for app in held["apps"]["missing"]
+    ]
 
 
 def _text(held: Any) -> str:
