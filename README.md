@@ -109,14 +109,32 @@ Python (FastAPI, LangGraph, Playwright) · Next.js dashboard (static, on S3 + Cl
 
 Scope and order: [ROADMAP.md](ROADMAP.md).
 
-## Quickstart *(planned)*
+## Install *(from Release 0.1)*
+
+The CLI goes on PyPI with Release 0.1 ([#400](https://github.com/norbertesekiel47/agentic-qa-platform/issues/400)) and not before. Until then, run it from a checkout, as [Try it](#try-it) does. From 0.1 on:
 
 ```bash
-uvx agentic-qa init
+python3.14 -m venv .venv && . .venv/bin/activate
+pip install aqa-platform-cli
+playwright install --with-deps --only-shell chromium
+```
+
+That gives you the `aqa` command on macOS or Linux with Python 3.14 or later, and our direct dependencies at the versions we test. It doesn't promise:
+
+- **the browser**, a separate download, which the third command makes;
+- **a Linux host that lets Chromium's sandbox start.** `aqa` never runs a browser without it, and Ubuntu 23.10 and later block it unless told otherwise ([ADR-0026](ADRs/0026-local-ci-browser-boundary.md));
+- **our indirect dependencies.** pip chooses those afresh at each install, so our lock and our `litellm` ban don't apply to them. No release of ours requires `litellm` directly ([SECURITY.md](SECURITY.md) §11).
+
+Then write a spec ([DATA_MODEL.md](DATA_MODEL.md) §6) and a `config.yaml` (§9) in your repo's `qa/`, as [Conduit's](bench/apps/conduit/qa/) are written, and:
+
+```bash
 aqa explore qa/checkout.spec.md --url http://localhost:3000
+aqa replay qa/checkout.spec.md --url http://localhost:3000
 aqa run qa/checkout.spec.md --url http://localhost:3000
 aqa report
 ```
+
+`explore` and `run` need `ANTHROPIC_API_KEY`: `explore` calls a model, and `run` calls one when a step drifts. Strict `replay` needs no key.
 
 ## Documentation
 

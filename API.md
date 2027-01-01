@@ -148,6 +148,17 @@ Connections live ≤ 2 hours (API Gateway limit); clients reconnect with `since_
 
 ## 7. CLI (`aqa`)
 
+**Installing.** From Release 0.1 (#400), and not before, the CLI is `aqa-platform-cli` on PyPI (ADR-0036). Until then it runs from a checkout (README, *Try it*).
+
+```bash
+python3.14 -m venv .venv && . .venv/bin/activate
+pip install aqa-platform-cli
+playwright install --with-deps --only-shell chromium
+```
+
+- *Promised:* the `aqa` command, on macOS or Linux with Python 3.14 or later, with our direct dependencies at the versions we test.
+- *Not promised:* the browser, which the third command downloads; a Linux host that blocks Chromium's sandbox, where `explore`, `replay` and `run` exit 10 (ADR-0026); and our indirect dependencies, which pip chooses afresh at each install. Our lock and our `litellm` ban don't apply to those (SECURITY §11). No release of ours requires `litellm` directly.
+
 ```
 aqa init                          # scaffold qa/config.yaml + example spec
 aqa explore <spec> [--url <url>]  # coverage plan → exploration → confirmation replay → qa/.compiled/<spec id>.json (ADR-0024)
