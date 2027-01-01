@@ -96,7 +96,8 @@ def git(*args: str) -> str:
 
 def split(modules: Sequence[Module], count: int) -> list[dict[str, str]]:
     """Each shard's digits by module path. The units, one module's mutants that end in
-    one digit, stay in order and go to the shard that holds the middle of their weight."""
+    one digit, stay in order. A shard takes them up to an equal share of what the shards
+    before it left, so two that fill a shard each never meet in one."""
     recorded: dict[str, float] = json.loads(DURATIONS.read_text())
     unknown = statistics.median(recorded.values())
     # The constant is for what a module costs however fast its tests are.
@@ -106,15 +107,18 @@ def split(modules: Sequence[Module], count: int) -> list[dict[str, str]]:
         + 1000
         for module in modules
     ]
-    total = sum(weights) * len(DIGITS)
-    shards: list[dict[str, str]] = [{} for _ in range(count)]
-    before = 0.0
+    shards: list[dict[str, str]] = [{}]
+    left, load = sum(weights) * len(DIGITS), 0.0
     for module, weight in zip(modules, weights, strict=True):
         for digit in DIGITS:
-            mine = shards[int((before + weight / 2) / total * count)]
+            share = left / (count - len(shards) + 1)
+            if load and load + weight / 2 > share and len(shards) < count:
+                shards.append({})
+                left, load = left - load, 0.0
+            mine = shards[-1]
             mine[module.path] = mine.get(module.path, "") + digit
-            before += weight
-    return shards
+            load += weight
+    return shards + [{} for _ in range(count - len(shards))]
 
 
 def exempted(path: str) -> list[str]:
