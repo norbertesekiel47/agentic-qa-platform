@@ -9,6 +9,8 @@ Run: uv run pytest bench/harness/test_results.py
 import asyncio
 import json
 import shutil
+import subprocess
+import sys
 import unittest
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import redirect_stderr, redirect_stdout
@@ -322,6 +324,18 @@ class WriteTests(ResultsTestCase):
         self.assertEqual(self.main("table", str(notes))[0], 2)
         self.assertEqual(notes.read_text(), "{}")
         self.assertEqual(self.main("table", str(path.with_name("none.json")))[0], 2)
+
+    def test_run_as_a_script_a_refusal_is_the_exit_code(self) -> None:
+        missing = self.root / "none.json"
+        ended = subprocess.run(
+            [sys.executable, results.__file__, "table", str(missing)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual((ended.returncode, ended.stdout), (2, ""))
+        self.assertEqual(ended.stderr, "error: FileNotFoundError\n")
+        self.assertFalse(missing.with_suffix(".md").exists())
 
 
 class FigureTests(ResultsTestCase):
