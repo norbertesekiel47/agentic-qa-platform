@@ -427,6 +427,30 @@ def _configured(file: File) -> list[str]:
     return [*ran, link, _commands(*file.held["runs"].values())]
 
 
+def check(root: Path) -> None:
+    """Refuse README's results section unless it is, to the byte, what the files in its
+    own command give. A README that has no part of one passes."""
+    readme = (root / README).read_bytes().decode()
+    if not any(each in readme for each in (START, END, COMMAND)):
+        return
+    _, found, _ = _parted(readme)
+    typed = [
+        line.removeprefix(COMMAND).split()
+        for line in found.splitlines()
+        if line.startswith(COMMAND)
+    ]
+    if len(typed) != 1 or not typed[0]:
+        raise ValueError(
+            f"{README}: its results section has to have its command exactly once, with "
+            "its files"
+        )
+    if section(root, typed[0]) != found:
+        raise ValueError(
+            f"{README}: its results section isn't what the files in its command give. "
+            "Write it again with --write"
+        )
+
+
 def _parted(readme: str) -> tuple[str, str, str]:
     """`readme` up to where the section starts, the section, and all that is after it."""
     both = (START, END)

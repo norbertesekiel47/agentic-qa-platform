@@ -20,6 +20,7 @@ from operator import getitem
 from pathlib import Path
 from typing import Any
 
+import manifest
 import readme_results
 from comparison import CHANCE
 from results_table import (
@@ -48,6 +49,15 @@ START = (
     "between these two lines, and a test compares it with the files it names. -->"
 )
 END = "<!-- benchmark results: end -->"
+MARKED = (
+    "README.md: has to have each marker exactly once, on a line of its own, the start "
+    "before the end"
+)
+DIFFERS = (
+    "README.md: its results section isn't what the files in its command give. Write it "
+    "again with --write"
+)
+NO_COMMAND = "README.md: its results section has to have its command exactly once, with its files"
 # Another line ending, a tab and no newline at the end, none of which may change.
 BEFORE, AFTER = "# Fake caf\u00e9\r\n\n\tbefore\n\n", "\n\nafter \r\nthe end"
 
@@ -544,10 +554,6 @@ class WriteTests(SectionTestCase):
 
     def test_a_readme_without_each_marker_once_in_order_is_refused(self) -> None:
         place = self.put(two_apps())
-        said = (
-            "README.md: has to have each marker exactly once, on a line of its own, the "
-            "start before the end"
-        )
         for name, lines in {
             "none": ["fake-text"],
             "the start alone": [START],
@@ -562,7 +568,9 @@ class WriteTests(SectionTestCase):
             with self.subTest(name):
                 path = self.readme("\n".join(["# Fake", *lines, "after", ""]))
                 before = path.read_bytes()
-                self.assertEqual(self.run_it(place, "--write"), (2, f"error: {said}\n"))
+                self.assertEqual(
+                    self.run_it(place, "--write"), (2, f"error: {MARKED}\n")
+                )
                 self.assertEqual(path.read_bytes(), before)
                 # To print the section, README isn't asked.
                 self.printed(place)
@@ -787,9 +795,7 @@ class RefusalTests(SectionTestCase):
         first(f"{alone}: no such file, or not one to read")
         self.put(dev("tree-only"))
         first("overlay: no file is the baseline, which has none")
-        code, shown = self.run_it(place, "--write")
-        self.assertEqual(code, 2)
-        self.assertTrue(shown.startswith("error: README.md: has to have"), shown)
+        self.assertEqual(self.run_it(place, "--write"), (2, f"error: {MARKED}\n"))
 
     def test_an_error_that_is_not_our_own_shows_its_types_name_alone(self) -> None:
         place = self.put(two_apps())
@@ -800,3 +806,102 @@ class RefusalTests(SectionTestCase):
         self.assertEqual(
             self.run_it(place, "--write"), (2, "error: UnicodeDecodeError\n")
         )
+
+
+class CheckTests(SectionTestCase):
+    """What the one test of this repository's own README, below, would find in it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.test, self.baseline = self.put(two_apps()), self.put(dev())
+        self.path = self.readme(f"{BEFORE}{START}\n{END}{AFTER}")
+        code, shown = self.run_it(self.test, self.baseline, "--write")
+        self.assertEqual(code, 0, shown)
+        self.text = self.path.read_bytes().decode()
+
+    def passes(self) -> None:
+        readme_results.check(self.root)
+
+    def fails(self, said: str) -> None:
+        with self.assertRaises(ValueError) as caught:
+            readme_results.check(self.root)
+        self.assertEqual(str(caught.exception), said)
+
+    def edited(self, old: str, new: str) -> None:
+        """README with the first `old` in it changed."""
+        self.assertIn(old, self.text)
+        self.readme(self.text.replace(old, new, 1))
+
+    def test_this_repositorys_readme_passes(self) -> None:
+        readme_results.check(manifest.REPO_ROOT)
+
+    def test_a_readme_without_the_section_passes(self) -> None:
+        self.readme("# Fake\n\nSee bench/harness/readme_results.py.\n")
+        self.passes()
+
+    def test_a_section_that_was_just_written_passes(self) -> None:
+        self.passes()
+        self.readme(f"{self.text}\nmore")
+        self.passes()
+
+    def test_a_section_that_its_files_do_not_give_fails(self) -> None:
+        for old, new in (
+            (r"1 of 3 \(33\.3\%\)", r"2 of 3 \(33\.3\%\)"),
+            (r"1 of 3 \(33\.3\%\)", r"1 of 3 \(33\.4\%\)"),
+            (r"; shop\-bug\-003: alpha", ""),
+            ("### Misses", "### Misses "),
+            (f"```\n{END}", f"```\n\n{END}"),
+            (f"```\n{END}", f"```\r\n{END}"),
+            (f"{START}\n", f"{START}\nfake-text\n"),
+        ):
+            with self.subTest(old, new=new):
+                self.edited(old, new)
+                self.fails(DIFFERS)
+
+    def test_a_file_that_changed_after_the_section_was_written_fails(self) -> None:
+        for held in (two_apps(), dev()):
+            held["figures"]["total"]["detected"]["count"] = 2
+            with self.subTest(held["split"]):
+                self.put(held)
+                self.fails(DIFFERS)
+                self.put(two_apps())
+                self.put(dev())
+                self.passes()
+
+    def test_a_named_file_that_is_gone_fails(self) -> None:
+        for place in (self.baseline, self.test):
+            (self.root / place).unlink()
+            self.fails(f"{place}: no such file, or not one to read")
+
+    def test_a_command_that_names_other_files_fails(self) -> None:
+        other = self.put(two_apps() | {"date": "2026-12-24"})
+        typed = f"{COMMAND} {self.test} {self.baseline}"
+        for new, said in (
+            (f"{COMMAND} {other} {self.baseline}", DIFFERS),
+            (f"{COMMAND} {self.test}", DIFFERS),
+            (f"{COMMAND}  {self.test} {self.baseline}", DIFFERS),
+            (COMMAND, NO_COMMAND),
+            (f"{typed}\n{typed}", NO_COMMAND),
+            (f"# {typed}", NO_COMMAND),
+            (
+                f"{typed} --write",
+                "file 3: not bench/results/NAME.json with a name that `write` gives",
+            ),
+        ):
+            with self.subTest(new):
+                self.edited(typed, new)
+                self.fails(said)
+
+    def test_markers_with_nothing_between_them_fail(self) -> None:
+        for found in ("", "\n"):
+            self.readme(f"{BEFORE}{START}\n{found}{END}{AFTER}")
+            self.fails(NO_COMMAND)
+
+    def test_a_section_whose_markers_were_deleted_fails(self) -> None:
+        for gone in ((START,), (END,), (START, END)):
+            with self.subTest(len(gone)):
+                text = self.text
+                for marker in gone:
+                    text = text.replace(marker, "")
+                self.readme(text)
+                self.fails(MARKED)
