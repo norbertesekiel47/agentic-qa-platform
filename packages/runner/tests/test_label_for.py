@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import count
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import pytest
 from aqa_core.compiled import ByCss, ByTestId, CompiledScript, Locator, Target
@@ -28,6 +28,7 @@ from aqa_runner.locator_generation import (
     Seen,
     TargetUses,
     generate_for_assertion,
+    label_meant,
 )
 from aqa_runner.navigator import (
     AssertCheck,
@@ -1002,6 +1003,16 @@ def test_a_click_on_a_box_that_shows_only_its_label_means_the_label(
 
     assert found == dict.fromkeys(SHOWS_ONLY_ITS_LABEL, (NEWEST.label,))
     assert picks(app.seen) == [f"/did/{NEWEST.id}"] * len(SHOWS_ONLY_ITS_LABEL)
+
+
+def test_a_ref_the_snapshot_doesnt_hold_means_no_label() -> None:
+    # Nothing says what the model read there, so the page isn't even asked.
+    nothing = cast(Any, None)
+    snapshot = f"- list [ref=e1]:\n  - listitem [ref=e2]: {LOWEST.name}"
+
+    meant = label_meant(nothing, snapshot, "e3", Seen(nothing))
+
+    assert asyncio.run(meant) is None
 
 
 def no_locator(tag: str, *, tool: str = "click", use: str = "action") -> str:

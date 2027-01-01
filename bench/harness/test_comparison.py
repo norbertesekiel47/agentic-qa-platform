@@ -9,6 +9,8 @@ Run: uv run pytest bench/harness/test_comparison.py
 
 import json
 import re
+import subprocess
+import sys
 import unittest
 from collections.abc import Iterable
 from contextlib import redirect_stderr, redirect_stdout
@@ -284,6 +286,18 @@ class RefusalTests(ComparisonTestCase):
             place = self.put(dev(), f"2026-12-23-{'c' * 12}-{name}")
             with patch("starts.file_at", side_effect=AssertionError):
                 self.refuses(f"{place}: {said}", place)
+
+    def test_run_as_a_script_a_refusal_is_the_exit_code(self) -> None:
+        ended = subprocess.run(
+            [sys.executable, comparison.__file__, "none.json"],
+            cwd=self.repo.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        said = f"file 1: not {FOLDER}/NAME.json with a name that `write` gives"
+        self.assertEqual((ended.returncode, ended.stdout), (2, ""))
+        self.assertEqual(ended.stderr, f"error: {said}\n")
 
     def test_a_file_that_git_does_not_have_or_that_is_no_results_file(self) -> None:
         base, other = self.put(dev()), dev("tree-only")

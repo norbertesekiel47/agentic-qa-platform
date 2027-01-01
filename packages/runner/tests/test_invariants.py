@@ -7,6 +7,7 @@ locally."""
 
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator, Mapping
+from typing import Any, Self, cast
 from urllib.parse import quote
 
 import pytest
@@ -15,11 +16,11 @@ from aqa_runner import invariants
 from aqa_runner.browser_session import BrowserSession, open_browser_session
 from aqa_runner.document_origins import Records
 from aqa_runner.egress_proxy import EgressProxy
-from aqa_runner.invariants import INVARIANTS, invariant_results
-from playwright.async_api import async_playwright
+from aqa_runner.invariants import INVARIANTS, Observers, invariant_results
+from playwright.async_api import Page, async_playwright
 
 from packages.runner.tests.egress_fixtures import gate, unused_port
-from packages.runner.tests.executor_fixtures import App, serving_app
+from packages.runner.tests.executor_fixtures import PAGES, App, serving_app
 
 type Seen = Mapping[InvariantName, Records[str]]
 
@@ -226,6 +227,62 @@ def test_a_later_failure_of_an_image_once_refused_still_counts(app: App) -> None
     seen = observe(app, "/page/once-refused", then=reload)
 
     assert violated(seen) == {"broken_images": [f"{app.origin}/image/once-refused"]}
+
+
+def test_an_image_that_fails_at_an_allowed_redirect_hop_still_counts(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The run refused nothing: the hop goes to an allowed origin that nothing
+    # serves, so the app's image is broken.
+    nowhere = f"http://127.0.0.1:{unused_port()}"
+    image = f"/redirect?to={quote(nowhere + '/gone.png', safe='')}"
+    monkeypatch.setitem(PAGES, "moved-image", f'<img src="{image}">')
+
+    seen = observe(app, "/page/moved-image", origins=(nowhere,))
+
+    assert violated(seen)["broken_images"] == [app.origin + image]
+
+
+class Listened:
+    """Stands in for a page, its context and its CDP session: it keeps the
+    listener that is added for each event, and sends nothing."""
+
+    def __init__(self) -> None:
+        self.listeners: dict[str, Callable[[Any], None]] = {}
+        self.context = self
+
+    def on(self, event: str, listener: Callable[[Any], None]) -> None:
+        self.listeners[event] = listener
+
+    async def new_cdp_session(self, _page: object) -> Self:
+        return self
+
+    async def send(self, _method: str, _params: object = None) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"name": "another_binding"}, {"payload": 7}, {"payload": None}],
+    ids=["another binding", "a number", "nothing"],
+)
+def test_only_the_reporters_own_call_with_text_is_a_broken_image(
+    changed: dict[str, object],
+) -> None:
+    origin = "http://app.example.test"
+    called = {
+        "name": invariants.BINDING,
+        "payload": f"{origin}\n{origin}/broken.png",
+    }
+    page = Listened()
+    watching = Observers.watch(cast(Page, page), gate(allowed=(origin,)).policy)
+    observers = asyncio.run(watching)
+
+    page.listeners["Runtime.bindingCalled"](called | changed)
+    assert violated(observers.seen) == {}
+
+    page.listeners["Runtime.bindingCalled"](called)
+    assert violated(observers.seen) == {"broken_images": [f"{origin}/broken.png"]}
 
 
 def test_more_refused_images_than_any_record_keeps_dont_count(app: App) -> None:

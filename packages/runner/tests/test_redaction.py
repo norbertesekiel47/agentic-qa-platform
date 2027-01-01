@@ -131,6 +131,14 @@ def test_base64_is_redacted_at_each_byte_alignment(value: str, alignment: int) -
     )
 
 
+def test_a_value_too_short_for_its_base64_is_redacted_as_it_is() -> None:
+    # Base64 surely spells only "cT" of it, which "active" holds in lowercase.
+    redactor = Redactor([secret("q7")])
+
+    for shown in ("q7", "Q7", "%717"):
+        assert redactor.redact(f"an active {shown} user") == f"an active {MARKER} user"
+
+
 def test_h11s_quoted_bytes_are_redacted() -> None:
     value = "fake-pässword"
     connection = h11.Connection(h11.CLIENT)

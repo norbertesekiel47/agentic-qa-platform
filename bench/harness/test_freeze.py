@@ -234,6 +234,17 @@ class CommandTests(FreezeTestCase):
         self.assertEqual((code, printed.getvalue()), (1, ""))
         self.assertIn("bench/harness/second.py", errors.getvalue())
 
+    def test_run_as_a_script_a_refusal_is_the_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as empty:
+            ended = subprocess.run(
+                [sys.executable, freeze.__file__, "--root", empty],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual((ended.returncode, ended.stdout), (1, ""))
+        self.assertEqual(ended.stderr, f"error: missing {manifest.MANIFEST}\n")
+
     def test_the_committed_hashes_are_read_as_they_are_and_none_is_null(self) -> None:
         root = self.bench.root
         self.assertEqual(freeze.committed(root), {"split": None, "content": None})
