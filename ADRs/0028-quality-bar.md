@@ -259,3 +259,29 @@ Consequences:
 - **The check now rests on Linux's per-thread clock staying exact under a CPU limit,** as it was on CI's runner on that day. No test watches for that. If a later kernel or runner makes it coarse too, linear cases fail again with readings of whole ticks, some super-linear growth passes, and (b) is the way out.
 - `time.thread_time()` counts only the thread that reads it, and every timed call does its work in that thread. Work moved to another thread or process would escape the growth check, though not the child's CPU limit, which counts both.
 - This supersedes one statement of the #356 amendment, whose text is left as it was: "The check" bullet's "times each call with `time.process_time()`".
+
+## Amendment (2027-01-01): each test-first module is held at 100%, by a script that holds the map (#376)
+
+This ADR's Decision holds the test-first modules at 100% line and branch, and until now nothing did: CONSTRAINTS.md's Planned table promised a gate, and TESTING.md §2 names most of the modules as concepts, not files. `.github/scripts/check_test_first.py` maps §2's entries to files and fails when a line or branch of a held one never ran. CI's `python` job runs it on the coverage data it already combines, so no test runs twice.
+
+- **Where the map lives.**
+  - Options: (a) the script that checks it; (b) a table in CONSTRAINTS.md; (c) the `--include` list of a long command.
+  - Chosen: (a). The `floor` job lists any change under `.github/scripts/`, so dropping a module is seen with no change to the guard. A tuple can also carry each module's test files, which #377's mutation testing needs, and #377 imports the same list. (b) would need a parser for prose, and (c) has no room for the entries or the tests.
+- **The command.**
+  - Options: (a) the script; (b) `coverage report --include=… --fail-under=100`, which the Planned row named.
+  - Chosen: (a). Coverage does hold 100 exactly: 99.9% fails. But it skips an `--include` path that matches nothing and still passes (both checked with coverage 7.16.2), so a renamed module would leave the gate unseen. The script fails on a held path that is missing or has no data. It names every line and branch that never ran, and it counts them instead of a percentage, so nothing is rounded.
+- **What is measured.** A file is held whole, because coverage is per file. Linux's data decides, since it is what CI has. The gaps were read from the "Coverage floor" step of 27 green CI runs, 51788415923 to 52871058393. None of the runs that tested the same version of a file disagree. At `882df7f9` (run 52866776362), 25 of the map's 40 files had no gap and 15 had one.
+- **What closed the gaps.** Tests alone, for 12 of the 15: no code, coverage pragma, `omit` entry or exclusion changed. So 37 files are held from the start.
+- **What waits.** `settling.py`, `locators.py` and `run_record.py`, all in `packages/runner/src/aqa_runner/`. Each has a branch that no test can honestly reach without a small change to code the benchmark measures: a re-raise that no exception gets to, a `match` that gives None for a kind of locator that doesn't exist, and a loop that ends only at its `break`. The script marks them `waits`, CONSTRAINTS.md's Planned table names them, and #550 closes them.
+- **What the map leaves out,** under the overall floor alone:
+  - `browser_session.py` calls the secret and document checks, but is mostly other things. Their rules are in `secret_fields.py` and `document_origins.py`.
+  - `repairs.py`, `heal.py`, `healer.py` and `heal_proposal.py` are a heal's turns. §2 names only the verdict and the validator.
+  - `loopback_server.py` is the sockets under the egress proxy. `sandbox.py` isn't in §2, and it has lines that only macOS runs.
+  - §2's entries with no code yet: lease fencing, RLS policies and `set_config` context, token/OIDC/webhook verification, domain verification, API-key hashing and runner startup hygiene. Each joins the map with its code.
+- **Who chose.** The factory made these choices on 2027-01-01, and the maintainer hadn't reviewed them when this was written. The change moves the floor, so it lands only with the maintainer's approval, in the order that the 2026-12-24 amendment gives: after #398 and before #400.
+
+Consequences:
+- A pull request that adds a line or branch to a held file without a test that runs it fails `python`, whatever the overall total is.
+- A branch that only some runs reach would fail pull requests that didn't touch it. Such a branch gets a test that always reaches it, or its module waits with an issue. Running the job again isn't the fix.
+- Coverage shows that a line ran, not that a test would notice it change. #377 measures that, over the same map.
+- This supersedes the command in the Decision's "Its ticket adds the per-module command (CONSTRAINTS.md, Planned)", and the 2026-12-10 amendment's "Neither exists today", as far as it is about the per-module gate. Both texts are left as they were.
