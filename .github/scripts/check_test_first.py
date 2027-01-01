@@ -59,8 +59,11 @@ MODULES: tuple[Module, ...] = (
             "packages/runner/tests/test_executor_secrets.py",
             "packages/runner/tests/test_every_locator_replay.py",
             "packages/runner/tests/test_replay_phases.py",
+            "packages/runner/tests/test_replay_repairs.py",
+            "packages/runner/tests/test_replay_repair_gate.py",
             "packages/runner/tests/test_replay_assertion_repairs.py",
             "packages/runner/tests/test_replay_inserted_steps.py",
+            "packages/runner/tests/test_replay_inserted_targets.py",
         ),
     ),
     Module(
@@ -84,6 +87,8 @@ MODULES: tuple[Module, ...] = (
             "packages/runner/tests/test_settling.py",
             "packages/runner/tests/test_session_writes.py",
             "packages/runner/tests/test_traffic_redaction.py",
+            "packages/runner/tests/test_navigator_side_effects.py",
+            "packages/runner/tests/test_explore_side_effects.py",
         ),
         "#550: one branch re-raises a timeout that can't get there",
     ),
@@ -117,6 +122,9 @@ MODULES: tuple[Module, ...] = (
         (
             "packages/runner/tests/test_replays.py",
             "packages/runner/tests/test_replay_phases.py",
+            "packages/runner/tests/test_replay_repairs.py",
+            "packages/runner/tests/test_replay_repair_gate.py",
+            "packages/runner/tests/test_replay_inserted_targets.py",
         ),
     ),
     Module(
@@ -332,6 +340,16 @@ MODULES: tuple[Module, ...] = (
         "bench/harness/results.py",
         ("results files",),
         ("bench/harness/test_results.py", "bench/harness/test_results_verified.py"),
+    ),
+    Module(
+        "bench/harness/results_table.py",
+        ("results files", "the comparison of a dev baseline with its ablations"),
+        (
+            "bench/harness/test_results_table.py",
+            "bench/harness/test_results.py",
+            "bench/harness/test_results_verified.py",
+            "bench/harness/test_comparison.py",
+        ),
     ),
     Module(
         "bench/harness/comparison.py",
