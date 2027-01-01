@@ -24,7 +24,7 @@ import bench_release
 import manifest
 import roster
 import starts
-from results_table import file_name
+from results_table import _machine, file_name
 from test_comparison import dev
 from test_results import ResultsTestCase
 from test_results_table import document, repeated
@@ -164,7 +164,7 @@ def release(*argv: str) -> tuple[int, str]:
 
 class ReleaseTestCase(unittest.TestCase):
     """A made-up repository with three commits: the freeze, the runs, which has the five
-    frozen files, and the results. `self.test`, `self.dev` and `COMPARISON` are there."""
+    frozen files, `self.dev` and `COMPARISON`, and the results, which adds `self.test`."""
 
     def setUp(self) -> None:
         self.repo = Repo(self)
@@ -173,10 +173,10 @@ class ReleaseTestCase(unittest.TestCase):
         (self.root / FOLDER).mkdir(parents=True)
         for place, text in FROZEN.items():
             self.put(place, text)
-        self.runs = self.repo.commit()
-        self.test = self.publish(self.results())
         self.dev = self.publish(dev())
         self.put(COMPARISON, "Made up: a comparison\n")
+        self.runs = self.repo.commit()
+        self.test = self.publish(self.results())
         self.at = self.repo.commit()
         self.out = self.root / ".scratch" / "release"
 
@@ -184,8 +184,8 @@ class ReleaseTestCase(unittest.TestCase):
         (self.root / place).write_text(text)
 
     def results(self) -> Any:
-        """A made-up test-split file of the runs' commit: `shop` ran twice, and
-        `conduit` was resumed once. Each has a flake run."""
+        """A made-up test-split file of the runs' commit: `shop` ran twice, first at an
+        earlier commit, and `conduit` was resumed once. Each has a flake run."""
         held = repeated() | {"commit": self.runs}
         held["manifest"]["hash"] = f"sha256:{sha256(CASES)}"
         held["freeze"] = {"split": SPLIT, "content": CONTENT}
@@ -200,6 +200,7 @@ class ReleaseTestCase(unittest.TestCase):
         held["starts"].append(held["starts"][0] | {"app": "conduit"})
         for each in held["starts"]:
             each["commit"] = self.runs
+        held["starts"][0]["commit"] = self.freeze
         return held
 
     def publish(self, held: Any, name: str | None = None) -> str:
@@ -225,7 +226,7 @@ class ReleaseTestCase(unittest.TestCase):
         return {path.name: path.read_bytes() for path in folder.iterdir()}
 
 
-MACHINE = r"Fake 1\.0, arm64, Chromium 149\.0\.1\.2"
+MACHINE = _machine(document()["runs"]["shop"]["machine"])
 
 
 def layout(freeze: str, runs: str, at: str, shas: list[str]) -> str:
@@ -236,9 +237,9 @@ def layout(freeze: str, runs: str, at: str, shas: list[str]) -> str:
 
 ## Commits
 
-- **The tag `bench-v1`** has to name `{runs}`. Every run of the test split was made at that commit. In a clone that has the tag, `git rev-parse 'bench-v1^{{commit}}'` prints it.
+- **The tag `bench-v1`** has to name `{runs}`. The runs of the test split that these results count were made at that commit, and *Runs of the test split* below has the commit of every start. In a clone that has the tag, `git rev-parse 'bench-v1^{{commit}}'` prints it.
 - **The benchmark was frozen** at `{freeze}`, an earlier commit.
-- **The results files** were read at `{at}`. The tag's own tree doesn't have them.
+- **The results files** were read at `{at}`. The tag's own tree doesn't have the test split's.
 
 ## What was frozen
 
@@ -275,14 +276,14 @@ def layout(freeze: str, runs: str, at: str, shas: list[str]) -> str:
 {shas[9]}  comparison-cccccccccccc.md
 ```
 
-To check the files alone, save the lines above as `hashes.txt` beside them and run `shasum -a 256 -c hashes.txt`. To compare one with Git, run `git show <commit>:<place> | shasum -a 256` in an ordinary clone. [bench/README.md](https://github.com/norbertesekiel47/agentic-qa-platform/blob/{at}/bench/README.md#benchmark-v1) has a command that checks everything, this text included.
+To check the files alone, save the lines above as `hashes.txt` beside them and run `shasum -a 256 -c hashes.txt`. To compare one with Git, run `git show <commit>:<place> | shasum -a 256` in an ordinary clone. [bench/README.md](https://github.com/norbertesekiel47/agentic-qa-platform/blob/{at}/bench/README.md#benchmark-v1) has a command that compares this text and the files with what Git gives. It takes the freeze commit from this text, so TESTING.md §5 is what confirms that one.
 
 ## Runs of the test split
 
 The test split is meant to be run once for each app. Every start is listed, finished or not.
 
 ```text
-shop, run 1, started 2026-12-21T09:00:00Z, commit {runs}, in these results: no, reason for running again: none
+shop, run 1, started 2026-12-21T09:00:00Z, commit {freeze}, in these results: no, reason for running again: none
 shop, run 2, started 2026-12-22T09:00:00Z, commit {runs}, in these results: yes, reason for running again: Power cut
 conduit, run 1, started 2026-12-21T09:00:00Z, commit {runs}, in these results: yes, reason for running again: none
 ```
@@ -482,13 +483,15 @@ class MakeTests(ReleaseTestCase):
         )
 
     def test_a_machine_value_that_a_later_ticket_adds_is_not_refused(self) -> None:
-        """#549 adds whole numbers and nulls, which `_machine` prints once it does."""
+        """#549 adds whole numbers and nulls, which `_machine` prints once it does, and a
+        processor's name can have an `@` that mentions nobody."""
         held = self.results()
-        for run in held["runs"].values():
-            run["machine"] |= {"processors": 8, "memory": None}
+        machine = held["runs"]["shop"]["machine"]
+        machine |= {"processor": "Made-up CPU @ 2.60GHz", "logical_processors": 8}
+        machine |= {"memory_gib": None, "os": "Made up @ 1.0"}
         self.publish(held)
         self.repo.commit()
-        self.assertIn(f"Test split, on {MACHINE}", self.made())
+        self.assertIn(f"Test split, on {_machine(machine)}:\n", self.made())
 
 
 class RefusalTests(ReleaseTestCase):
@@ -623,6 +626,17 @@ class RefusalTests(ReleaseTestCase):
                 self.repo.commit()
                 self.refuses(f"{place}: commit: Git has no such commit", place)
 
+    def test_a_runs_commit_that_the_results_do_not_come_after(self) -> None:
+        """The tag would publish a commit that nobody merged."""
+        self.repo.git("checkout", "-q", "-b", "side", self.runs)
+        self.put("unmerged", "Made up\n")
+        self.runs = self.repo.commit()
+        self.repo.git("checkout", "-q", self.at)
+        place = self.publish(self.results())
+        self.repo.commit()
+        said = "commit: not in the history of the results files' commit"
+        self.refuses(f"{place}: {said}", place)
+
     def test_a_frozen_file_that_is_gone_or_holds_no_hash(self) -> None:
         for place, text in FROZEN.items():
             with self.subTest(place, gone=True):
@@ -673,6 +687,48 @@ class RefusalTests(ReleaseTestCase):
                 for key in path[:-1]:
                     parent = parent[key]
                 parent[path[-1]] = wrong
+                self.publish(held)
+                self.repo.commit()
+                self.refuses(f"{self.test}: {said}")
+
+    def test_a_command_that_no_run_recorded(self) -> None:
+        """Each is one line that prints, and the text says to type it as it stands."""
+        said = "commands: not as run.py or flake.py records one"
+        script = "bench/harness/run.py"
+        for kind, command in (
+            ("runs", f"{script} shop; fake"),
+            ("runs", f"{script} shop && fake"),
+            ("runs", f"{script} shop > fake"),
+            ("runs", f'{script} "$(fake)"'),
+            ("runs", f"{script} `fake`"),
+            ("runs", f"{script} $FAKE"),
+            ("runs", f"{script} shop # fake"),
+            ("runs", f"{script} 'fake"),
+            ("runs", f"{script}  shop"),
+            ("runs", "  "),
+            ("runs", "-c 'import fake'"),
+            ("runs", "'-cimport fake#/run.py'"),
+            ("flake_runs", "-m fake"),
+            ("flake_runs", "bench/harness/fake.py shop"),
+        ):
+            with self.subTest(kind, command=command):
+                held = self.results()
+                held[kind]["shop"]["commands"] = [command]
+                self.publish(held)
+                self.repo.commit()
+                self.refuses(f"{self.test}: {said}")
+
+    def test_an_apps_name_or_a_machine_that_would_mention_someone(self) -> None:
+        """GitHub makes a mention of an escaped `@name` too."""
+        said = "an app's name or a machine: it would mention someone"
+        named, flaked, app = (self.results() for _ in range(3))
+        named["runs"]["conduit"]["machine"]["os"] = "Made up @fake-name"
+        flaked["flake_runs"]["shop"]["machine"]["chromium"] = "149 (@1fake)"
+        for runs in (app["runs"], app["flake_runs"]):
+            runs["@fake-name"] = runs.pop("conduit")
+        app["starts"].pop()
+        for where, held in {"run": named, "flake run": flaked, "app": app}.items():
+            with self.subTest(where):
                 self.publish(held)
                 self.repo.commit()
                 self.refuses(f"{self.test}: {said}")

@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -50,14 +51,17 @@ _LISTED: Final = re.compile(
 # The values that `_machine` prints as they were typed. In a list, `escaped` would
 # escape nothing.
 _TYPED: Final = ("os", "architecture", "chromium")
+# GitHub makes a mention of an escaped one too.
+_MENTION: Final = re.compile("@[A-Za-z0-9]")
 
 OPENING: Final = """This is the benchmark behind the tool's first published numbers: open-source web apps with planted bugs and harmless changes, the right answer for each, and what the tool answered. The numbers are in the results files below, each with its interval, and every miss is listed there. None is repeated here."""
-TAGGED: Final = """**The tag `bench-v1`** has to name `{}`. Every run of the test split was made at that commit. In a clone that has the tag, `git rev-parse 'bench-v1^{{commit}}'` prints it."""
+TAGGED: Final = """**The tag `bench-v1`** has to name `{}`. The runs of the test split that these results count were made at that commit, and *Runs of the test split* below has the commit of every start. In a clone that has the tag, `git rev-parse 'bench-v1^{{commit}}'` prints it."""
 FROZEN_AT: Final = "**The benchmark was frozen** at `{}`, an earlier commit."
 READ_AT: Final = (
-    "**The results files** were read at `{}`. The tag's own tree doesn't have them."
+    "**The results files** were read at `{}`. The tag's own tree doesn't have the "
+    "test split's."
 )
-CHECKING: Final = """To check the files alone, save the lines above as `hashes.txt` beside them and run `shasum -a 256 -c hashes.txt`. To compare one with Git, run `git show <commit>:<place> | shasum -a 256` in an ordinary clone. [bench/README.md]({}#benchmark-v1) has a command that checks everything, this text included."""
+CHECKING: Final = """To check the files alone, save the lines above as `hashes.txt` beside them and run `shasum -a 256 -c hashes.txt`. To compare one with Git, run `git show <commit>:<place> | shasum -a 256` in an ordinary clone. [bench/README.md]({}#benchmark-v1) has a command that compares this text and the files with what Git gives. It takes the freeze commit from this text, so TESTING.md §5 is what confirms that one."""
 STARTED: Final = (
     "The test split is meant to be run once for each app. Every start is listed, "
     "finished or not."
@@ -204,15 +208,26 @@ def _judged(file: File) -> Any:
     return held
 
 
-def _frozen(root: Path, place: str, commit: str, frozen_at: str) -> list[File]:
-    """The five frozen files at `commit`, that of the runs in the test split's file at
-    `place`, once the freeze came before it."""
+def _before(root: Path, earlier: str, later: str) -> bool:
+    """Whether `earlier` is another commit than `later`, and in its history."""
+    found = _git(root, "merge-base", "--is-ancestor", earlier, later)
+    return not found.returncode and earlier != later
+
+
+def _frozen(root: Path, source: Source, commit: str) -> list[File]:
+    """The five frozen files at `commit`, that of the runs in the test split's file,
+    once the freeze came before it and the results came after it. The tag publishes
+    `commit` with its whole history, so it has to be in theirs."""
+    place = source.places[0]
     if not _has(root, commit):
         raise ValueError(f"{place}: commit: Git has no such commit")
-    before = _git(root, "merge-base", "--is-ancestor", frozen_at, commit)
-    if before.returncode or frozen_at == commit:
+    if not _before(root, source.frozen_at, commit):
         raise ValueError(
             f"{place}: commit: --freeze isn't an earlier commit in its history"
+        )
+    if not _before(root, commit, source.at):
+        raise ValueError(
+            f"{place}: commit: not in the history of the results files' commit"
         )
     whose = "the runs' commit"
     return [_read(root, commit, each.as_posix(), whose) for each in FROZEN]
@@ -252,14 +267,34 @@ def _refuse_untyped(place: str, held: Any) -> None:
         raise ValueError(
             f"{place}: commands: each has to be one line of printable characters"
         )
+    if not all(_is_typed(each) for run in runs for each in run["commands"]):
+        raise ValueError(f"{place}: commands: not as run.py or flake.py records one")
     if not all(isinstance(run["machine"][key], str) for run in runs for key in _TYPED):
         raise ValueError(f"{place}: machine: not text")
+    shown = [*held["runs"], *(_machine(run["machine"]) for run in runs)]
+    if any(_MENTION.search(each) for each in shown):
+        raise ValueError(
+            f"{place}: an app's name or a machine: it would mention someone"
+        )
 
 
 def _is_commands(held: Any) -> bool:
     if not (isinstance(held, list) and held):
         return False
     return all(isinstance(each, str) and each and each.isprintable() for each in held)
+
+
+def _is_typed(command: str) -> bool:
+    """Whether `command` is what run.py and flake.py record of themselves, `shlex.join`
+    of what was typed. So a shell reads one command in it, and Python no option."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if shlex.join(words) != command:
+        return False
+    script = words[0]
+    return not script.startswith("-") and Path(script).name in ("run.py", "flake.py")
 
 
 def _runs(held: Any) -> dict[str, dict[str, Any]]:
@@ -336,7 +371,7 @@ def _released(root: Path, source: Source) -> Release:
     results = _results(root, source)
     held, *_ = [_judged(each) for each in results if each.place.endswith(".json")]
     place = source.places[0]
-    frozen = _frozen(root, place, held["commit"], source.frozen_at)
+    frozen = _frozen(root, source, held["commit"])
     _refuse_unfrozen(place, held, frozen)
     _refuse_untyped(place, held)
     files = [*frozen, *results]
