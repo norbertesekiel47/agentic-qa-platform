@@ -292,16 +292,16 @@ The 2026-12-10 amendment (D9) chose the tool's order, the scope, the threshold a
 
 - **The tool: mutmut 3.10.0.** D9 takes it if it runs on Python 3.14, and it does, so cosmic-ray wasn't tried.
   - On a Mac (2027-01-01, `882df7f9`, mutmut's default `fork` mode), its parser read all 155 source files, `except A, B:` included. It judged mutants in a package's module, a harness script and a browser-backed module. All 6 mutants of `strict_replay.py` ended in "segfault", which mutmut says both of a crash and of a kill signal. That run overlapped a memory shortage, and the cause isn't known.
-  - On GitHub's Linux runner (run 53199825516 of `mutation.yml`, commit `380aff3a`, Python 3.14.11), each by `uv run python .github/scripts/mutation.py --module PATH --shard K/N`:
+  - On GitHub's Linux runner (run 53203733965 of `mutation.yml`, commit `c5addca7`, Python 3.14.11), each by `uv run python .github/scripts/mutation.py --module PATH --shard K/N`:
 
     | Module | Shard | Killed | Survived | Seconds | Seconds per mutant |
     |---|---|---|---|---|---|
-    | `text.py` | 1/1 | 80 of 101 | 21 | 14.8 | 0.15 |
-    | `metrics.py` | 1/1 | 398 of 405 | 7 | 37.3 | 0.09 |
-    | `replays.py` | 1/1 | 33 of 46 | 13 | 188.3 | 4.1 |
-    | `strict_replay.py` | 1/10 | 29 of 38 | 9 | 829.7 | 21.8 |
+    | `text.py` | 1/1 | 80 of 101 | 21 | 18.5 | 0.18 |
+    | `metrics.py` | 1/1 | 398 of 405 | 7 | 32.5 | 0.08 |
+    | `replays.py` | 1/1 | 34 of 46 | 12 | 1,082.7 | 23.5 |
+    | `strict_replay.py` | 1/10 | 29 of 38 | 9 | 924.9 | 24.3 |
 
-    The first three counts are the Mac's too. None of the 590 mutants crashed, ran out of time, or had no test.
+    None of the 590 mutants crashed, ran out of time, or had no test. An earlier run (53199825516, `380aff3a`) ended each of them the same way but one. That one, in `replays.py`, survived when the map named two test files for the module, and was killed when it named five. With the two, the 46 took 188.3 s.
 - **How mutmut gets at the code.**
   - Options: (a) stage each module in a clone of HEAD; (b) run from the repository root; (c) as (b), with a `[tool.mutmut]` table in `pyproject.toml`.
   - Chosen: (a). mutmut names a module by its path from `.` or `src`, so from the root `text.py` would be `packages.core.src.aqa_core.text`, which no test imports, and mutmut stops. That rules out (b) and (c). The `floor` job doesn't list a `[tool.mutmut]` table either, and it does list the script, so every setting is there.
@@ -321,7 +321,7 @@ The 2026-12-10 amendment (D9) chose the tool's order, the scope, the threshold a
 - **When a full run starts.**
   - Options: (a) weekly, by hand, and when the label `mutation-score` is added to a pull request that changes the gate's own files; (b) the same, and on each push to such a pull request.
   - Chosen: (a). GitHub applies path limits to a pull request's whole diff, so under (b) each push would start a run of many hours. A push runs `sample` instead: four modules, one of them in part, and no floor.
-- **Cost.** A full run hasn't been measured. The sample gives an estimate for the map's 41 modules: 54 to 78 runner-hours a week, 10 to 14 hours from start to end, and up to 4.1 hours for the longest shard, against its limit of 5.5. It counts 14,771 mutants in 40 of the modules at `882df7f9`, and assumes 660 in `results_table.py`, which joined the map later. In `replays.py` and `strict_replay.py` a mutant took 0.24 to 0.37 of its module's test time, and each shard also runs a module's tests twice before its first mutant. Those hours are free on GitHub's runners for a public repository, and paid if `CI_RUNNER` names Blacksmith (ADR-0019).
+- **Cost.** A full run hasn't been measured. The sample gives an estimate for the map's 41 modules: 54 to 78 runner-hours a week, 10 to 14 hours from start to end, and up to 4.1 hours for the longest shard, against its limit of 5.5. It counts 14,771 mutants in 40 of the modules at `882df7f9`, and assumes 660 in `results_table.py`, which joined the map later. In the two sample runs a mutant of `replays.py` or `strict_replay.py` took 0.24 to 0.37 of its module's test time, and each shard also runs a module's tests twice before its first mutant. Those hours are free on GitHub's runners for a public repository, and paid if `CI_RUNNER` names Blacksmith (ADR-0019).
 - **Who chose.** The factory made these choices on 2027-01-01, and the maintainer hadn't reviewed them when this was written. The gate lands only with the maintainer's approval of the floor, in the order that the 2026-12-24 amendment gives.
 
 Consequences:
