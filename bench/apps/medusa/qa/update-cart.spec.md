@@ -12,7 +12,7 @@ steps:
   - Type the promotion code BENCH20
   - Apply the code
 expect:
-  - The cart's summary shows a discount of €6.00
+  - The cart's summary shows "Discount - €6.00"
   - The cart's total is €24.00
   - The header's cart link reads "Cart (3)"
   - text: The "Go to checkout" button is in view and not covered by anything
