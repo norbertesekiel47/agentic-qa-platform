@@ -613,6 +613,7 @@ class ClosingReceiptTests(ResumeTestCase):
                         "complete": False,
                         "settled": True,
                         "proposed": False,
+                        "model_checks": [],
                         "seconds": None,
                         "switch_seconds": None,
                         "calls": calls,
@@ -1106,7 +1107,7 @@ class FileTests(RefusalTestCase):
         null = dict.fromkeys(
             (
                 *("outcome", "failed_expectations", "violated_invariants"),
-                *("complete", "settled", "proposed"),
+                *("complete", "settled", "proposed", "model_checks"),
             )
         )
         third, mark = r"runs/0003\.json: ", r"runs/0003\.started\.json: "

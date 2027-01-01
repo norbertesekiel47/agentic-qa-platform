@@ -50,6 +50,7 @@ from scoring import (
     STOPPED,
     Ending,
     FinishedRun,
+    ModelCheck,
     PairRuns,
     Scores,
     score,
@@ -112,6 +113,7 @@ class Receipt(_Read):
     complete: bool
     settled: bool
     proposed: bool
+    model_checks: list[ModelCheck]
     calls: list[Call]
     digest: Hash
 
@@ -129,6 +131,7 @@ class Receipt(_Read):
             complete=self.complete,
             settled=self.settled,
             proposed=self.proposed,
+            model_checks=tuple(self.model_checks),
         )
 
 
@@ -414,15 +417,20 @@ def _scored(
 ) -> tuple[Scores, list[Json]]:
     """What `receipts`, those of the report at `path`, score, and each pair of them."""
     try:
-        runs = {
-            key: PairRuns(key[0], tuple(each.finished for each in found))
-            for key, found in receipts.items()
-        }
+        runs = _paired(receipts)
         twins = specs.model_checked
         scores = score(app, cases, list(runs.values()), model_checked=twins)
         return scores, _pairs(cases, specs, receipts, runs, scores)
     except ValueError:
         raise ValueError(f"{path}: runs: scoring.py refuses them") from None
+
+
+def _paired(receipts: Mapping[Key, list[Receipt]]) -> dict[Key, PairRuns]:
+    """The runs that the receipts of each pair show, as `scoring.py` takes them."""
+    return {
+        key: PairRuns(key[0], tuple(each.finished for each in found))
+        for key, found in receipts.items()
+    }
 
 
 def _pairs(
@@ -615,7 +623,9 @@ def _verified_table(
     _refuse_partial(given, twins, receipts)
     specs = Specs(selected=report.specs.selected, model_checked=[])
     scores, pairs = _scored(path, report.app, twins.cases, specs, receipts)
-    table = verified_report.table(scores, [each.model_dump() for each in report.runs])
+    ended = list(_paired(receipts).values())
+    dumped = [each.model_dump() for each in report.runs]
+    table = verified_report.table(scores, twins.cases, ended, dumped)
     computed = json.loads(json.dumps([pairs, table]))
     if computed != [given.document["pairs"], given.document["table"]]:
         raise ValueError(f"{path}: pairs, table: not what its receipts give")
@@ -626,6 +636,7 @@ def _verified_table(
     _refuse_overlay(root, path, report.commit, overlay)
     caught = metrics.detection(scores.bugs)
     alarms = metrics.false_positives(scores.clean)
+    silent, silent_clean = verified_report.without_verdict(twins.cases, ended)
     copied = report.model_dump(
         include={"app", "overlay", "machine", "ended_at", "notes"}
     )
@@ -638,12 +649,16 @@ def _verified_table(
                 "spec": each.spec,
                 "outcome": each.outcome,
                 "cost_usd": verified_report.exact(each.spent),
+                "model_checks": [asdict(check) for check in each.model_checks],
+                "others_failed": each.finished.others_failed,
             }
             for each in report.runs
         ],
         "detected": _figure(caught.detected, NO_BUG),
         "exact_match": _figure(caught.exact, NO_BUG),
         "false_positives": _figure(alarms, NO_CLEAN_RUN),
+        "no_verdict": _figure(silent, NO_BUG),
+        "no_verdict_clean": _figure(silent_clean, NO_CLEAN_RUN),
         "cost_usd": table["cost_usd"],
         "command": report.commands[0],
     }

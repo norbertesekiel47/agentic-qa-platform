@@ -1,8 +1,9 @@
 """How a finished `aqa run` scores against its manifest row (TESTING.md §5).
 
 It is pure: run documents and step journals go in, and the records metrics.py
-computes the figures from come out. ADR-0015 has the definitions (its 2026-12-10 amendment, D3) and
-the rules that fill their gaps (its #259 amendment).
+computes the figures from come out. ADR-0015 has the definitions (its 2026-12-10
+amendment, D3), the rules that fill their gaps (its #259 amendment), and how a run
+with a model's check counts (its #546 amendment).
 
 It sees only the runs it is given. It can't tell that a clean run, or a run of a
 spec that a case's manifest entry omits, was never passed, so running every spec
@@ -15,7 +16,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, Self
 
-from aqa_core.compiled import CompiledScript
+from aqa_core.compiled import CompiledScript, ModelVerify
 from aqa_core.spec import InvariantName
 from aqa_runner.replay_result import Outcome, Verdict
 from aqa_runner.settling import Settled
@@ -117,12 +118,30 @@ def _read[Read: BaseModel](
 
 
 @dataclass(frozen=True)
+class ModelCheck:
+    """What one `model_verify` check of a run's script came to (ADR-0015's #546
+    amendment).
+
+    - `expect`: the index of the expectation it is on.
+    - `verdict`: the check's own verdict, None when it has none. It is never what the
+      model itself reported, which decides nothing.
+    - `failed_beside`: whether a check of the same expectation that no model makes
+      ended `expectation_violated`.
+    """
+
+    expect: int
+    verdict: Verdict | None
+    failed_beside: bool
+
+
+@dataclass(frozen=True)
 class FinishedRun:
-    """What one `aqa run` of a spec showed. It holds no page text.
+    """What one `aqa run` or verified replay of a spec showed. It holds no page text.
 
     - `outcome`: how the run ended, resolved by the runner's precedence, or `STOPPED`.
     - `failed_expectations`: the index of each expectation a check of which ended
-      `expectation_violated`.
+      `expectation_violated`, whichever check that was. On a run with `model_checks`,
+      `scored_failures` has the ones that count.
     - `violated_invariants`: each invariant that ended `expectation_violated`.
     - `complete`: every check in the script has a verdict, and none is
       `inconclusive`. Checks run only once every step has completed, so every
@@ -131,6 +150,8 @@ class FinishedRun:
     - `settled`: no step that completed left its page still busy when settling gave
       up. It says nothing of a step that didn't complete, which `complete` does.
     - `proposed`: the run has a heal proposal.
+    - `model_checks`: each `model_verify` check of the script, in its order. Only a
+      verified replay's script has any.
     """
 
     spec_id: str
@@ -140,10 +161,30 @@ class FinishedRun:
     complete: bool
     settled: bool
     proposed: bool
+    model_checks: tuple[ModelCheck, ...] = ()
 
     @property
     def answered(self) -> bool:
         return self.outcome in ANSWERED
+
+    @property
+    def _unmodelled(self) -> frozenset[int]:
+        """The failed expectations that no `model_verify` check covers."""
+        return self.failed_expectations - {each.expect for each in self.model_checks}
+
+    @property
+    def scored_failures(self) -> frozenset[int]:
+        """The failed expectations that count: one that a `model_verify` check covers
+        counts only when that check itself failed."""
+        return self._unmodelled | {
+            each.expect for each in self.model_checks if each.verdict == VIOLATED
+        }
+
+    @property
+    def others_failed(self) -> bool:
+        """Whether an invariant, or a check that isn't a `model_verify` one, failed."""
+        beside = any(each.failed_beside for each in self.model_checks)
+        return beside or bool(self.violated_invariants or self._unmodelled)
 
 
 def finished_run(
@@ -200,6 +241,27 @@ def finished_run(
         and all(verdict != "inconclusive" for _, verdict in checks),
         settled=_settled(read.verdicts, lines, script.spec_id),
         proposed=isinstance(read, _Healing) and read.heal_proposal is not None,
+        model_checks=_model_checks(script, dict(checks)),
+    )
+
+
+def _model_checks(
+    script: CompiledScript, verdicts: Mapping[str, Verdict]
+) -> tuple[ModelCheck, ...]:
+    """Each `model_verify` check of `script`, with its own verdict in `verdicts`."""
+    beside = {
+        check.expect_index
+        for check in script.assertions
+        if not isinstance(check, ModelVerify) and verdicts.get(check.id) == VIOLATED
+    }
+    return tuple(
+        ModelCheck(
+            expect=check.expect_index,
+            verdict=verdicts.get(check.id),
+            failed_beside=check.expect_index in beside,
+        )
+        for check in script.assertions
+        if isinstance(check, ModelVerify)
     )
 
 
@@ -290,7 +352,9 @@ def score_pair(
     for the spec and neither run gave an answer. On a row, no answer is a miss.
 
     The run's outcome decides first, never its verdicts alone: a run can violate
-    a named invariant and still end another way.
+    a named invariant and still end another way. Then, on a run with a `model_verify`
+    check, an expectation that such a check covers failed only when that check did, and
+    only a failed expectation detects (ADR-0015's #546 amendment).
     """
     if pair.case_id != case.id:
         raise ValueError(f"{case.id}: given the runs of {_named(pair.case_id)}")
@@ -313,10 +377,11 @@ def score_pair(
             invariants_only=False,
             exact_match=healed and run.settled,
         )
-    named = run.failed_expectations.intersection(row.expect)
-    detected = violated and bool(
-        named or run.violated_invariants.intersection(row.invariants)
+    named = run.scored_failures.intersection(row.expect)
+    by_invariant = not run.model_checks and bool(
+        run.violated_invariants.intersection(row.invariants)
     )
+    detected = violated and (bool(named) or by_invariant)
     return BugPair(
         spec_id=row.spec,
         detected=detected,
@@ -324,7 +389,7 @@ def score_pair(
         exact_match=violated
         and run.complete
         and run.settled
-        and run.failed_expectations == set(row.expect)
+        and run.scored_failures == set(row.expect)
         and run.violated_invariants == set(row.invariants),
     )
 
@@ -477,7 +542,38 @@ def _clean_run(app: str, pair: PairRuns) -> CleanRun:
             f"{pair.spec_id}: no answer on the clean app, "
             f"{', then '.join(each.outcome for each in pair.runs)}"
         )
-    return CleanRun(app=app, spec_id=pair.spec_id, finding=run.outcome == VIOLATED)
+    return CleanRun(app=app, spec_id=pair.spec_id, finding=_finding(run))
+
+
+def _finding(run: FinishedRun) -> bool:
+    """Whether `run`, of the clean app, is a false alarm. The outcome decides first, and
+    on a run with a `model_verify` check, one of those has to have failed too."""
+    checks = run.model_checks
+    failed = not checks or any(each.verdict == VIOLATED for each in checks)
+    return run.outcome == VIOLATED and failed
+
+
+def no_verdict(case: Case | None, pair: PairRuns) -> bool:
+    """Whether the model gave no verdict in the scored run of `pair`, which is then a
+    miss under `case`, and no finding on the clean app, when `case` is None. The run
+    gave no answer, or a `model_verify` check ended neither `pass` nor
+    `expectation_violated`. Under a case, only a check of an expectation that its row
+    names is asked."""
+    run = pair.runs[-1]
+    if case is None:
+        caught, asked = _finding(run), run.model_checks
+    else:
+        scored = score_pair(case, pair)
+        caught = isinstance(scored, BugPair) and scored.detected
+        named = {
+            index
+            for row in case.expected
+            if row.spec == pair.spec_id
+            for index in row.expect
+        }
+        asked = tuple(each for each in run.model_checks if each.expect in named)
+    undecided = any(each.verdict not in ("pass", VIOLATED) for each in asked)
+    return not caught and (undecided or not run.answered)
 
 
 def _category(case: Case) -> str:

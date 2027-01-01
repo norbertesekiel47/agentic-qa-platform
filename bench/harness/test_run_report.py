@@ -27,7 +27,7 @@ from machine import Machine
 from metrics import BenignPair, BugPair, CleanRun, UnscoredPair
 from pilot import Source
 from run_report import Money, Progress, Setting, Start
-from scoring import FinishedRun, PairRuns, score, stopped_run
+from scoring import FinishedRun, ModelCheck, PairRuns, score, stopped_run
 from test_run_inputs import Bench
 
 SOURCE = Source("c" * 40, "t" * 40, False)
@@ -225,15 +225,31 @@ class ReceiptTests(unittest.TestCase):
             outcome="expectation_violated",
             failed_expectations=frozenset({2, 0}),
             violated_invariants=frozenset({"http_5xx", "console_errors"}),
+            model_checks=(
+                ModelCheck(2, "inconclusive", True),
+                ModelCheck(3, None, False),
+            ),
         )
         found = receipt(finished, [call()])
+        checks = [
+            {"expect": 2, "verdict": "inconclusive", "failed_beside": True},
+            {"expect": 3, "verdict": None, "failed_beside": False},
+        ]
         for each in fields(FinishedRun):
             value = getattr(finished, each.name)
+            value = checks if each.name == "model_checks" else value
             wanted = sorted(value) if isinstance(value, frozenset) else value
             self.assertEqual(found[each.name], wanted, each.name)
         self.assertEqual(found["calls"], [call().model_dump(mode="json")])
         self.assertEqual((found["seconds"], found["switch_seconds"]), (1.25, None))
         self.assertIsNone(found["repeats"])
+
+    def test_a_run_without_a_model_check_has_an_empty_list_of_them(self) -> None:
+        """As every run of `run.py` has. One whose evidence was refused has null."""
+        self.assertEqual(receipt()["model_checks"], [])
+        mark = run_report.mark(START, "r3")
+        refused = run_report.receipt(mark, None, (), seconds=1.0)
+        self.assertIsNone(refused["model_checks"])
 
     def test_a_repeat_names_the_run_it_repeats(self) -> None:
         first = receipt(replace(PASSED, outcome="unreachable"))
@@ -261,6 +277,7 @@ class ReceiptTests(unittest.TestCase):
                 "complete": False,
                 "settled": True,
                 "proposed": False,
+                "model_checks": [],
                 "seconds": None,
                 "calls": [call().model_dump(mode="json")],
                 "repeats": None,
