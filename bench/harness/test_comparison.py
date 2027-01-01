@@ -63,6 +63,8 @@ def judged(**changes: object) -> dict[str, Any]:
         "detected": RATE,
         "exact_match": RATE,
         "false_positives": unmeasured("No spec ran on the clean app"),
+        "no_verdict": {"measured": True, "count": 1, "total": 4},
+        "no_verdict_clean": unmeasured("No spec ran on the clean app"),
         "cost_usd": "0.0625",
         "command": "fake-command",
         "machine": document()["runs"]["shop"]["machine"],
@@ -168,10 +170,10 @@ Every run was made at commit {COMMIT}. Each figure is over every app in the file
 
 {VERIFIED}
 
-| App | Model | Bugs detected | Bugs matched exactly | False alarms on the clean app | Spent on the model |
-|---|---|---|---|---|---|
-| conduit | verifier: claude\-y (anthropic), effort none, fallback none | {RATED} | {RATED} | not measured\: No spec ran on the clean app | 0\.0625 USD |
-| shop | verifier: claude\-y (anthropic), effort none, fallback none | {RATED} | {RATED} | not measured\: No spec ran on the clean app | 0\.25 USD |
+| App | Model | Bugs detected | Bugs matched exactly | False alarms on the clean app | Runs with a bug where the model gave no verdict | Runs of the clean app where the model gave no verdict | Spent on the model |
+|---|---|---|---|---|---|---|---|
+| conduit | verifier: claude\-y (anthropic), effort none, fallback none | {RATED} | {RATED} | not measured\: No spec ran on the clean app | 1 of 4 | not measured\: No spec ran on the clean app | 0\.0625 USD |
+| shop | verifier: claude\-y (anthropic), effort none, fallback none | {RATED} | {RATED} | not measured\: No spec ran on the clean app | 1 of 4 | not measured\: No spec ran on the clean app | 0\.25 USD |
 
 What to read with these numbers:
 - fake\-note

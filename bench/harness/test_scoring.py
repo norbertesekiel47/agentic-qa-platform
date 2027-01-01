@@ -27,7 +27,12 @@ from aqa_core.project import load_spec, parse_compiled
 from aqa_core.spec import InvariantName
 from aqa_runner.egress import InfrastructureEvent
 from aqa_runner.egress_proxy import EgressBlocks
-from aqa_runner.evaluation import AssertionOutcome, AssertionResult
+from aqa_runner.evaluation import (
+    AssertionOutcome,
+    AssertionResult,
+    Verified,
+    VerifierSaid,
+)
 from aqa_runner.executor import RunResult, StepOutcome, StepResult
 from aqa_runner.invariants import INVARIANTS, InvariantResult
 from aqa_runner.redaction import NO_SECRETS
@@ -99,6 +104,7 @@ class Went:
     - `unresolved`: the click that failed is a side effect, so its intent stays
       unresolved.
     - `returned`: false when replay raised, so there is no result to judge.
+    - `came_to`: what each check that a model makes came to, by ID (`twin`).
     """
 
     checks: Mapping[str, AssertionOutcome] = field(default_factory=dict)
@@ -112,6 +118,7 @@ class Went:
     blocked: bool = False
     unreachable: bool = False
     stop: Stoppage | None = None
+    came_to: Mapping[str, Verified] = field(default_factory=dict)
 
 
 PASSED = Went()
@@ -218,6 +225,12 @@ def _recorded(
 ) -> tuple[dict[str, object], Journal]:
     compiled = script(spec_id)
     result = _result(went, compiled) if went.returned else None
+    if result is not None:
+        checks = (
+            replace(each, verified=went.came_to.get(each.id))
+            for each in result.assertions
+        )
+        result = replace(result, assertions=tuple(checks))
     with TemporaryDirectory() as folder:
         base = Path(folder)
         file = base / f"{spec_id}.spec.md"
@@ -1248,6 +1261,325 @@ class ScoreRefusalsTest(RefusalsCase):
                     "model-checked",
                     said,
                 )
+
+
+def twin(*models: str) -> CompiledScript:
+    """`script()` as a twin's, with the same IDs: a model makes each of the checks
+    `models`, and `a1` reads the contrast. So `a1` stands beside `a2`, on expectation
+    1, whose `model_verify` check comes after it."""
+    data = script().model_dump(mode="json")
+    for place, check in enumerate(data["assertions"]):
+        made: dict[str, object] = {}
+        if check["id"] in models:
+            made = {"check": "model_verify", "target": "pay_button"}
+        elif check["id"] == "a1":
+            made = {"check": "contrast_min", "target": "pay_button", "min_ratio": 3}
+        if made:
+            on = {name: check[name] for name in ("id", "expect_index")}
+            data["assertions"][place] = on | made
+    return parse_compiled(json.dumps(data), ProjectConfig(), source=Path("made.json"))
+
+
+type Came = Literal["pass", "expectation_violated", "inconclusive"]
+
+
+def came(verdict: Came, reported: Came | None = None) -> Verified:
+    """A model's check that came to `verdict`, whose model itself reported that, or
+    `reported`."""
+    page_text = NO_SECRETS.redact(PAGE_TEXT)
+    said = VerifierSaid(reported or verdict, (page_text,), 0.9, page_text)
+    return Verified(verdict, said=said)
+
+
+def judged(
+    came_to: Mapping[str, Came | None],
+    checks: Mapping[str, AssertionOutcome] | None = None,
+    violated: tuple[InvariantName, ...] = (),
+) -> FinishedRun:
+    """A verified replay of the twin that a model makes the checks `came_to` of. Each
+    came to its verdict there, and one with None has no entry in the document."""
+    given = {check: came(verdict or "pass") for check, verdict in came_to.items()}
+    went = Went(checks=checks or {}, violated=violated, came_to=given)
+    made = document(went, mode="verified")
+    lost = {check for check, verdict in came_to.items() if verdict is None}
+    made["verdicts"] = [
+        each for each in entries(made) if each.get("assertion") not in lost
+    ]
+    return finished_run(made, twin(*came_to), journal(went), mode="verified")
+
+
+VISUAL = replace(VIOLATES, invariants=())
+DECIDED: tuple[Came, ...] = ("pass", "expectation_violated")
+# The contrast check, the model's check beside it, and then what the run is: detected
+# and matched exactly under a bug whose row names their expectation alone, and a finding
+# on the clean app (#546).
+BESIDE: tuple[tuple[AssertionOutcome, Came | None, bool, bool, bool], ...] = (
+    ("failed", "pass", False, False, False),
+    ("failed", "expectation_violated", True, True, True),
+    ("pass", "expectation_violated", True, True, True),
+    ("failed", "inconclusive", False, False, False),
+    ("failed", None, False, False, False),
+    ("check_timed_out", "expectation_violated", True, False, True),
+)
+
+
+class ModelCheckedRunTest(unittest.TestCase):
+    """A run of a script that a model makes a check of counts by what that check itself
+    ended as (ADR-0015's #546 amendment)."""
+
+    def under(self, run: FinishedRun, row: Expected = VISUAL) -> tuple[bool, ...]:
+        """`run` under a bug: detected, invariants_only, exact_match."""
+        scored = score_pair(bug(row), PairRuns(CASE, (run,)))
+        if not isinstance(scored, BugPair):
+            raise TypeError("a bug's row scores a bug's pair")
+        return scored.detected, scored.invariants_only, scored.exact_match
+
+    def finding(self, run: FinishedRun) -> bool:
+        """Whether `run` is a false alarm on the clean app."""
+        clean = PairRuns(None, (run,))
+        (found,) = score("shop", [], [clean], model_checked=()).clean
+        return found.finding
+
+    def test_a_bug_that_only_the_contrast_check_caught_is_a_miss(self) -> None:
+        run = judged({"a2": "pass"}, {"a1": "failed"})
+        self.assertEqual(run.outcome, "expectation_violated")
+        self.assertEqual(run.failed_expectations, {1})
+        self.assertEqual(self.under(run), MISS)
+
+    def test_a_bug_that_the_model_caught_beside_it_matches_exactly(self) -> None:
+        run = judged({"a2": "expectation_violated"}, {"a1": "failed"})
+        self.assertEqual(run.outcome, "expectation_violated")
+        self.assertEqual(self.under(run), EXACT)
+
+    def test_each_pair_of_verdicts_under_a_bug(self) -> None:
+        for contrast, model, detected, exact, _ in BESIDE:
+            with self.subTest(contrast=contrast, model=model):
+                run = judged({"a2": model}, {"a1": contrast})
+                self.assertEqual(run.outcome, "expectation_violated")
+                self.assertEqual(self.under(run), (detected, False, exact))
+
+    def test_each_pair_of_verdicts_on_the_clean_app(self) -> None:
+        for contrast, model, _, _, finding in BESIDE:
+            with self.subTest(contrast=contrast, model=model):
+                run = judged({"a2": model}, {"a1": contrast})
+                self.assertEqual(run.outcome, "expectation_violated")
+                self.assertIs(self.finding(run), finding)
+
+    def test_a_failed_check_of_another_expectation_counts_for_nothing(self) -> None:
+        for model, scored, finding in (
+            ("pass", MISS, False),
+            # The row doesn't name it, so it denies the exact match.
+            ("expectation_violated", CAUGHT, True),
+        ):
+            with self.subTest(model=model):
+                run = judged({"a2": cast(Came, model)}, {"a0": "failed"})
+                self.assertEqual(run.outcome, "expectation_violated")
+                self.assertEqual(self.under(run), scored)
+                self.assertIs(self.finding(run), finding)
+
+    def test_a_violated_invariant_counts_for_nothing(self) -> None:
+        for model, scored, finding in (
+            ("pass", MISS, False),
+            ("expectation_violated", CAUGHT, True),
+        ):
+            with self.subTest(model=model):
+                run = judged({"a2": cast(Came, model)}, violated=("http_5xx",))
+                self.assertEqual(run.outcome, "expectation_violated")
+                self.assertEqual(self.under(run), scored)
+                self.assertIs(self.finding(run), finding)
+        # Not even one that the row names.
+        run = judged({"a2": "pass"}, violated=("http_5xx",))
+        self.assertEqual(self.under(run, VIOLATES), MISS)
+
+    def test_two_model_checks_each_count_for_their_own_expectation(self) -> None:
+        run = judged({"a2": "expectation_violated", "http_5xx": "pass"})
+        both = judged(
+            {"a2": "expectation_violated", "http_5xx": "expectation_violated"}
+        )
+        for ended, expect, scored in (
+            (run, (1,), EXACT),
+            (run, (2,), MISS),
+            (run, (1, 2), CAUGHT),
+            (both, (1,), CAUGHT),
+            (both, (2,), CAUGHT),
+            (both, (1, 2), EXACT),
+        ):
+            with self.subTest(ended=ended, expect=expect):
+                self.assertEqual(
+                    self.under(ended, replace(VISUAL, expect=expect)), scored
+                )
+        self.assertTrue(self.finding(run))
+        # A contrast check that failed beside the first is no failure of either.
+        passed = judged({"a2": "pass", "http_5xx": "pass"}, {"a1": "failed"})
+        self.assertEqual(self.under(passed, replace(VISUAL, expect=(1, 2))), MISS)
+        self.assertFalse(self.finding(passed))
+
+    def test_the_checks_own_verdict_counts_and_not_what_the_model_reported(
+        self,
+    ) -> None:
+        """A reply that cites the wrong references decides nothing, and its report is
+        still in the document."""
+        given = came("inconclusive", reported="expectation_violated")
+        went = Went(checks={"a1": "failed"}, came_to={"a2": given})
+        made = document(went, mode="verified")
+        (entry,) = (each for each in entries(made) if each.get("assertion") == "a2")
+        self.assertEqual(
+            (entry["verdict"], entry["verifier"]["verdict"]),
+            ("inconclusive", "expectation_violated"),
+        )
+        run = finished_run(made, twin("a2"), journal(went), mode="verified")
+        self.assertEqual(run.outcome, "expectation_violated")
+        self.assertEqual(self.under(run), MISS)
+        self.assertFalse(self.finding(run))
+        self.assertEqual(run.model_checks[0].verdict, "inconclusive")
+
+    def test_the_outcome_still_decides_first(self) -> None:
+        run = judged({"a2": "expectation_violated"})
+        self.assertEqual(self.under(run), EXACT)
+        stuck = replace(run, outcome="non_resumable")
+        self.assertEqual(self.under(stuck), MISS)
+        self.assertFalse(self.finding(stuck))
+
+    def test_an_exact_match_still_needs_a_settled_page(self) -> None:
+        run = judged({"a2": "expectation_violated"}, {"a1": "failed"})
+        self.assertEqual(self.under(replace(run, settled=False)), CAUGHT)
+
+    def test_a_run_has_an_entry_for_each_model_check_in_the_scripts_order(
+        self,
+    ) -> None:
+        check = scoring.ModelCheck
+        for came_to, checks, entered in (
+            ({"a2": "pass"}, {}, (check(1, "pass", False),)),
+            ({"a2": "pass"}, {"a1": "failed"}, (check(1, "pass", True),)),
+            # Only a failure counts, and only one of the same expectation.
+            ({"a2": "pass"}, {"a1": "check_timed_out"}, (check(1, "pass", False),)),
+            ({"a2": "pass"}, {"a0": "failed"}, (check(1, "pass", False),)),
+            # Its own failure is none beside it.
+            (
+                {"a2": "expectation_violated"},
+                {},
+                (check(1, "expectation_violated", False),),
+            ),
+            ({"a2": "inconclusive"}, {}, (check(1, "inconclusive", False),)),
+            ({"a2": None}, {"a1": "failed"}, (check(1, None, True),)),
+            (
+                {"http_5xx": "inconclusive", "a2": "pass"},
+                {"a1": "failed"},
+                (check(1, "pass", True), check(2, "inconclusive", False)),
+            ),
+        ):
+            with self.subTest(came_to=came_to, checks=checks):
+                run = judged(
+                    cast(Mapping[str, Came | None], came_to),
+                    cast(Mapping[str, AssertionOutcome], checks),
+                )
+                self.assertEqual(run.model_checks, entered)
+                self.assertNotIn(PAGE_TEXT, repr(run))
+
+    def test_two_model_checks_of_one_expectation_are_none_beside_each_other(
+        self,
+    ) -> None:
+        run = judged({"a1": "expectation_violated", "a2": "pass"})
+        check = scoring.ModelCheck
+        entered = check(1, "expectation_violated", False), check(1, "pass", False)
+        self.assertEqual(run.model_checks, entered)
+        self.assertEqual(self.under(run), EXACT)
+
+    def test_a_run_that_reached_no_check_has_an_entry_without_a_verdict(self) -> None:
+        for went in (Went(click="drifted"), Went(blocked=True)):
+            with self.subTest(went=went):
+                made = document(went, mode="verified")
+                run = finished_run(made, twin("a2"), journal(went), mode="verified")
+                entered = (scoring.ModelCheck(1, None, False),)
+                self.assertEqual(run.model_checks, entered)
+
+    def test_a_script_without_one_and_a_run_that_was_stopped_have_no_entry(
+        self,
+    ) -> None:
+        for run in (
+            ended(Went(checks={"a1": "failed"})),
+            judged({}, {"a1": "failed"}),
+            scoring.stopped_run(SPEC),
+        ):
+            with self.subTest(run=run):
+                self.assertEqual(run.model_checks, ())
+
+    def test_another_check_or_an_invariant_that_failed_is_told_apart(self) -> None:
+        for came_to, checks, violated, others in (
+            ("pass", {}, (), False),
+            ("expectation_violated", {}, (), False),
+            ("pass", {"a1": "check_timed_out"}, (), False),
+            # Beside the model's check, whatever that said.
+            ("pass", {"a1": "failed"}, (), True),
+            ("expectation_violated", {"a1": "failed"}, (), True),
+            (None, {"a1": "failed"}, (), True),
+            # Of another expectation, and of none.
+            ("expectation_violated", {"a0": "failed"}, (), True),
+            ("pass", {}, ("js_exceptions",), True),
+        ):
+            with self.subTest(came_to=came_to, checks=checks, violated=violated):
+                run = judged(
+                    {"a2": cast(Came | None, came_to)},
+                    cast(Mapping[str, AssertionOutcome], checks),
+                    cast(tuple[InvariantName, ...], violated),
+                )
+                self.assertIs(run.others_failed, others)
+
+
+class NoVerdictTest(unittest.TestCase):
+    """The runs that the verified table counts as ones where the model gave no
+    verdict."""
+
+    def silent(
+        self, *runs: FinishedRun, expect: tuple[int, ...] = (1,)
+    ) -> tuple[bool, bool]:
+        """Whether the last of `runs` is one under a bug whose row names `expect`, and
+        on the clean app."""
+        case = bug(replace(VISUAL, expect=expect))
+        return (
+            scoring.no_verdict(case, PairRuns(CASE, runs)),
+            scoring.no_verdict(None, PairRuns(None, runs)),
+        )
+
+    def test_a_check_that_is_undecided_or_has_no_verdict_gave_none(self) -> None:
+        undecided: tuple[Came | None, ...] = ("inconclusive", None)
+        contrasts: tuple[AssertionOutcome, ...] = ("pass", "failed", "check_timed_out")
+        for contrast in contrasts:
+            checks = {"a1": contrast}
+            for model in undecided:
+                with self.subTest(contrast=contrast, model=model):
+                    run = judged({"a2": model}, checks)
+                    self.assertEqual(self.silent(run), (True, True))
+            for model in DECIDED:
+                with self.subTest(contrast=contrast, model=model):
+                    run = judged({"a2": model}, checks)
+                    self.assertEqual(self.silent(run), (False, False))
+
+    def test_under_a_bug_only_a_check_that_the_row_names_is_asked(self) -> None:
+        run = judged({"a2": "pass", "http_5xx": "inconclusive"})
+        self.assertEqual(self.silent(run, expect=(1,)), (False, True))
+        self.assertEqual(self.silent(run, expect=(2,)), (True, True))
+        self.assertEqual(self.silent(run, expect=(1, 2)), (True, True))
+
+    def test_a_run_that_was_caught_is_none_of_them(self) -> None:
+        """One check found it, and the other one came to nothing."""
+        run = judged({"a2": "expectation_violated", "http_5xx": "inconclusive"})
+        self.assertEqual(self.silent(run, expect=(1, 2)), (False, False))
+        # Without its outcome it is a miss, and no finding.
+        stuck = replace(run, outcome="non_resumable")
+        self.assertEqual(self.silent(stuck, expect=(1, 2)), (True, True))
+
+    def test_only_the_scored_run_counts(self) -> None:
+        lost = replace(judged({"a2": None}), outcome="unreachable")
+        self.assertEqual(self.silent(lost, lost), (True, True))
+        passed = judged({"a2": "pass"})
+        self.assertEqual(self.silent(lost, passed), (False, False))
+        # No answer is no verdict, whatever its check came to.
+        for model in DECIDED:
+            with self.subTest(model=model):
+                run = judged({"a2": model})
+                none = replace(run, outcome="egress_blocked")
+                self.assertEqual(self.silent(lost, none), (True, True))
 
 
 if __name__ == "__main__":

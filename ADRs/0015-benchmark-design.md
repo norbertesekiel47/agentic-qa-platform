@@ -556,3 +556,34 @@ The rule for keeping a text was the orchestrator's: at least two right plans, an
 - A loader that refuses a `subjects` row of an expectation that a model judges. That is runtime code.
 
 **Consequences.** The content hash over the test split changes. The counts, the split and its hashes don't. `manage-addresses` 1 names a pattern, so its result says nothing about how the tool plans such a claim in plain words. *Cost impact:* 3.096124 USD for the plans above, once. No model call is added.
+
+## Amendment (2026-12-30): the verified table counts only what the model's own check said (#546)
+
+**What was wrong.** The scorer read how a run ended and which expectations had a failed check, and never which kind of check failed. A twin's `visual: model` expectation can have a `contrast_min` check beside its `model_verify` check.
+- Under a bug, when the contrast check failed and the model said `pass`, the verified table said that the model caught the bug, with an exact match.
+- On the clean app, any failed check at all was a false alarm of the model.
+
+**This amends rule 2 of the #485 amendment,** "The #259 rules hold as they are written". For a run whose script has a `model_verify` check, the four rules below come on top of them. The rest of the #259 rules hold, rule 3 among them: how the run ended decides first, and `non_resumable` is a miss. A run without such a check, which is every run of `run.py`, scores exactly as before.
+
+**The rules**
+
+1. **Only the model's own check counts.** A check's own verdict in `replay.json` decides. What the model itself reported is in the record too, and decides nothing.
+   - *Detected:* the run ended `expectation_violated`, and the `model_verify` check of an expectation that the row names did too.
+   - *Exact match:* beside that, the named expectations are the only ones that failed, every check has a verdict other than `inconclusive`, every step's page settled and no invariant failed. An expectation that the model checks failed only when the model's check did. Another expectation failed when any check of it did.
+   - *A false alarm on the clean app:* the run ended `expectation_violated`, and a `model_verify` check did too.
+2. **Another check that failed counts nowhere,** and the run's row in the results file says that one did. It gives no detection and no false alarm. It still rules out an exact match when it is an invariant, or is on an expectation that no model checks, since an exact match says that nothing else failed.
+3. **No verdict is a miss under a bug, and no false alarm on the clean app.** The table says how many scored runs that was, as two plain counts: `no_verdict`, of the runs under a bug, and `no_verdict_clean`, of those of the clean app. The model gave no verdict when the run gave no answer, or when its check ended `inconclusive` or has no verdict. Under a bug, only a check of an expectation that the row names is asked. A run that was detected, or that is a false alarm, isn't counted.
+4. **A twin's row names `visual: model` expectations and nothing else.** One that names an invariant, or another expectation, is refused by its case and its twin, before any paid call. No committed row does.
+
+**Which way the figures move.** Against the old rule, detection and exact match can only fall for the committed twins, each of which has one `visual: model` expectation. False alarms can only fall too, and that is kinder to the tool. So the table says in how many clean runs the model gave no verdict, and each run's row says whether another check failed. A twin's own deterministic false alarm on the clean app is in no figure.
+
+**Turned down**
+- *Refusing a second check beside the model's when the plan is made.* ADR-0024's #370 amendment, decision 4, neither requires nor refuses one, and such a check is useful outside the benchmark.
+- *Stopping the replay before the model is asked, once another check failed.* The run would then say nothing about the model, which is what the table is for. It would also change what a verified replay does for everyone.
+- *Reading the verifier's own report.* A check's verdict is what the product tells its user, and it can be `inconclusive` where the report says that the expectation was violated.
+- *Leaving the runs without a verdict out of the totals.* A model that often gives no verdict would then look better than one that answers.
+- *Scoring a twin's row that names an invariant or another expectation.* No model checks those, so a detection there says nothing about the model.
+
+**Acceptance.** This is the factory's choice; the maintainer is told of it and hasn't reviewed it. It comes under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The page of rules that the maintainer read for #389 says of verified figures only that they are counted in a separate table, so it didn't cover this rule.
+
+**Consequences.** Each receipt gains `model_checks`, which is always empty in `run.py`'s. The results file has it too, with `others_failed`, for each verified run. No strict figure changes. No results file is committed yet, so `schema_version` stays 1. *Cost impact:* none. No model call is added, and the tests call no provider.

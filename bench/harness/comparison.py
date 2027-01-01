@@ -210,13 +210,12 @@ def _judged(verified: Any) -> str:
     """One line for each verified table, with its own cost, and then their limits."""
     if not verified["measured"]:
         return _text(f"{NOT_MEASURED}: {verified['reason']}")
-    titles = {key: what for what, key in PER_APP}
-    figures = [titles[key] for key in VERIFIED_FIGURES]
+    figures = [what for what, _ in VERIFIED_FIGURES]
     rows = [
         (
             _text(each["app"]),
             _named("verifier", each["model"]),
-            *(_cell(each[key]) for key in VERIFIED_FIGURES),
+            *(_cell(each[key]) for _, key in VERIFIED_FIGURES),
             _text(f"{each['cost_usd']} USD"),
         )
         for each in verified["tables"]
