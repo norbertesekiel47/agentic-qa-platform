@@ -24,6 +24,7 @@ from aqa_core.compiled import (
 from aqa_core.config import ProjectConfig
 from aqa_core.coverage_plan import CoveragePlan
 from aqa_core.project import SpecError, load_spec
+from aqa_runner import locator_generation
 from aqa_runner.admission import accepted, admissible, admitted
 from aqa_runner.anthropic_client import AnthropicClient
 from aqa_runner.browser_session import BrowserSession
@@ -34,14 +35,14 @@ from aqa_runner.locator_generation import (
     TargetUses,
     register_identity_engine,
 )
-from aqa_runner.locators import Resolved, css_query, resolve_every
+from aqa_runner.locators import Resolved, Use, css_query, resolve, resolve_every
 from aqa_runner.model_router import ModelRouter
 from aqa_runner.navigator import AssertCheck, Click, Fill, Finish, NoteForAbsence
 from aqa_runner.navigator_tools import Attempt, Finished
 from aqa_runner.redaction import NO_SECRETS
 from aqa_runner.strict_replay import Replayed, StrictRun, strict_replay
 from langchain_anthropic import ChatAnthropic
-from playwright.async_api import ElementHandle, async_playwright
+from playwright.async_api import ElementHandle, Page, async_playwright
 
 from packages.runner.tests import executor_fixtures as fx
 from packages.runner.tests import navigator_fixtures
@@ -455,6 +456,35 @@ def test_each_kind_of_locator_of_the_button_is_scoped_by_its_row() -> None:
         ByTestId(testid="water", scope=scope),
         ByCss(css="button.icon", scope=scope),
     )
+
+
+def test_a_locator_that_stops_finding_the_button_in_its_row_is_never_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each locator is looked for twice: in the part of the row that picks it,
+    # then in the whole row. The buttons lose their test IDs between the two.
+    looks: list[tuple[Locator, bool]] = []
+
+    async def changing(session_page: Page, target: Target, use: Use) -> Any:
+        [locator] = target.locators
+        if locator in [each for each, _ in looks]:
+            await session_page.evaluate(
+                "document.querySelectorAll('button')"
+                ".forEach((each) => each.removeAttribute('data-testid'))"
+            )
+        found = await resolve(session_page, target, use)
+        looks.append((locator, isinstance(found, Resolved)))
+        return found
+
+    monkeypatch.setattr(locator_generation, "resolve", changing)
+    button = f'<button class="icon" data-testid="water">{ICON}</button>'
+    scope = ByCss(css="li.plant", holds_text=("sweet basil",), scope=SHED)
+
+    locators = generated(page(row(THYME, button=button), row(BASIL, button=button)), 1)
+
+    by_id = ByTestId(testid="water", scope=scope)
+    assert [found for each, found in looks if each == by_id] == [True, False]
+    assert locators == (ByCss(css="button.icon", scope=scope),)
 
 
 # A row's text and words a scope may hold, and how many of the page's one row

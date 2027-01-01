@@ -7,10 +7,13 @@ drift pages, with every locator, as heal runs."""
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aqa_core.compiled import CompiledScript, Press, Target
-from aqa_runner.evaluation import AssertionResult
+from aqa_runner import executor
+from aqa_runner.browser_session import BrowserSession
+from aqa_runner.evaluation import AssertionResult, evaluate_each
 from aqa_runner.repairs import Drift
 from aqa_runner.replays import Replaying
 
@@ -146,6 +149,38 @@ async def hiding_the_heading(drift: Drift) -> CompiledScript:
         "document.querySelector('h1').style.display = 'none'"
     )
     return rebound(drift.script)
+
+
+def test_an_assertion_that_drifts_again_after_its_repair_is_handed_over_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks = 0
+
+    async def losing_the_toggle(session: BrowserSession, *args: Any) -> Any:
+        # The repair found the toggle, and the page drops it before the check.
+        nonlocal looks
+        looks += 1
+        if looks == 2:
+            await session.page.evaluate(
+                "document.querySelector('#order button').remove()"
+            )
+        return await evaluate_each(session, *args)
+
+    monkeypatch.setattr(executor, "evaluate_each", losing_the_toggle)
+
+    run = repairing(
+        tmp_path,
+        lambda drift: rebound(drift.script),
+        script=BUTTON,
+        spec_at=in_view_spec,
+    )
+
+    assert [drift.at.key for drift in run.handed] == ["assertion-0"]
+    assert looks == 2
+    assert run.result.assertions == (
+        AssertionResult("a1", "binding_unresolved", ("no match", "no match")),
+    )
+    assert run.result.outcome == "failed"
 
 
 def test_only_assertions_on_a_rebound_target_are_evaluated_again(
