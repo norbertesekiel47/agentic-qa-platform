@@ -259,3 +259,72 @@ Consequences:
 - **The check now rests on Linux's per-thread clock staying exact under a CPU limit,** as it was on CI's runner on that day. No test watches for that. If a later kernel or runner makes it coarse too, linear cases fail again with readings of whole ticks, some super-linear growth passes, and (b) is the way out.
 - `time.thread_time()` counts only the thread that reads it, and every timed call does its work in that thread. Work moved to another thread or process would escape the growth check, though not the child's CPU limit, which counts both.
 - This supersedes one statement of the #356 amendment, whose text is left as it was: "The check" bullet's "times each call with `time.process_time()`".
+
+## Amendment (2027-01-01): each test-first module is held at 100%, by a script that holds the map (#376)
+
+This ADR's Decision holds the test-first modules at 100% line and branch, and until now nothing did: CONSTRAINTS.md's Planned table promised a gate, and TESTING.md §2 names most of the modules as concepts, not files. `.github/scripts/check_test_first.py` maps §2's entries to files and fails when a line or branch of a held one never ran. CI's `python` job runs it on the coverage data it already combines, so no test runs twice.
+
+- **Where the map lives.**
+  - Options: (a) the script that checks it; (b) a table in CONSTRAINTS.md; (c) the `--include` list of a long command.
+  - Chosen: (a). The `floor` job lists any change under `.github/scripts/`, so dropping a module is seen with no change to the guard. A tuple can also carry each module's test files, which #377's mutation testing needs, and #377 imports the same list. (b) would need a parser for prose, and (c) has no room for the entries or the tests.
+- **The command.**
+  - Options: (a) the script; (b) `coverage report --include=… --fail-under=100`, which the Planned row named.
+  - Chosen: (a). Coverage does hold 100 exactly: 99.9% fails. But it skips an `--include` path that matches nothing and still passes (both checked with coverage 7.16.2), so a renamed module would leave the gate unseen. The script fails on a held path that is missing or has no data. It names every line and branch that never ran, and it counts them instead of a percentage, so nothing is rounded.
+- **What is measured.** A file is held whole, because coverage is per file. Linux's data decides, since it is what CI has. The gaps were read from the "Coverage floor" step of 27 green CI runs, 51788415923 to 52871058393. None of the runs that tested the same version of a file disagree. At `882df7f9` (run 52866776362), 26 of the map's 41 files had no gap and 15 had one.
+- **What closed the gaps.** Tests alone, for 12 of the 15: no code, coverage pragma, `omit` entry or exclusion changed. So 38 files are held from the start.
+- **What waits.** `settling.py`, `locators.py` and `run_record.py`, all in `packages/runner/src/aqa_runner/`. Each has a branch that no test can honestly reach without a small change to code the benchmark measures: a re-raise that no exception gets to, a `match` that gives None for a kind of locator that doesn't exist, and a loop that ends only at its `break`. The script marks them `waits`, CONSTRAINTS.md's Planned table names them, and #550 closes them.
+- **What the map leaves out,** under the overall floor alone:
+  - `browser_session.py` calls the secret and document checks, but is mostly other things. Their rules are in `secret_fields.py` and `document_origins.py`.
+  - `repairs.py`, `heal.py`, `healer.py` and `heal_proposal.py` are a heal's turns. §2 names only the verdict and the validator.
+  - `loopback_server.py` is the sockets under the egress proxy. `sandbox.py` isn't in §2, and it has lines that only macOS runs.
+  - §2's entries with no code yet: lease fencing, RLS policies and `set_config` context, token/OIDC/webhook verification, domain verification, API-key hashing and runner startup hygiene. Each joins the map with its code.
+- **Who chose.** The factory made these choices on 2027-01-01, and the maintainer hadn't reviewed them when this was written. The change moves the floor, so it lands only with the maintainer's approval, in the order that the 2026-12-24 amendment gives: after #398 and before #400.
+
+Consequences:
+- A pull request that adds a line or branch to a held file without a test that runs it fails `python`, whatever the overall total is.
+- A branch that only some runs reach would fail pull requests that didn't touch it. Such a branch gets a test that always reaches it, or its module waits with an issue. Running the job again isn't the fix.
+- Coverage shows that a line ran, not that a test would notice it change. #377 measures that, over the same map.
+- This supersedes the command in the Decision's "Its ticket adds the per-module command (CONSTRAINTS.md, Planned)", and the 2026-12-10 amendment's "Neither exists today", as far as it is about the per-module gate. Both texts are left as they were.
+
+## Amendment (2027-01-01): mutation testing by mutmut, through a script that stages each module (#377)
+
+The 2026-12-10 amendment (D9) chose the tool's order, the scope, the threshold and where this runs. This settles the rest. `.github/scripts/mutation.py` breaks each module of `check_test_first.py`'s `MODULES` in one small way at a time and runs the module's own test files on each mutant. `.github/workflows/mutation.yml` runs it weekly. No floor is held yet: a full run prints the score and ends red until CONSTRAINTS.md has the first one.
+
+- **The tool: mutmut 3.10.0.** D9 takes it if it runs on Python 3.14, and it does, so cosmic-ray wasn't tried.
+  - On a Mac (2027-01-01, `882df7f9`, mutmut's default `fork` mode), its parser read all 155 source files, `except A, B:` included. It judged mutants in a package's module, a harness script and a browser-backed module. All 6 mutants of `strict_replay.py` ended in "segfault", which mutmut says both of a crash and of a kill signal. That run overlapped a memory shortage, and the cause isn't known.
+  - On GitHub's Linux runner (run 53203733965 of `mutation.yml`, commit `c5addca7`, Python 3.14.11), each by `uv run python .github/scripts/mutation.py --module PATH --shard K/N`:
+
+    | Module | Shard | Killed | Survived | Seconds | Seconds per mutant |
+    |---|---|---|---|---|---|
+    | `text.py` | 1/1 | 80 of 101 | 21 | 18.5 | 0.18 |
+    | `metrics.py` | 1/1 | 398 of 405 | 7 | 32.5 | 0.08 |
+    | `replays.py` | 1/1 | 34 of 46 | 12 | 1,082.7 | 23.5 |
+    | `strict_replay.py` | 1/10 | 29 of 38 | 9 | 924.9 | 24.3 |
+
+    None of the 590 mutants crashed, ran out of time, or had no test. An earlier run (53199825516, `380aff3a`) ended each of them the same way but one. That one, in `replays.py`, survived when the map named two test files for the module, and was killed when it named five. With the two, the 46 took 188.3 s.
+- **How mutmut gets at the code.**
+  - Options: (a) stage each module in a clone of HEAD; (b) run from the repository root; (c) as (b), with a `[tool.mutmut]` table in `pyproject.toml`.
+  - Chosen: (a). mutmut names a module by its path from `.` or `src`, so from the root `text.py` would be `packages.core.src.aqa_core.text`, which no test imports, and mutmut stops. That rules out (b) and (c). The `floor` job doesn't list a `[tool.mutmut]` table either, and it does list the script, so every setting is there.
+  - The clone's root has links to the packages and to the harness script, so each module is at the path the tests import it by. mutmut runs in a second directory that holds only the module and its config, and writes the mutants into the clone. The checkout isn't touched, and a module or test file that differs from HEAD is refused, so a score belongs to a commit.
+- **The process each mutant runs in.**
+  - Options: (a) `forkserver`, which forks from a process that has imported the tests and run none; (b) `fork`, mutmut's default, from the one that ran them all; (c) `spawn`, a new process each.
+  - Chosen: (a). It gave every mutant above a result, `strict_replay.py`'s included, whose 6 all crashed under `fork` on the Mac. mutmut's documentation warns of (b): a child inherits whatever the test run left in the process, and can hang, which would count as killed. Our tests leave an OCR engine there, built once per process, and its threads don't survive a fork. Whether `fork` crashes on Linux too wasn't tried. (c) inherits nothing and is the slowest, and stays the way out if (a) crashes or hangs on a module not measured yet.
+- **Limits.** Four mutants at a time, one per processor of GitHub's runner. A mutant gets three times its tests' own time plus 30 seconds. mutmut's defaults, 15 times and 15 seconds, would hold one hanging mutant of `executor.py` for an hour or more.
+- **Which tests judge a module:** its `tests` in `MODULES`, and no others. Of those, mutmut runs the ones that call the mutated function, fastest first, until one fails. A mutant that only another module's tests would notice counts as not killed.
+- **How outcomes count.** The score is the killed share of every mutant, in whole numbers.
+  - Killed: "killed" and "timeout". A test run that hangs is noticed. Timeouts are printed by name, because a hang of the tool's own would look the same.
+  - Not killed: "survived", "no tests", "suspicious" (an ending mutmut can't explain) and "interrupted".
+  - No result, which fails the run: "segfault", since a runner out of memory gives it too, and a mutant that wasn't checked.
+  - A module also fails the run when it has no mutants, when its tests fail unmutated, or when it has mutmut's `no mutate` comment, which would take a line out of the total unseen.
+- **What the score says nothing about.** mutmut changes function bodies only. It leaves out functions with a decorator other than `staticmethod` and `classmethod` (40 of 701 at `882df7f9`, in the 40 modules the map had then), constants and regexes of a module, `Protocol` bodies, annotations, and calls to `len` and `isinstance`. It also doesn't see what a child process calls, so a function that only child processes reach gets "no tests".
+- **The split.** 24 shards, 6 at a time. A module's mutants are divided by the last digit of their number. The shards take these tenths in the map's order, each up to an equal share of what the earlier ones left, by the module's lines times its tests' seconds in CI. A cut at fixed points put two tenths of `locator_generation.py` in one shard, which would have run up to the time limit. Nothing is sampled, and no module is left out. `score` fails unless every mutant was judged once, in records of one commit.
+- **When a full run starts.**
+  - Options: (a) weekly, by hand, and when the label `mutation-score` is added to a pull request that changes the gate's own files; (b) the same, and on each push to such a pull request.
+  - Chosen: (a). GitHub applies path limits to a pull request's whole diff, so under (b) each push would start a run of many hours. A push runs `sample` instead: four modules, one of them in part, and no floor.
+- **Cost.** A full run hasn't been measured. The sample gives an estimate for the map's 41 modules: 54 to 78 runner-hours a week, 10 to 14 hours from start to end, and up to 4.1 hours for the longest shard, against its limit of 5.5. It counts 14,771 mutants in 40 of the modules at `882df7f9`, and assumes 660 in `results_table.py`, which joined the map later. In the two sample runs a mutant of `replays.py` or `strict_replay.py` took 0.24 to 0.37 of its module's test time, and each shard also runs a module's tests twice before its first mutant. Those hours are free on GitHub's runners for a public repository, and paid if `CI_RUNNER` names Blacksmith (ADR-0019).
+- **Who chose.** The factory made these choices on 2027-01-01, and the maintainer hadn't reviewed them when this was written. The gate lands only with the maintainer's approval of the floor, in the order that the 2026-12-24 amendment gives.
+
+Consequences:
+- The weekly run is not a required check, so a fall in the score shows up after the merge that caused it, as a failed run.
+- A new version of mutmut can make other mutants, and so move the score. Renovate's pull request for it won't show that, and the next weekly run will.
+- CI's other jobs install mutmut too: 8 more packages in `uv.lock`.

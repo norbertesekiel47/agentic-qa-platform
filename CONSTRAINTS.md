@@ -1,6 +1,6 @@
 # Constraints
 
-Last reviewed: 2026-11-10 (the Planned rows start at M3: both were past their written triggers with nothing enforcing them; the floor's approval-class findings no longer fail CI's `floor` job, and the maintainer's merge approves them, so the `floor-change-approved` label is gone, ADR-0028's 2026-11-10 amendment); 2026-10-23 (ADR-0029's shards amendment: the second mypy run also names `.github/scripts` and the root `conftest.py`); 2026-10-01 (#40: an Exceptions row for vcrpy's missing types; #66: CI's `floor` job runs `policy_guard.py --diff`, so the floor's approval-class rules reach pull requests).
+Last reviewed: 2027-01-01 (#376: a threshold of its own for each test-first module's coverage, in place of its Planned row, and a Planned row for the three that aren't held yet, ADR-0028's 2027-01-01 amendment); 2026-11-10 (the Planned rows start at M3: both were past their written triggers with nothing enforcing them; the floor's approval-class findings no longer fail CI's `floor` job, and the maintainer's merge approves them, so the `floor-change-approved` label is gone, ADR-0028's 2026-11-10 amendment); 2026-10-23 (ADR-0029's shards amendment: the second mypy run also names `.github/scripts` and the root `conftest.py`); 2026-10-01 (#40: an Exceptions row for vcrpy's missing types; #66: CI's `floor` job runs `policy_guard.py --diff`, so the floor's approval-class rules reach pull requests).
 
 This file owns the project's quality bar: the floor every change keeps and the thresholds the gates hold. The floor applies to every file policy_guard checks. The thresholds cover the Python code; fallow gates TypeScript (ADR-0018) once the dashboard exists.
 - The tool configs in `pyproject.toml` mirror it, and `tests/test_constraints.py` fails when a config drifts from a number here.
@@ -38,6 +38,7 @@ Every row holds at the local gate run, [AGENTS.md §4](AGENTS.md#4-commands), wh
 | Types | 0 errors | mypy `strict`, in two runs. `packages`, `spikes` and `tests` have only each package's `src` as a base, plus the spike's tests directory for its dry-run harness, so package code can't import a script. The scripts in `bench/harness`, `.claude/hooks` and `.github/scripts`, and the root `conftest.py`, are named by file | `uv run mypy`, then `uv run mypy --strict --no-explicit-package-bases .claude/hooks bench/harness .github/scripts conftest.py` | AGENTS.md rule 1 |
 | Tests | 0 failures | pytest in `strict` mode, with every warning an error; it also collects the guard's unittest tests | `uv run pytest --cov` | AGENTS.md rule 1 |
 | Coverage, overall | ≥ 94% | Line and branch coverage of `packages/`, `spikes/`, `bench/harness/` and `.claude/hooks/`, rounded to a whole percent. Tests and `toggle_checks.py` (ADR-0023) are excluded, subprocesses are measured, and a module no test imports counts as uncovered | `uv run pytest --cov` | `uv run pytest --cov` measured 94.09% at `4d372fd`: hold it, and raise it by hand as it rises |
+| Coverage, each test-first module | 100% | Every line and branch of each file that stands for a TESTING.md §2 entry, file by file and never rounded. The files are `MODULES` in `.github/scripts/check_test_first.py`. One marked `waits` isn't held yet, and Planned names it with its issue. CI's Linux data decides | `uv run python .github/scripts/check_test_first.py` | ADR-0028: these modules are written test-first, so a line or branch no test runs is a rule no test states |
 | Cyclomatic complexity per function | ≤ 10 | Ruff `C901` (mccabe) | `uv run ruff check .` | Ruff's default, and today's maximum |
 | Return statements per function | ≤ 6 | Ruff `PLR0911` | `uv run ruff check .` | Ruff's default; no function exceeds it |
 | Branches per function | ≤ 12 | Ruff `PLR0912` | `uv run ruff check .` | Ruff's default; no function exceeds it |
@@ -52,7 +53,7 @@ Recorded now, enforced once the code or the pipeline they need exists.
 
 | What | Threshold | Starts with |
 |---|---|---|
-| Coverage of each test-first module (TESTING.md §2) | 100% line and branch, via `uv run coverage report --include=<the module's paths> --fail-under=100` | M3, after the first benchmark numbers (#398) and before the release (#400) |
+| Coverage of the test-first modules not held yet: `settling.py`, `locators.py` and `run_record.py` in `packages/runner/src/aqa_runner/` | 100% line and branch, by the command that holds the others | #550 closes their gaps |
 | Mutation testing | Chosen then | M3, after the first benchmark numbers (#398) and before the release (#400) |
 
 ## Exceptions

@@ -77,6 +77,7 @@ uv run mypy                                                                    #
 uv run mypy --platform linux                                                   # types: the same files, as Linux
 uv run mypy --strict --no-explicit-package-bases .claude/hooks bench/harness .github/scripts conftest.py   # types: scripts
 uv run pytest --cov                                                            # every test, and the coverage floor
+uv run python .github/scripts/check_test_first.py                              # each test-first module at 100% line and branch, on the coverage data of the run above or of the combined shards; CI's Linux data decides
 # CI runs the tests in shards and holds the floor on their combined data (ci.yml's tests and python
 # jobs). One shard as CI runs it, with SHARD set to its K/N, such as SHARD=2/8:
 uv run pytest --cov --cov-report= --cov-fail-under=0 --shard "$SHARD" --shard-record shard-record.json   # part of the suite: the floor waits for the combined data
@@ -84,7 +85,14 @@ uv run pytest --cov --cov-report= --cov-fail-under=0 --shard "$SHARD" --shard-re
 python3 .github/scripts/check_shards.py shards                                 # every collected test ran in exactly one shard
 uv run coverage combine shards/*/.coverage                                     # the shards' coverage data, combined
 uv run coverage report                                                         # the coverage floor, on the combined data
+uv run python .github/scripts/check_test_first.py                              # the test-first modules, on the combined data
 uv run coverage json -q -o - | jq .totals.percent_covered                      # the combined total, to the hundredth
+# Mutation testing (.github/workflows/mutation.yml, weekly): it breaks each test-first module in one small way at a time and
+# checks that a test fails. A full run takes many hours. It reads the last commit, not the working tree.
+uv run python .github/scripts/mutation.py --module "$MODULE" --shard "$SHARD"   # one module of check_test_first.py's map, such as MODULE=packages/core/src/aqa_core/text.py SHARD=1/1
+uv run python .github/scripts/mutation.py --shard "$SHARD"                     # one shard of every module, as CI runs it, such as SHARD=3/24
+# The score job's step, on a run's shards: gh run download RUN --pattern 'mutation-*' --dir .scratch/mutation/records
+uv run python .github/scripts/mutation.py --score                              # the floor: the killed share of every mutant; CI's Linux score decides
 # With osv-scanner, gitleaks and fallow at the versions .github/workflows/ci.yml pins:
 .github/scripts/audit-lockfile.sh osv-scanner uv.lock bench/harness/checks-requirements.txt   # dependency audit: high or critical advisories, in each lockfile
 gitleaks git --no-banner --redact --verbose .                                  # secret scan: every commit
@@ -121,7 +129,7 @@ The secret scan reads commits, not the working tree, and the other gates read th
   - **In CI (the `floor` job, ADR-0028 amendment):** `policy_guard.py --diff` judges every file a pull request changes as an edit is judged, so what the hooks never saw is caught too. A refused finding fails the job. A finding that needs approval, which here also covers a deleted test file, a symbolic link, and any change to an existing file under the root `tests/`, which proves the bar (a new file there needs none), is listed in the job's log and doesn't fail it: the maintainer's review and merge approve it (ADR-0028's 2026-11-10 amendment).
   - **The approval is the maintainer's.** On a branch that moves the floor, §4's `--diff` line exits 0 and lists the approval-class findings: report them in the pull request's description. Never merge a pull request whose `floor` job lists any, unless the maintainer has approved those changes in so many words.
 - **fallow gate (ADR-0018):** before `git commit` or `git push`, `.claude/hooks/fallow-gate.sh` runs `fallow audit` and blocks a `fail` verdict (dead code, duplication or complexity that the change introduces). fallow analyzes only TypeScript and JavaScript, so until the dashboard exists it passes without checking anything; Python quality rests on the gates above. Agents without the hook run §4's fallow command before committing and fix any `fail`. Fix findings; `fallow-ignore` comments are suppressions under rule 1.
-- **CI (ADR-0019, ADR-0029):** every pull request must pass each CI job in [TESTING.md §8](TESTING.md#8-quality-gates-ci). `main` accepts changes only through pull requests with those checks green, for admins too. A new CI job must also be added to the required checks.
+- **CI (ADR-0019, ADR-0029):** every pull request must pass each CI job in [TESTING.md §8](TESTING.md#8-quality-gates-ci). `main` accepts changes only through pull requests with those checks green, for admins too. A new CI job must also be added to the required checks, except `mutation.yml`'s, which most pull requests never run.
 - **Vendored apps (ADR-0021):** `bench/apps/` holds third-party code with planted bugs, so policy_guard and fallow skip it. gitleaks still scans it: add a `file:rule:line` entry to `.gitleaksignore` only for an upstream finding you have reviewed and confirmed is not a real secret, and the entry needs the maintainer's approval, as any waiver does. Everything else under `bench/` is ours and fully policed.
 
 ## 6. Project-specific guardrails

@@ -187,6 +187,9 @@ jobs:
       # pyproject.toml's fail_under, as `uv run pytest --cov` applies it.
       - name: Coverage floor (CONSTRAINTS.md)
         run: uv run coverage report
+      # Each file of the test-first map, every line and branch (CONSTRAINTS.md).
+      - name: Test-first modules at 100% (CONSTRAINTS.md)
+        run: uv run python .github/scripts/check_test_first.py
       # The total to the hundredth, as pytest --cov prints it.
       - name: Coverage total
         run: uv run coverage json -q -o - | jq .totals.percent_covered
