@@ -85,6 +85,7 @@ uv run pytest --cov --cov-report= --cov-fail-under=0 --shard "$SHARD" --shard-re
 python3 .github/scripts/check_shards.py shards                                 # every collected test ran in exactly one shard
 uv run coverage combine shards/*/.coverage                                     # the shards' coverage data, combined
 uv run coverage report                                                         # the coverage floor, on the combined data
+uv run python .github/scripts/check_test_first.py                              # the test-first modules, on the combined data
 uv run coverage json -q -o - | jq .totals.percent_covered                      # the combined total, to the hundredth
 # Mutation testing (.github/workflows/mutation.yml, weekly): it breaks each test-first module in one small way at a time and
 # checks that a test fails. A full run takes many hours. It reads the last commit, not the working tree.
