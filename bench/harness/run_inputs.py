@@ -128,8 +128,10 @@ def select(
     )
 
 
-def _modelled(spec: Spec) -> bool:
-    return any(each.visual == "model" for each in spec.frontmatter.expect)
+def _modelled(spec: Spec) -> tuple[int, ...]:
+    """The index of each expectation of `spec` that a model checks."""
+    expect = spec.frontmatter.expect
+    return tuple(place for place, each in enumerate(expect) if each.visual == "model")
 
 
 def _divided(
@@ -153,7 +155,8 @@ def select_twins(root: Path, app: str, listed: Roster) -> Selection:
     # The dev split's cases come from here alone.
     whole = select(root, app, "dev", (), ())
     specs = whole.model_checked
-    refuse_twins(app, twins, specs, manifest.load(root).cases)
+    modelled = {spec: _modelled(whole.project.specs[spec]) for spec in specs}
+    refuse_twins(app, twins, modelled, manifest.load(root).cases)
     rows = {
         case.id: tuple(row for row in case.expected if row.spec in specs)
         for case in whole.cases
@@ -173,13 +176,14 @@ def select_twins(root: Path, app: str, listed: Roster) -> Selection:
 def refuse_twins(
     app: str,
     twins: Sequence[Twin],
-    modelled: Collection[str],
+    modelled: Mapping[str, Collection[int]],
     cases: Mapping[str, Case],
 ) -> None:
     """Refuse `app`'s `twins` unless each is a spec that a model checks and runs under
-    its own dev bugs alone, where it finds a violation (ADR-0022's 2026-12-23 amendment).
-    `cases` is the whole manifest, so that a twin under a case of the test split is
-    refused too."""
+    its own dev bugs alone, where it finds a violation (ADR-0022's 2026-12-23 amendment)
+    of what the model checks and of nothing else (ADR-0015's #546 amendment). `modelled`
+    has each spec that a model checks, with the expectations it checks. `cases` is the
+    whole manifest, so that a twin under a case of the test split is refused too."""
     names = {twin.id for twin in twins}
     rows = [
         (case, row)
@@ -205,6 +209,18 @@ def refuse_twins(
         (
             {f"{case.id} with {r.spec}" for case, r in rows if r.verdict != VIOLATED},
             "a twin's row has to be expectation_violated, and these aren't",
+        ),
+        (
+            {
+                f"{case.id} with {row.spec}"
+                for case, row in rows
+                # A twin that no model checks is refused above, by its own message.
+                if row.invariants or {*row.expect} - {*modelled.get(row.spec, ())}
+            },
+            (
+                "a twin's row has to name visual: model expectations and nothing else, "
+                "and these don't"
+            ),
         ),
     ):
         if differ:

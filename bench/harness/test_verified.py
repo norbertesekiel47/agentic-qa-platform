@@ -1063,7 +1063,8 @@ class RefusalTests(RefusalTestCase):
 
 
 class TwinRuleTests(RefusalTestCase):
-    """ADR-0022's 2026-12-23 amendment: a twin runs under its own dev bugs alone."""
+    """ADR-0022's 2026-12-23 amendment: a twin runs under its own dev bugs alone. And
+    ADR-0015's #546 amendment: its row names what a model checks, and nothing else."""
 
     UNLIKE = (
         "conduit: the roster's twins have to be its visual: model specs, and these "
@@ -1075,6 +1076,10 @@ class TwinRuleTests(RefusalTestCase):
     )
     UNFIT = "conduit: a twin runs only under a dev bug, and these cases aren't one: "
     UNFOUND = "conduit: a twin's row has to be expectation_violated, and these aren't: "
+    UNMODELLED = (
+        "conduit: a twin's row has to name visual: model expectations and nothing else, "
+        "and these don't: "
+    )
 
     def test_a_twin_with_no_spec_file(self) -> None:
         self.twins["gone-model"] = ("conduit-bug-001",)
@@ -1125,6 +1130,28 @@ class TwinRuleTests(RefusalTestCase):
         row = {"spec": MIDDLE, "verdict": "drift_consistent"}
         self.bench.cases["conduit-bug-001"]["expected"][1] = row
         self.refused(self.UNFOUND + f"conduit-bug-001 with {MIDDLE}")
+
+    def test_a_row_that_names_an_invariant(self) -> None:
+        """Only the model's own check counts, so it could detect nothing."""
+        for row in (
+            {"spec": MIDDLE, "verdict": "expectation_violated"},
+            {"spec": MIDDLE, "verdict": "expectation_violated", "expect": [1]},
+        ):
+            with self.subTest(row):
+                named = row | {"invariants": ["http_5xx"]}
+                self.bench.cases["conduit-bug-001"]["expected"][1] = named
+                self.refused(self.UNMODELLED + f"conduit-bug-001 with {MIDDLE}")
+
+    def test_a_row_that_names_an_expectation_no_model_checks(self) -> None:
+        for expect in ([0], [0, 1]):
+            with self.subTest(expect):
+                for case_id in ("conduit-bug-002", "conduit-bug-004"):
+                    (row,) = self.bench.cases[case_id]["expected"]
+                    row["expect"] = expect
+                self.refused(
+                    self.UNMODELLED
+                    + f"conduit-bug-002 with {LATE}, conduit-bug-004 with {EARLY}"
+                )
 
     def test_another_apps_twins_and_cases_are_not_asked(self) -> None:
         self.bench.save_project("medusa")

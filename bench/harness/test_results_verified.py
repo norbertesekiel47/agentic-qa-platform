@@ -741,6 +741,22 @@ class RefusalTests(VerifiedResultsTestCase):
         self.twinned({})
         self.refuses("conduit: no twin in the roster", self.ours, judged=[good])
 
+    def test_a_twins_row_that_names_what_no_model_checks(self) -> None:
+        for row in self.bench.cases[BUG]["expected"]:
+            row["expect"] = [0]
+        self.bench.freeze()
+        self.compiled(twin_script())
+        judged = self.judged(code=2)
+        self.assertFalse(judged.exists())
+        with patch("run_inputs.refuse_twins"):
+            judged = self.judged()
+        self.refuses(
+            "conduit: a twin's row has to name visual: model expectations and nothing "
+            f"else, and these don't: {BUG} with {SECOND}",
+            self.finish(),
+            judged=[judged],
+        )
+
     def test_the_split_runs_and_the_flake_reports_are_judged_first(self) -> None:
         judged = [self.holding(self.judged(), exit=3)]
         path = self.holding(self.ours, exit="fake-exit")
