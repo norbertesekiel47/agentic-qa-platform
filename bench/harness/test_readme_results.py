@@ -666,50 +666,44 @@ class RefusalTests(SectionTestCase):
         """Put into a sentence, either would show as Python writes it, and `escaped`
         leaves the strings in a list as they are."""
         test, other = self.put(two_apps()), self.put(dev())
-        detected, timed = ("figures", "total", "detected"), "replay_time"
-        cost, flake = ("figures", "strict_replay_cost"), ("figures", "flake")
-        first = ("figures", timed, "specs", 0)
         baseline = dev() | {"verified": {"measured": True, "tables": [judged()]}}
+        detected, flake = ("figures", "total", "detected"), ("figures", "flake")
+        cost = ("figures", "strict_replay_cost")
+        first = ("figures", "replay_time", "specs", 0)
+        ours: tuple[tuple[Any, ...], ...] = (
+            *((*detected, key) for key in ("method", "count", "level")),
+            ("figures", "by_app", "shop", "off_target", "count"),
+            ("figures", "by_category", "visual", "detected", "reason"),
+            *((*cost, key) for key in ("usd", "replays")),
+            (*flake, "pooled", "assumption"),
+            (*flake, "incidence", "method"),
+            *((*flake, "broken", 0, key) for key in ("app", "spec")),
+            *((*first, key) for key in ("app", "spec", "steps")),
+            (*first, "cold", "seconds", "median"),
+            (*first, "back_to_back", "outcomes", 2),
+            ("manifest", "version"),
+            ("apps", "missing"),
+            *(("runs", "shop", "machine", key) for key in ("os", "chromium")),
+            ("runs", "shop", "models", "healer", "model"),
+            ("runs", "shop", "commands", 1),
+            ("runs", "shop", "spent_usd"),
+            ("flake_runs", "shop", "machine", "architecture"),
+            ("flake_runs", "shop", "commands", 0),
+            *(("starts", 0, key) for key in ("number", "started_at", "commit")),
+            ("starts", 2, "reason"),
+            *(("misses", "bugs_not_detected", 0, key) for key in ("case", "spec")),
+            ("repeated", 0, "outcomes", 1),
+            ("unanswered", 0, "spec"),
+        )
+        theirs: tuple[tuple[Any, ...], ...] = (
+            ("runs", "shop", "commands", 0),
+            ("runs", "shop", "perception"),
+            ("verified", "tables", 0, "command"),
+            ("verified", "tables", 0, "model", "model"),
+        )
         for place, held, paths in (
-            (
-                test,
-                two_apps(),
-                (
-                    *((*detected, key) for key in ("method", "count", "level")),
-                    ("figures", "by_app", "shop", "off_target", "count"),
-                    ("figures", "by_category", "visual", "detected", "reason"),
-                    *((*cost, key) for key in ("usd", "replays")),
-                    (*flake, "pooled", "assumption"),
-                    (*flake, "incidence", "method"),
-                    *((*flake, "broken", 0, key) for key in ("app", "spec")),
-                    *((*first, key) for key in ("app", "spec", "steps")),
-                    (*first, "cold", "seconds", "median"),
-                    (*first, "back_to_back", "outcomes", 2),
-                    ("manifest", "version"),
-                    ("apps", "missing"),
-                    *(("runs", "shop", "machine", key) for key in ("os", "chromium")),
-                    ("runs", "shop", "models", "healer", "model"),
-                    ("runs", "shop", "commands", 1),
-                    ("runs", "shop", "spent_usd"),
-                    ("flake_runs", "shop", "machine", "architecture"),
-                    ("flake_runs", "shop", "commands", 0),
-                    *(("starts", 0, key) for key in ("number", "started_at", "commit")),
-                    ("starts", 2, "reason"),
-                    *(("misses", "bugs_not_detected", 0, k) for k in ("case", "spec")),
-                    ("repeated", 0, "outcomes", 1),
-                    ("unanswered", 0, "spec"),
-                ),
-            ),
-            (
-                other,
-                baseline,
-                (
-                    ("runs", "shop", "commands", 0),
-                    ("runs", "shop", "perception"),
-                    ("verified", "tables", 0, "command"),
-                    ("verified", "tables", 0, "model", "model"),
-                ),
-            ),
+            (test, two_apps(), ours),
+            (other, baseline, theirs),
         ):
             for path, wrong in product(paths, (["<z>"], {"<z>": "<z>"})):
                 with self.subTest(path, wrong=type(wrong).__name__):
@@ -726,16 +720,16 @@ class RefusalTests(SectionTestCase):
         test, other = self.put(two_apps()), self.put(dev())
         said = "not the name that its contents give"
         for place, held in ((test, two_apps()), (other, dev())):
-            for change in (
+            split: dict[str, Any] = {"split": "dev", "starts": None}
+            if place == other:
+                split = {"split": "test", "starts": []}
+            changes: tuple[dict[str, Any], ...] = (
                 {"date": "2026-12-24"},
                 {"commit": "d" * 40},
-                {"split": "dev", "starts": None}
-                if place == test
-                else {"split": "test"},
+                split,
                 {"overlay": dev("tree-only")["overlay"]},
-            ):
-                if "split" in change and place == other:
-                    change["starts"] = []
+            )
+            for change in changes:
                 with self.subTest(place, change=[*change]):
                     self.put(held | change, Path(place).stem)
                     self.refuses(f"{place}: {said}", test, other)
