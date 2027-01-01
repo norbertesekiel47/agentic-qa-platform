@@ -34,7 +34,8 @@ concurrency:
 
 jobs:
   # That mutants are really judged here: in a package, in a harness script, and
-  # with a browser. strict_replay.py's crashed mutmut on a Mac.
+  # with a browser. strict_replay.py's all crashed on a Mac, in mutmut's default
+  # way of starting them.
   sample:
     name: sample ${{ matrix.module }} ${{ matrix.shard }}
     if: github.event_name == 'pull_request' && github.event.action != 'labeled'
