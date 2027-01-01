@@ -43,6 +43,8 @@ uv run python bench/harness/results.py table bench/results/<name>.json   # write
 uv run python bench/harness/comparison.py bench/results/<name>.json [bench/results/<name>.json ...] [--root DIR]   # the committed files of a dev baseline and its ablations, side by side in one Markdown file (The comparison table, below)
 uv run python bench/harness/flake.py <app> --out .scratch/<new dir> [--diagnostic [--repeat N] [--spec <id> ...]]   # flake, replay time and the $0 strict replay cost on the clean app, with no model call (Flake and replay time, below)
 uv run python bench/harness/verified.py <app> --max-usd USD --out .scratch/<new dir> [--overlay NAME]   # the app's twins in verified mode, scored, under a limit of their own; it makes paid model calls (The twins, in verified mode, below)
+uv run python bench/harness/bench_release.py make bench/results/<test name>.json [bench/results/<file> ...] --freeze <full commit> --out .scratch/<new dir> [--root DIR]   # Benchmark v1's release, its text and its files, from committed files alone; it publishes nothing (Benchmark v1, below)
+uv run python bench/harness/bench_release.py check .scratch/<dir> [--root DIR]   # compare a release that was made or downloaded with what Git gives (Benchmark v1, below)
 
 uv run python bench/harness/pilot.py <app> --out .scratch/<new dir> [--spec <id> ...] [--repeat 3] [--compiled-dir DIR] [--patches DIR]
 uv run python bench/harness/pilot.py conduit --spec login --spec read-article --spec post-comment --spec favorite-article --spec publish-article --out .scratch/<new dir> --repeat 3 --patches bench/harness/patches   # M1's exit run: the five pilot specs' committed scripts and the hand-written benign patches
@@ -841,7 +843,7 @@ An option that the command doesn't have is exit 2 too, in `argparse`'s own words
 
 | Exit | Meaning |
 |---|---|
-| 0 | `release.md` and every file are what Git gives |
+| 0 | `release.md` and every file are what Git gives. It says so in one line |
 | 1 | Something differs: a file in `files/` that is missing, that isn't what Git has or that doesn't belong there, or `release.md` |
 | 2 | It can't compare: there is no `release.md`, the text doesn't say what it was made from, or `make` would refuse that, as in a clone without the commits |
 

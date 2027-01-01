@@ -31,3 +31,26 @@ The maintainer accepted #366's recommendation for both on 2026-12-10.
 - **#399** tags `bench-v1` and publishes the GitHub release holding the manifest, hashes and results.
 - **#400** cuts Release 0.1. ROADMAP's Release 0.1 names `bench/` tagged `bench-v1`.
 - **D8's (b)** waits for M8's one-command reproduction (ROADMAP M8's exit). Until then the harness's runner imports stay internal to this repository.
+
+## Amendment (2027-01-01): the tag `bench-v1` names the runs' commit, and the release is made and checked by a command (#399)
+
+D8's (a) asks for a tag `bench-v1` and a GitHub release, and says neither which commit the tag names nor how the release is made. The choices below are the factory's. The maintainer hasn't reviewed them, and decides by pushing the tag. None of it costs anything: no paid service, no workflow and no model call.
+
+**Three commits matter,** and no two of them can be one:
+- **the freeze commit,** which #389 records in TESTING.md §5. `run.py` refuses the test split there, since it has no content hash file;
+- **the runs' commit,** which the test split's results file holds as `commit`;
+- **the commit with the results,** on `main`, which holds the start records and `bench/results/`.
+
+**The tag names the runs' commit.** A clone of the tag alone has no ref with a start record, so the guard (ADR-0022) lets a stranger start each app there as a first run, with the command as it was published, on the code that made the numbers. One line compares the tag with the results file. The tagged tree doesn't have the results, so the release holds them.
+- *Turned down:* tagging the commit with the results. There a reproduction is a second run with one more option, a `--rerun-reason`, on code that may have moved since the runs.
+- *Turned down:* changing the guard to let an ordinary clone through. It is what keeps the test split to one run for each app, and a clone of the tag alone passes it as it is.
+- *Turned down:* an annotated tag. Cloning one prints a warning that the tag isn't a commit, and `git rev-parse bench-v1` prints the tag's own ID.
+
+**An ordinary clone is refused,** because its `main` holds our start records, and so is the tag's clone after `git fetch --tags`, once a later tag holds them. bench/README.md and the release's text say so, and a test tries the README's own clone line, and those two cases, on the guard.
+
+**The release's text is generated and checked.** `bench/harness/bench_release.py make` writes the text and the files from Git alone, so the same commits give the same bytes, and `check` makes both again and names each difference, in the published release too. The whole text is compared and not only its hashes, because a changed command would matter as much as a changed hash. So `check` has to run from the commit that the release was made at, which the text names.
+- **No figure is in the text.** The results files in the release have them, each with its interval.
+- **Each command gets `uv run python` in front.** A results file holds only what came after it, such as `bench/harness/run.py conduit ...`, which nobody can run as it stands. Nothing else in a command is changed, and no option is taken out of one.
+- **What a results file holds can't change the text's structure.** Commands and reasons stand in fences that nothing in them can end, and are refused when they aren't one line of printable characters.
+
+**What `check` can't see:** where the tag points, a results file that was edited by hand before it was committed, and whether the Markdown beside a JSON is that JSON's.
