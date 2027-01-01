@@ -587,3 +587,27 @@ The rule for keeping a text was the orchestrator's: at least two right plans, an
 **Acceptance.** This is the factory's choice; the maintainer is told of it and hasn't reviewed it. It comes under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The page of rules that the maintainer read for #389 says of verified figures only that they are counted in a separate table, so it didn't cover this rule.
 
 **Consequences.** Each receipt gains `model_checks`, which is always empty in `run.py`'s. The results file has it too, with `others_failed`, for each verified run. No strict figure changes. No results file is committed yet, so `schema_version` stays 1. *Cost impact:* none. No model call is added, and the tests call no provider.
+
+## Amendment (2027-01-01): README's results section is written from the results files, and a test holds it to them (#398)
+
+TESTING.md §5 lets README state only numbers from a test-split results file, with its SHA beside them. Nothing held README to that. This amendment settles how the numbers get there. No results file is committed yet, and README doesn't change here.
+
+**What was chosen**
+
+1. **A command writes the section.** `bench/harness/readme_results.py` makes it from one test-split file and, when they are given, a dev baseline and its ablations. It works out no figure. It prints each one through the functions that the file's own Markdown and `comparison.py` use. bench/README.md, *README's results section*, has the modes, the markers and the refusals.
+2. **A test compares bytes.** The section ends with the command that made it. The test runs that command's files through the same code, and fails unless the result is exactly what README has between its two markers.
+3. **The layout was fixed before anyone had seen a test-split number.** So what it shows first, and what it lists as a miss, can't have been chosen to suit the numbers. It lists every miss, every repeated run and every start of the test split, and a figure that nobody measured says so.
+4. **The files are read from the disk.** The section can then be read before a new results file is committed. In CI the disk is the commit, so a README that names a file nobody committed fails there.
+5. **Dev numbers stand in the section only under a heading of their own,** which says that they aren't published results, with their own files and commit. No other part of README has any.
+
+**Turned down**
+- *Numbers copied by hand, with a test that looks for each one in the file.* Such a test needs a rule for which number in README belongs to which key, and it passes when a true number stands beside the wrong words, or when a miss was left out.
+- *Reading the files from Git at `HEAD`,* as `comparison.py` does. The section of a new file could be seen only after the file was committed.
+
+**What it costs.** A later change to how a cell, a heading or a fixed text is printed makes the test fail until the section is written again from the same files. The figures can't change by that, since the files don't.
+
+**What the test can't see** is in bench/README.md too. A figure that somebody types elsewhere in README is the first of them, so the rule in TESTING.md §5 still has to be kept by hand there.
+
+**Acceptance.** This is the factory's choice; the maintainer is told of it and hasn't reviewed it. The public numbers themselves need the maintainer's sign-off, which #398 stays open for.
+
+**Consequences.** `results_table.py` and `comparison.py` give out their texts and their judging of a file in smaller parts, and what both write is the same to the byte. *Cost impact:* none. No model call is added, and the tests call no provider.
