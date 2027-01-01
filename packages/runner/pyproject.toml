@@ -2,8 +2,16 @@
 name = "aqa-platform-runner"
 version = "0.1.0"
 description = "The Agentic QA runner: run graph, tools, model router and browser session."
+readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.14",
+]
 dependencies = [
     "anthropic==1.9.0",
     "aqa-platform-core",
@@ -16,6 +24,11 @@ dependencies = [
     "playwright==1.63.0",
     "rapidocr==3.10.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/norbertesekiel47/agentic-qa-platform"
+Documentation = "https://github.com/norbertesekiel47/agentic-qa-platform#documentation"
+Issues = "https://github.com/norbertesekiel47/agentic-qa-platform/issues"
 
 [build-system]
 requires = ["uv_build>=0.11.15,<0.12"]
