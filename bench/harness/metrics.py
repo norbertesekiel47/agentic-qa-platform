@@ -41,12 +41,15 @@ class BugPair:
     - `detected`: the run ended `expectation_violated`, and at least one
       expectation or invariant named in this pair's manifest row failed. False
       when only unnamed ones failed, and always false on a bug's
-      `drift_consistent` row, which names none.
+      `drift_consistent` row, which names none. In a verified run, an expectation
+      that a model checks failed only when the model's own check did, and no
+      invariant detects.
     - `invariants_only`: `detected`, and every named item that failed is an
       invariant.
     - `exact_match`: the run matches the manifest row in full. For an
       `expectation_violated` row, exactly the named expectations and invariants
-      failed. For a `drift_consistent` row, it is a healed pass.
+      failed, an expectation that a model checks by the same rule. For a
+      `drift_consistent` row, it is a healed pass.
     """
 
     spec_id: str
@@ -130,8 +133,9 @@ class UnscoredPair:
 class CleanRun:
     """One spec run on the clean app.
 
-    - `finding`: the run ended `expectation_violated`. One run counts once,
-      however many expectations failed.
+    - `finding`: the run ended `expectation_violated`, and in a verified run, a
+      check that a model makes did too. One run counts once, however many
+      expectations failed.
     """
 
     app: str

@@ -9,8 +9,10 @@ Run: uv run pytest bench/harness/test_results_verified.py
 """
 
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,7 @@ from test_results import BUG, OTHER, resigned
 from test_run import HEALED, MACHINE, KeyedDocker, raising
 from test_run_inputs import MODEL
 from test_verified import (
+    CONTRAST,
     FOUND,
     UNSURE,
     End,
@@ -54,7 +57,7 @@ type Ends = Mapping[tuple[str, str], Sequence[End]]
 # One bug is caught at the second try, and the other is missed. One clean run is a
 # false alarm.
 MIXED: Ends = {
-    ("", FIRST): [End("expectation_violated", (0,), spends=("0.02",))],
+    ("", FIRST): [End("expectation_violated", (1,), spends=("0.02",))],
     ("bug2", FIRST): [UNREACHED, FOUND],
     ("bug1", SECOND): [UNSURE],
 }
@@ -76,12 +79,16 @@ class VerifiedResultsTestCase(AblationTestCase):
             bench.cases[case_id]["expected"] = [*rows, row]
         bench.uncompiled = set()
         bench.freeze()
+        self.compiled(twin_script())
+        self.twinned(CASES)
+
+    def compiled(self, script: Mapping[str, Any]) -> None:
+        """Commit `script` as each twin's."""
         for twin in CASES:
-            path = bench.qa() / ".compiled" / f"{twin}.json"
-            compiled = json.loads(path.read_text()) | twin_script() | {"steps": []}
+            path = self.bench.qa() / ".compiled" / f"{twin}.json"
+            compiled = json.loads(path.read_text()) | script | {"steps": []}
             path.write_text(json.dumps(compiled))
         self.repo.commit()
-        self.twinned(CASES)
 
     def twinned(self, cases: Mapping[str, str]) -> None:
         """Give the roster these twins, each with its one case."""
@@ -172,12 +179,17 @@ class TablesTests(VerifiedResultsTestCase):
                             "run": run["number"],
                             **{name: run[name] for name in ("case", "spec", "outcome")},
                             "cost_usd": cost,
+                            "model_checks": run["model_checks"],
+                            "others_failed": False,
                         }
                         for run, cost in zip(runs, costs, strict=True)
                     ],
                     **{
                         name: {"measured": True} | table[name]
-                        for name in ("detected", "exact_match", "false_positives")
+                        for name in (
+                            *("detected", "exact_match", "false_positives"),
+                            *("no_verdict", "no_verdict_clean"),
+                        )
                     },
                     "cost_usd": table["cost_usd"],
                     "command": report["commands"][0],
@@ -193,6 +205,76 @@ class TablesTests(VerifiedResultsTestCase):
         self.assertEqual(caught, [[(1, 2), (0, 2)], [(1, 2), (0, 2)]])
         # The run that gave no answer cost money too.
         self.assertEqual((len(tables[0]["runs"]), tables[0]["cost_usd"]), (5, "0.06"))
+        # The missed bug's one check was undecided.
+        self.assertEqual(
+            [tables[0][name] for name in ("no_verdict", "no_verdict_clean")],
+            [{"measured": True, "count": count, "total": 2} for count in (1, 0)],
+        )
+
+    def test_a_check_beside_the_models_is_told_in_its_run_and_counts_nowhere(
+        self,
+    ) -> None:
+        """ADR-0015's #546 amendment."""
+        self.compiled(twin_script(beside=True))
+        judged = self.judged(
+            ends={
+                ("", FIRST): [CONTRAST],
+                ("", SECOND): [replace(CONTRAST, model=None)],
+                ("bug2", FIRST): [replace(CONTRAST, failed=(1,), model="as it ended")],
+                ("bug1", SECOND): [CONTRAST],
+            }
+        )
+        (table,) = self.written(self.finish(), judged=[judged])["verified"]["tables"]
+        counted = {
+            name: (table[name]["count"], table[name]["total"])
+            for name in table
+            if isinstance(table[name], dict) and "count" in table[name]
+        }
+        self.assertEqual(
+            counted,
+            {
+                "detected": (1, 2),
+                "exact_match": (1, 2),
+                "false_positives": (0, 2),
+                "no_verdict": (0, 2),
+                "no_verdict_clean": (1, 2),
+            },
+        )
+        # Each clean run, then each case in ID order.
+        verdicts = "pass", None, "pass", "expectation_violated"
+        self.assertEqual(
+            [(each["model_checks"], each["others_failed"]) for each in table["runs"]],
+            [
+                ([{"expect": 1, "verdict": each, "failed_beside": True}], True)
+                for each in verdicts
+            ],
+        )
+        section = self.files()[1].read_text().partition("## The verified tables\n")[2]
+        rows = [
+            row.split(" | ")[5:]
+            for row in re.findall(r"^\| \d \|.*", section, re.MULTILINE)
+        ]
+        self.assertEqual(
+            rows,
+            [[f"expectation 1: {each or 'no verdict'}", "yes |"] for each in verdicts],
+        )
+
+    def test_a_failure_of_another_check_or_an_invariant_is_told_in_its_run(
+        self,
+    ) -> None:
+        invariant = {"invariant": "http_5xx", "verdict": "expectation_violated"}
+        judged = self.judged(
+            ends={
+                ("", FIRST): [End("expectation_violated", (0,))],
+                ("", SECOND): [End("expectation_violated", also=(invariant,))],
+                ("bug2", FIRST): [End("expectation_violated", (0, 1))],
+            }
+        )
+        (table,) = self.written(self.finish(), judged=[judged])["verified"]["tables"]
+        told_apart = [each["others_failed"] for each in table["runs"]]
+        self.assertEqual(told_apart, [True, True, False, True])
+        self.assertEqual(table["false_positives"]["count"], 0)
+        self.assertEqual(table["detected"]["count"], 1)
 
     def test_the_markdown_has_a_section_for_them_from_the_json_alone(self) -> None:
         judged = self.judged(ends=MIXED), self.judged("verifier-haiku")
@@ -222,6 +304,14 @@ class TablesTests(VerifiedResultsTestCase):
         self.assertIn(
             "Nothing here is in a figure or an amount above.", section.split("###")[0]
         )
+        for said in (
+            "Only the model's own check counts here.",
+            "Another check that failed is shown in the run's row",
+            "counts nowhere: it makes no detection and no false alarm.",
+            "on an expectation that no model checks, still rules out an exact match.",
+            "the run is a miss with a bug on, and no false alarm on the clean app.",
+        ):
+            self.assertIn(said, section.split("###")[0])
         (_, first, second) = section.split("\n### ")
         self.assertIn("| Bugs detected | 1 of 2 (50.0%) | 9.5% to 90.5% | ", first)
         self.assertIn("| Bugs matched exactly | 1 of 2 (50.0%) | ", first)
@@ -230,6 +320,20 @@ class TablesTests(VerifiedResultsTestCase):
             f"| 1 | clean app | {FIRST} | expectation_violated | 0.02 USD |", first
         )
         self.assertIn(f"| 3 | {BUG} | {SECOND} | inconclusive | 0.01 USD |", first)
+        self.assertIn(
+            "| Runs with a bug where the model gave no verdict | 1 of 2 | none | A plain "
+            "count, so it has no interval |\n"
+            "| Runs of the clean app where the model gave no verdict | 0 of 2 | none | ",
+            first,
+        )
+        self.assertIn(
+            "| Run | Case | Spec | The tool said | Model cost | The model's check | "
+            "Another check failed |\n",
+            first,
+        )
+        self.assertIn(
+            "| inconclusive | 0.01 USD | expectation 1: inconclusive | no |", first
+        )
         self.assertIn("\n- Overlay: none\n", first)
         self.assertIn(r"- Overlay (bench\/overlays\/verifier\-haiku\.yaml): ", second)
         self.assertIn(r"claude\-haiku\-4\-5", second)
@@ -485,6 +589,12 @@ class RefusalTests(VerifiedResultsTestCase):
             "a count": {
                 "table": table | {"detected": table["detected"] | {"count": 1}}
             },
+            "a count of no verdict": {
+                "table": table | {"no_verdict": table["no_verdict"] | {"count": 1}}
+            },
+            "no count of it": {
+                "table": {k: v for k, v in table.items() if k != "no_verdict"}
+            },
             "a cost": {"table": table | {"cost_usd": "0.01"}},
             "a pair": {"pairs": pairs[1:]},
         }.items():
@@ -505,6 +615,16 @@ class RefusalTests(VerifiedResultsTestCase):
                 resigned(report["runs"][-1], number=number)
             report["spent_usd"] = "0.06"
 
+        def without(report: Any) -> None:
+            del report["runs"][2]["model_checks"]
+            resigned(report["runs"][2])
+
+        def decided(report: Any) -> None:
+            check = {"expect": 1, "verdict": "inconclusive", "failed_beside": False}
+            resigned(report["runs"][2], model_checks=[check])
+
+        self.declines(self.edited(good, without), f"runs: {UNFIT}")
+        self.declines(self.edited(good, decided), said)
         self.declines(self.edited(good, unsigned), "runs.2: digest: not its receipt's")
         self.declines(self.edited(good, thrice), "runs: scoring.py refuses them")
 
@@ -628,6 +748,22 @@ class RefusalTests(VerifiedResultsTestCase):
         )
         self.twinned({})
         self.refuses("conduit: no twin in the roster", self.ours, judged=[good])
+
+    def test_a_twins_row_that_names_what_no_model_checks(self) -> None:
+        for row in self.bench.cases[BUG]["expected"]:
+            row["expect"] = [0]
+        self.bench.freeze()
+        self.compiled(twin_script())
+        judged = self.judged(code=2)
+        self.assertFalse(judged.exists())
+        with patch("run_inputs.refuse_twins"):
+            judged = self.judged()
+        self.refuses(
+            "conduit: a twin's row has to name visual: model expectations and nothing "
+            f"else, and these don't: {BUG} with {SECOND}",
+            self.finish(),
+            judged=[judged],
+        )
 
     def test_the_split_runs_and_the_flake_reports_are_judged_first(self) -> None:
         judged = [self.holding(self.judged(), exit=3)]

@@ -214,7 +214,8 @@ class Run:
             runs = [run for run in self.runs if run.spec.frontmatter.id in own]
             pairs += [await self._pair(case, run) for run in runs]
         found = score(self.selection.app, cases, pairs, model_checked=())
-        self.progress.table = verified_report.table(found, self.progress.receipts)
+        receipts = self.progress.receipts
+        self.progress.table = verified_report.table(found, cases, pairs, receipts)
 
     async def _pair(self, case: Case | None, run: StrictRun) -> PairRuns:
         """`run`, and its one repeat when it gave no answer (`scoring.UNANSWERED`),
