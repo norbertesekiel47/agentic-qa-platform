@@ -64,7 +64,8 @@ class MachineTests(unittest.TestCase):
 # What `os.sysconf` answers, and the one processor's name that both systems give. The
 # memory isn't a whole number of GiB.
 SYSCONF: Mapping[str, int | Exception] = {
-    "SC_NPROCESSORS_ONLN": 12,
+    "SC_NPROCESSORS_CONF": 12,
+    "SC_NPROCESSORS_ONLN": 10,
     "SC_PHYS_PAGES": 1_560_000,
     "SC_PAGE_SIZE": 16384,
 }
@@ -157,10 +158,18 @@ class HardwareTests(unittest.TestCase):
         self.cpuinfo.write_text("model name\t: Fake CPU\n")
         self.assertEqual(self.read("FreeBSD"), UNNAMED)
 
+    def test_processors_that_go_offline_change_nothing(self) -> None:
+        """Or a run that stopped couldn't be resumed in another power mode."""
+        self.cpuinfo.write_text("model name\t: Fake CPU\n")
+        for online in (12, 4, -1):
+            with self.subTest(online=online):
+                self.sysconf = {**SYSCONF, "SC_NPROCESSORS_ONLN": online}
+                self.assertEqual(self.read("Linux"), READ)
+
     def test_a_number_that_cannot_be_read_leaves_the_other_values(self) -> None:
         self.cpuinfo.write_text("model name\t: Fake CPU\n")
         for name, left in (
-            ("SC_NPROCESSORS_ONLN", ("Fake CPU", None, 24)),
+            ("SC_NPROCESSORS_CONF", ("Fake CPU", None, 24)),
             ("SC_PHYS_PAGES", ("Fake CPU", 12, None)),
             ("SC_PAGE_SIZE", ("Fake CPU", 12, None)),
         ):

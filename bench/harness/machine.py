@@ -21,7 +21,7 @@ UNREAD: Final = (OSError, ValueError, AttributeError)
 class Machine(NamedTuple):
     """The operating system and its release, the processor's architecture, the version
     of the Chromium that runs start, and the hardware: the processor's model, how many
-    logical processors are online, and the memory in whole GiB, each None when it
+    logical processors are configured, and the memory in whole GiB, each None when it
     couldn't be read. It never names the host."""
 
     os: str
@@ -54,9 +54,10 @@ def hardware() -> tuple[str | None, int | None, int | None]:
     """The last three values of a `Machine` (ADR-0015's #549 amendment). Each is the
     same on every read, since a resumed run has to match its plan. None of it raises: a
     value that can't be read is None, and the error is dropped."""
+    # The configured processors: how many are online can change with the power mode.
     pages, size = _number("SC_PHYS_PAGES"), _number("SC_PAGE_SIZE")
     memory = round(pages * size / 2**30) if pages and size else None
-    return _model_name(), _number("SC_NPROCESSORS_ONLN"), memory or None
+    return _model_name(), _number("SC_NPROCESSORS_CONF"), memory or None
 
 
 def _number(name: str) -> int | None:
