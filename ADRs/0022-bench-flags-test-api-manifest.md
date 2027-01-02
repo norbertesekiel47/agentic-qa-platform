@@ -523,9 +523,9 @@ A commit can't hold its own SHA. A pull request lands by rebase or squash here, 
 
 ### The toggle runs were made at an earlier commit
 
-#389 asks for toggle runs from the freeze commit. They were started at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`, which was meant to be it. #544 then corrected 14 specs and one row of Conduit's `config.yaml`, and its commit became the freeze commit.
+#389 asks for toggle runs from the freeze commit. They ran at `cc2687f85125bd62f6de4663a8eb71e257b59fb6`, which was meant to be it. #544 then corrected 14 specs and one row of Conduit's `config.yaml`, and its commit became the freeze commit.
 
-- **Chosen: the runs stand for the freeze commit.** Between the two commits, *The freeze*'s comparison prints those 15 files and no other. A toggle run can't see them: no image copies anything from `qa/`, and no check reads it. `toggle.py` only refuses to start when the manifest names an expectation that a spec doesn't have, or when a spec or the config doesn't parse.
+- **Chosen: the runs stand for the freeze commit.** Between the two commits, *The freeze*'s comparison prints those 15 files and no other. A toggle run can't see them: no image copies anything from `qa/`, and no check reads it. `toggle.py` only refuses to start when the manifest names an expectation that a spec doesn't have, or when a spec or the config doesn't parse. Every image built from either commit has the same layers.
 - Turned down: all six calls again from the freeze commit. They would run the same images and the same checks, for hours.
 - A later change gets no such exception. The steps below hold for a spec too.
 
