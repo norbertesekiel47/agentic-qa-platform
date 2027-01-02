@@ -33,7 +33,6 @@ from aqa_runner.anthropic_client import KEY_VARIABLE
 from aqa_runner.redaction import Redactor
 from aqa_runner.run_record import COSTS
 from aqa_runner.strict_replay import Replayed, StrictRun
-from machine import Machine
 from run import HealFactory
 from test_pilot_replay import ACCOUNT, BINDING, SECRET
 from test_run import (
@@ -43,6 +42,7 @@ from test_run import (
     HEALED,
     KEY,
     LOST,
+    MACHINE,
     MOVED,
     OTHER,
     PRIVATE,
@@ -938,10 +938,21 @@ class PlanTests(RefusalTestCase):
         self.differs("money")
 
     def test_another_machine_or_freeze(self) -> None:
-        with patch("test_run.MACHINE", Machine("Fake 2.0", "fake64", "149.0.1.2")):
+        with patch("test_run.MACHINE", MACHINE._replace(os="Fake 2.0")):
             self.differs("machine")
         (self.bench.root / freeze.CONTENT_HASH).write_text("0" * 64)
         self.differs("freeze")
+
+    def test_a_machine_with_other_hardware(self) -> None:
+        for name, other in (
+            ("another processor", MACHINE._replace(processor="Another CPU")),
+            ("more processors", MACHINE._replace(logical_processors=16)),
+            ("more memory", MACHINE._replace(memory_gib=32)),
+            ("a name that can't be read now", MACHINE._replace(processor=None)),
+            ("a memory that can't be read now", MACHINE._replace(memory_gib=None)),
+        ):
+            with self.subTest(name), patch("test_run.MACHINE", other):
+                self.differs("machine")
 
     def test_each_field_alone(self) -> None:
         """A change to an input can show in several, and each has to tell by itself."""

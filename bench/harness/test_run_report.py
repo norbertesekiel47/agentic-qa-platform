@@ -41,7 +41,7 @@ PASSED = FinishedRun(
     proposed=False,
 )
 SETTING = Setting(
-    Machine("Darwin 27.2.0", "arm64", "149.0.1.2"),
+    Machine("Darwin 27.2.0", "arm64", "149.0.1.2", "Fake CPU", 12, None),
     {"split": "a" * 64, "content": None},
     "Power cut",
 )
@@ -154,6 +154,9 @@ class PlanTests(unittest.TestCase):
                     "os": "Darwin 27.2.0",
                     "architecture": "arm64",
                     "chromium": "149.0.1.2",
+                    "processor": "Fake CPU",
+                    "logical_processors": 12,
+                    "memory_gib": None,
                 },
                 "freeze": {"split": "a" * 64, "content": None},
                 "rerun_reason": "Power cut",

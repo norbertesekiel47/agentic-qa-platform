@@ -6,6 +6,7 @@ none of an interval's words."""
 
 import re
 import string
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from typing import Any, Final
 
@@ -345,10 +346,7 @@ def _replays(results: Any) -> list[str]:
     flake, times = figures["flake"], figures["replay_time"]
     if not flake["measured"]:
         return []
-    broken, flaky = (
-        _list(f"{each['app']}: {each['spec']}" for each in flake[name])
-        for name in ("broken", "flaky")
-    )
+    broken, flaky = (_list(map(_replayed, flake[name])) for name in ("broken", "flaky"))
     samples = [
         (
             each["app"],
@@ -379,6 +377,15 @@ def _replays(results: Any) -> list[str]:
         TIMES,
         f"### Flake runs\n{_table(('App', 'Command', 'Machine', 'Ended'), made)}",
     ]
+
+
+def _replayed(found: Any) -> str:
+    """One spec's replays that didn't pass, with a count for each ending, in the order
+    in which they first came."""
+    lost = Counter(each for each in found["outcomes"] if each != "passed")
+    endings = ", ".join(f"{count} {outcome}" for outcome, count in lost.items())
+    count = f"{lost.total()} of {found['replays']} replays didn't pass ({endings})"
+    return f"{found['app']}: {found['spec']}: {count}"
 
 
 def _steps(timed: Any) -> str:
@@ -542,7 +549,15 @@ def _run(results: Any, app: str, run: Any) -> str:
 
 def _machine(machine: Any) -> str:
     system = f"{escaped(machine['os'])}, {escaped(machine['architecture'])}"
-    return f"{system}, Chromium {escaped(machine['chromium'])}"
+    hardware = ", ".join(
+        f"{what}: {'not read' if value is None else escaped(str(value)) + unit}"
+        for what, value, unit in (
+            ("processor", machine["processor"], ""),
+            ("logical processors", machine["logical_processors"], ""),
+            ("memory", machine["memory_gib"], " GiB"),
+        )
+    )
+    return f"{system}, Chromium {escaped(machine['chromium'])}, {hardware}"
 
 
 def _stops(run: Any, others: Sequence[str]) -> list[str]:

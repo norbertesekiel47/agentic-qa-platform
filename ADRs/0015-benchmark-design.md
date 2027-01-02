@@ -587,3 +587,27 @@ The rule for keeping a text was the orchestrator's: at least two right plans, an
 **Acceptance.** This is the factory's choice; the maintainer is told of it and hasn't reviewed it. It comes under the maintainer's permission of 2026-12-23 for rules on how a benchmark figure is counted. The page of rules that the maintainer read for #389 says of verified figures only that they are counted in a separate table, so it didn't cover this rule.
 
 **Consequences.** Each receipt gains `model_checks`, which is always empty in `run.py`'s. The results file has it too, with `others_failed`, for each verified run. No strict figure changes. No results file is committed yet, so `schema_version` stays 1. *Cost impact:* none. No model call is added, and the tests call no provider.
+
+## Amendment (2027-01-01): a flaky spec's own count, and the machine's hardware (#549)
+
+A results file named each flaky or broken spec and didn't say how often it failed. It named the operating system and not the hardware that the times were measured on. Both stayed in reports below `.scratch/`, and the test split is meant to be run once, so neither could have been added afterwards.
+
+**What is recorded**
+
+1. **Each spec in `flaky` and `broken` has its own count:** `replays`, `passed`, and `outcomes` in round order. They come from the flake pass's receipts, whose digests are checked, and not from the timing samples.
+2. **`machine` has the hardware:** `processor`, the model's name; `logical_processors`, how many the operating system has configured, whether they are online or not; and `memory_gib`, rounded to whole GiB. A value that can't be read is null, and the Markdown says `not read`. Reading never raises, so it can't refuse a run.
+3. **How it is read.** The two numbers come from `os.sysconf`, the processors as `SC_NPROCESSORS_CONF`. The name comes from `sysctlbyname` on macOS, and from the first `model name` line of `/proc/cpuinfo` on Linux, which an ARM computer's file doesn't have. No process is started, and nothing that identifies the computer or its owner is kept. An ARM computer's file can have a serial number: its line is passed over while the name is looked for.
+4. **Every read has to give the same value.** `machine` is part of the plan, and a resumed run must match its plan. A value that moved between two reads on one computer would strand a run that was paid for. So the memory is rounded, and nothing that changes during a run is recorded, such as load or free disk. Another value on resume, a null included, is another run.
+
+**Turned down**
+- *What Docker gives the apps.* On a Mac they run in a virtual machine with its own limits, so the host's hardware isn't the whole story. Reading it takes a Docker call before the plan is written, and every command promises to make none before then. #392's runbook notes it by hand.
+- *The raw samples behind the medians.* They stay in the kept reports, and nothing that is published needs them.
+- *Exact memory.* It can differ after a restart, and it marks a computer more closely.
+- *The processors that are online* (`SC_NPROCESSORS_ONLN`). Apple's `sys/sysctl.h` says of the processors available now that their number can change with the power management mode. Nobody checked that `sysconf` answers from there. If it does, a Mac that changed its mode between a stop and a resume would end a run that was paid for.
+- *Physical cores.* Each system needs a read of its own for them, and the logical ones are what the runs are scheduled on.
+- *The host's model.* It says nothing about speed that the processor's name doesn't, and it narrows down whose computer it is.
+- *`os.cpu_count()` and `platform.processor()`.* The first follows the variable `PYTHON_CPU_COUNT`. The second starts a process, and says only `arm` on a Mac.
+
+**Acceptance.** This is the factory's choice. The maintainer hasn't reviewed it.
+
+**Consequences.** No figure, interval or rate changes. A report from before this change is refused, since its `machine` lacks the three keys. No results file is committed yet, so `schema_version` stays 1. *Cost impact:* none. No model call is added.
