@@ -2,7 +2,8 @@
 and the toggle checks (#374, ADR-0022).
 
 Two tests read this repository's own harness, and name none of its helpers: they
-must pass whichever helpers the toggle checks have. No test writes a hash file here.
+must pass whichever helpers the toggle checks have. Three more hold its benchmark to
+what #389 froze: the counts, the specs and the hashes. No test writes a hash file here.
 
 Run: uv run pytest bench/harness/test_freeze.py
 """
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -21,6 +23,7 @@ from pathlib import Path
 
 import freeze
 import manifest
+import roster
 from test_run_inputs import Bench
 
 HARNESS = manifest.REPO_ROOT / "bench" / "harness"
@@ -223,6 +226,48 @@ class RealHarnessTests(unittest.TestCase):
         with redirect_stdout(shown):
             self.assertEqual(freeze.main([]), 0)
         self.assertRegex(shown.getvalue(), r"\A[0-9a-f]{64}\n\Z")
+
+
+class FrozenBenchmarkTests(unittest.TestCase):
+    """This repository's committed benchmark, as #389 froze it (TESTING.md §5)."""
+
+    def setUp(self) -> None:
+        self.root = manifest.REPO_ROOT
+        self.roster = roster.parse((self.root / roster.ROSTER).read_text())
+
+    def test_the_manifest_has_the_frozen_counts_and_exactly_the_rosters_cases(
+        self,
+    ) -> None:
+        cases = manifest.load(self.root).cases
+        counts = Counter((case.split, case.kind) for case in cases.values())
+        frozen = {
+            ("dev", "bug"): 20,
+            ("dev", "benign"): 6,
+            ("test", "bug"): 40,
+            ("test", "benign"): 14,
+        }
+        self.assertEqual(dict(counts), frozen)
+        self.assertEqual(set(cases), set(self.roster.cases))
+
+    def test_the_spec_files_are_exactly_the_rosters_specs_and_twins(self) -> None:
+        planned = {str(app): set(rows) for app, rows in self.roster.specs.items()}
+        self.assertGreaterEqual(sum(len(names) for names in planned.values()), 30)
+        for twin in self.roster.twin_specs:
+            planned[twin.app].add(twin.id)
+        self.assertEqual(roster.written_specs(self.root), planned)
+
+    def test_the_committed_hashes_are_the_ones_the_files_give(self) -> None:
+        rows = json.loads((self.root / manifest.MANIFEST).read_text())
+        splits = (manifest.split_hash(rows), roster.split_hash(self.roster))
+        hashes = {
+            freeze.CONTENT_HASH: (freeze.content_hash(self.root),),
+            manifest.SPLIT_HASH: splits,
+            roster.SPLIT_HASH: splits,
+        }
+        for path, computed in hashes.items():
+            for value in computed:
+                with self.subTest(str(path)):
+                    self.assertEqual((self.root / path).read_text(), f"{value}\n")
 
 
 class CommandTests(FreezeTestCase):

@@ -547,7 +547,7 @@ The rule for keeping a text was the orchestrator's: at least two right plans, an
 
 **Why before the freeze.** After it, each of these files needs new toggle runs and the maintainer's approval.
 
-**The maintainer.** Their answer on #389, "I read it, freeze" (2026-12-29), came before this change and doesn't cover it. They were told on 2026-12-30 that the wordings change, and haven't reviewed them.
+**The maintainer.** Their answer on #389, "I read it, freeze" (2026-12-29), came before this change and doesn't cover it. They were told on 2026-12-30 that the wordings change, and haven't reviewed them. They were asked on 2027-01-01 for an explicit answer on the fourteen wordings, and haven't answered yet.
 
 **Turned down**
 
