@@ -499,6 +499,28 @@ class FigureTests(ResultsTestCase):
         )
         self.assertNotIn("twin", json.dumps(found["misses"]))
 
+    def test_the_heals_that_a_claims_spelling_ended_change_neither_file(self) -> None:
+        """Both counts are in the reports alone (ADR-0025's #301 amendment)."""
+        folders = self.finish(ends=MISSES), self.finish("shop")
+
+        def counting(dropped: int, refused: int) -> list[Path]:
+            def change(report: Any) -> None:
+                for each in report["runs"]:
+                    resigned(
+                        each, heals_claim_dropped=dropped, heals_claim_refused=refused
+                    )
+
+            return [self.edited(folder, change) for folder in folders]
+
+        self.written(*counting(0, 0))
+        none = {path.name: path.read_bytes() for path in self.files()}
+        self.written(*counting(2, 3))
+        some = {path.name: path.read_bytes() for path in self.files()}
+        self.assertEqual(some, none)
+        self.assertEqual(len(none), 2)
+        for text in none.values():
+            self.assertNotIn(b"heals_claim", text)
+
     def test_every_run_that_called_a_model_counts_in_the_median_cost(self) -> None:
         ends: Ends = {
             ("", "alpha"): [
@@ -613,6 +635,29 @@ class RefusalTests(ResultsTestCase):
         text = (folder / "report.json").read_text()
         (folder / "report.json").write_text(text.replace("Infinity", "1e999"))
         self.assertIn("runs.3: digest", self.refuses(folder))
+
+    def test_a_receipt_without_its_counts_of_heals(self) -> None:
+        """Else a report from before #301 would read as having none."""
+        wrong: tuple[object, ...] = (-1, None, True, 1.0, "1")
+        for name in ("heals_claim_dropped", "heals_claim_refused"):
+
+            def without(report: Any, name: str = name) -> None:
+                del report["runs"][3][name]
+                resigned(report["runs"][3])
+
+            with self.subTest(name):
+                said = self.refuses(self.edited(self.good, without))
+                self.assertRegex(said, r"report\.json: runs: ")
+            for value in wrong:
+
+                def changed(
+                    report: Any, name: str = name, value: object = value
+                ) -> None:
+                    resigned(report["runs"][3], **{name: value})
+
+                with self.subTest(name, value=value):
+                    said = self.refuses(self.edited(self.good, changed))
+                    self.assertRegex(said, r"report\.json: runs: ")
 
     def test_scores_that_are_not_what_the_receipts_score(self) -> None:
         def detected(report: Any) -> None:

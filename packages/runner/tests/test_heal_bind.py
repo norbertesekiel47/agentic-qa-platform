@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aqa_core.compiled import CompiledScript, Target
+from aqa_core.compiled import ByCss, CompiledScript, Target
 from aqa_runner import heal, locator_generation
 from aqa_runner.browser_session import BrowserSession
 from aqa_runner.chat_client import Reply
@@ -20,7 +20,12 @@ from aqa_runner.document_origins import (
     PolicyEvent,
     PolicyEventError,
 )
-from aqa_runner.locator_generation import Seen, TargetUses, seen_element
+from aqa_runner.locator_generation import (
+    LocatorError,
+    Seen,
+    TargetUses,
+    seen_element,
+)
 from aqa_runner.locators import Use, resolve
 from aqa_runner.redaction import Redacted
 from aqa_runner.repairs import Drift
@@ -139,6 +144,154 @@ def test_a_locator_that_spells_a_literal_claim_is_never_written(tmp_path: Path) 
 
     assert run.result.repairs[0].problems == ()
     assert locators_of(run, "summary") == [{"role": "paragraph"}, {"css": "p"}]
+
+
+# The same summary beside another paragraph, so only its id finds it alone.
+ONLY_ITS_ID = SHOWN.replace('id="summary"', 'id="Monday"').replace(
+    "</section>", "<p>Another</p></section>"
+)
+NONE_LEFT = (
+    "a pick had no locator left once those that spell its text check's claim were "
+    "dropped, and they might not have found it alone either"
+)
+
+
+def results_sent(request: str) -> str:
+    """The whole of a request's `<results>` block, as sent."""
+    start = request.index("<results>\n") + len("<results>\n")
+    return request[start : request.index("\n</results>", start)]
+
+
+def unhealed(run: Healed, reason: str) -> None:
+    """The run ended `inconclusive` with nothing to propose, and its check says
+    `reason`."""
+    written = run.document
+    assert (written["outcome"], written["exit_code"], written["heal_proposal"]) == (
+        "inconclusive",
+        3,
+        None,
+    )
+    assert run.verdict("assertion", "a1")["reason"] == reason
+    assert "drift_consistent" not in {each["verdict"] for each in written["verdicts"]}
+
+
+def test_a_heal_left_with_only_locators_that_spell_a_literal_claim_gives_up(
+    tmp_path: Path,
+) -> None:
+    """The refusal #301 counts: the next turn is told what it always was, and only the
+    heal's account says that the claim's spelling dropped a locator."""
+    run = healed(
+        tmp_path, THE_SUMMARY, NO_TOOL, NO_POINT, script=SAYS_MONDAY, html=ONLY_ITS_ID
+    )
+
+    assert len(run.requests()) == 3
+    assert results_sent(run.requests()[1]) == (
+        "rebind did not run: the order's shipping summary: no locator of the grammar "
+        "finds the p element alone for an assertion"
+    )
+    assert all(NONE_LEFT not in request for request in run.requests())
+    unhealed(
+        run,
+        "drift: heal gave up: the healer found no element for the meaning; a pick had "
+        "no locator left once those that spell its text check's claim were dropped, "
+        "and they might not have found it alone either (no match)",
+    )
+    repair = json.loads((run.record / "repairs/assertion-0.json").read_text())
+    assert repair["basis"]["said"] == f"{FOUND_NONE}; {NONE_LEFT}"
+    assert (repair["problems"], repair["script"]) == ([], None)
+
+
+@pytest.mark.parametrize(
+    ("html", "said"),
+    [
+        pytest.param(
+            # The section's id would be a scope that tells the two apart.
+            SHOWN.replace('id="details"', 'id="Monday"')
+            .replace('<p id="summary">', "<p>")
+            .replace("</section>", "</section><section><p>Another</p></section>"),
+            f"{FOUND_NONE}; {NONE_LEFT}",
+            id="a_scope_that_spells_it",
+        ),
+        pytest.param(
+            # Too long for a heal to write, whatever it spells.
+            ONLY_ITS_ID.replace('id="Monday"', f'id="Monday-{"z" * 100}"'),
+            FOUND_NONE,
+            id="an_id_that_another_rule_drops_too",
+        ),
+        pytest.param(
+            ONLY_ITS_ID.replace('id="Monday"', ""),
+            FOUND_NONE,
+            id="nothing_that_spells_it",
+        ),
+    ],
+)
+def test_a_heal_says_the_claims_spelling_dropped_a_locator_only_when_it_did(
+    tmp_path: Path, html: str, said: str
+) -> None:
+    run = healed(
+        tmp_path, THE_SUMMARY, NO_TOOL, NO_POINT, script=SAYS_MONDAY, html=html
+    )
+
+    assert "no locator of the grammar finds the p element" in run.requests()[1]
+    assert basis(run).said == said
+
+
+def test_what_a_try_dropped_before_the_page_changed_says_nothing_of_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries: list[bool] = []
+
+    async def changing(uses: TargetUses, *_: object) -> int:
+        tries.append(len(tries) == 0 and uses.drop(ByCss(css="#Monday")))
+        raise DocumentChangedError if tries[-1] else LocatorError("none finds it")
+
+    monkeypatch.setattr(TargetUses, "add", changing)
+
+    run = healed(
+        tmp_path, THE_SUMMARY, NO_TOOL, NO_POINT, script=SAYS_MONDAY, html=ONLY_ITS_ID
+    )
+
+    assert tries == [True, False]
+    assert basis(run).said == FOUND_NONE
+
+
+def test_a_heal_with_one_locator_that_meets_a_pattern_claim_is_refused_at_once(
+    tmp_path: Path,
+) -> None:
+    """The refusal's other form (#301): no turn follows, though the pick's other
+    locators are clean."""
+    (check,) = SAYS_MONDAY.model_dump(mode="json", exclude_none=True)["assertions"]
+    del check["text"]
+    script = compiled(
+        [],
+        targets={"summary": {**SUMMARY, "locators": [{"css": "#gone"}]}},
+        assertions=[check | {"pattern": "Monday"}],
+    )
+    html = SHOWN.replace('id="summary"', 'id="Monday"')
+
+    run = healed(tmp_path, THE_SUMMARY, script=script, html=html)
+
+    problem = (
+        "/targets/summary/locators/0/css: a heal finds no assertion's target by a "
+        "string that spells its text check's claim"
+    )
+    assert len(run.requests()) == 1
+    repair = json.loads((run.record / "repairs/assertion-0.json").read_text())
+    assert (repair["problems"], repair["script"]) == ([problem], None)
+    unhealed(run, f"drift: replay refused the heal's repair: {problem} (no match)")
+
+
+def test_a_model_that_stops_answering_after_a_dropped_locator_says_only_that(
+    tmp_path: Path,
+) -> None:
+    run = healed(
+        tmp_path, THE_SUMMARY, NO_RESPONSE, script=SAYS_MONDAY, html=ONLY_ITS_ID
+    )
+
+    written = run.document
+    assert (written["outcome"], written["exit_code"]) == ("no_response", 11)
+    assert len(run.requests()) == 2
+    assert NONE_LEFT not in json.dumps(written)
 
 
 @pytest.mark.parametrize(
@@ -616,6 +769,27 @@ def test_a_pick_of_the_wrong_part_keeps_what_an_outside_pick_said(
 
     assert "the subject check refused this element (not_the_part)" in run.requests()[2]
     assert basis(run).said == f"{FOUND_NONE}; {OUTSIDE_ITS_REGION}"
+
+
+def test_a_pick_outside_the_region_then_one_with_no_locator_left_says_both(
+    tmp_path: Path,
+) -> None:
+    """The second pick is the part, which only a class that spells the claim finds."""
+    part = '<p class="Monday">Ships on Monday</p><p>Hi</p>'
+    run = healed(
+        tmp_path,
+        THE_SUMMARY,
+        rebinding("paragraph", "Ships on Monday"),
+        NO_TOOL,
+        NO_POINT,
+        script=contracted("header#toolbar", "p.Monday"),
+        html=SHOWN.replace('<header id="toolbar">', f'<header id="toolbar">{part}'),
+        config=contract_config("header#toolbar", "p.Monday").replace(
+            "heal_turns: 3", "heal_turns: 4"
+        ),
+    )
+
+    assert basis(run).said == f"{FOUND_NONE}; {OUTSIDE_ITS_REGION}; {NONE_LEFT}"
 
 
 def test_a_page_refused_after_an_outside_pick_says_the_config_edit_once(

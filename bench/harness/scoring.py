@@ -3,7 +3,8 @@
 It is pure: run documents and step journals go in, and the records metrics.py
 computes the figures from come out. ADR-0015 has the definitions (its 2026-12-10
 amendment, D3), the rules that fill their gaps (its #259 amendment), and how a run
-with a model's check counts (its #546 amendment).
+with a model's check counts (its #546 amendment). ADR-0025's #301 amendment has the
+two counts of heals, which no score reads.
 
 It sees only the runs it is given. It can't tell that a clean run, or a run of a
 spec that a case's manifest entry omits, was never passed, so running every spec
@@ -17,8 +18,9 @@ from dataclasses import dataclass
 from typing import Final, Literal, Self
 
 from aqa_core.compiled import CompiledScript, ModelVerify
+from aqa_core.heal_patch import CLAIM_DROPPED, CLAIM_SPELLED
 from aqa_core.spec import InvariantName
-from aqa_runner.replay_result import Outcome, Verdict
+from aqa_runner.replay_result import HEAL_GAVE_UP, REPAIR_REFUSED, Outcome, Verdict
 from aqa_runner.settling import Settled
 from manifest import DRIFT, VIOLATED, Case
 from metrics import BenignCase, BenignPair, BugCase, BugPair, CleanRun, UnscoredPair
@@ -65,6 +67,8 @@ class _Judged(BaseModel):
     assertion: str | None = None
     invariant: InvariantName | None = None
     verdict: Verdict
+    # Only compared with our own fixed words (`_heals`): it can quote the page.
+    reason: str | None = None
 
     @model_validator(mode="after")
     def _on_one_subject(self) -> Self:
@@ -152,6 +156,10 @@ class FinishedRun:
     - `proposed`: the run has a heal proposal.
     - `model_checks`: each `model_verify` check of the script, in its order. Only a
       verified replay's script has any.
+    - `heals_claim_dropped`: how many heals gave up after a pick that had no locator
+      left once those that spell its text check's claim were dropped.
+    - `heals_claim_refused`: how many heals' repairs replay refused for a locator that
+      spells its text check's claim. No score reads either count.
     """
 
     spec_id: str
@@ -162,6 +170,8 @@ class FinishedRun:
     settled: bool
     proposed: bool
     model_checks: tuple[ModelCheck, ...] = ()
+    heals_claim_dropped: int = 0
+    heals_claim_refused: int = 0
 
     @property
     def answered(self) -> bool:
@@ -242,7 +252,18 @@ def finished_run(
         settled=_settled(read.verdicts, lines, script.spec_id),
         proposed=isinstance(read, _Healing) and read.heal_proposal is not None,
         model_checks=_model_checks(script, dict(checks)),
+        heals_claim_dropped=_heals(read.verdicts, HEAL_GAVE_UP, CLAIM_DROPPED),
+        heals_claim_refused=_heals(read.verdicts, REPAIR_REFUSED, CLAIM_SPELLED),
     )
+
+
+def _heals(verdicts: Sequence[_Judged], start: str, words: str) -> int:
+    """How many of `verdicts` have a reason that starts with `start` and holds `words`,
+    both our own fixed text. Each is one heal, since a heal is on one subject. A reason
+    can quote the page, but never at its start; a heal's own can quote it after that
+    (ADR-0025's #301 amendment)."""
+    reasons = [each.reason for each in verdicts if each.reason is not None]
+    return sum(each.startswith(start) and words in each for each in reasons)
 
 
 def _model_checks(

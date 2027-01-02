@@ -58,7 +58,7 @@ from aqa_core.compiled import (
     by_row_text,
 )
 from aqa_core.config import ModelRoleName, Perception
-from aqa_core.heal_patch import literal_claim_spelled, text_claims
+from aqa_core.heal_patch import CLAIM_DROPPED, literal_claim_spelled, text_claims
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -303,8 +303,9 @@ class _Heal:
     """The graph's context: what the turns on one drift use, never in state, and
     what they offer, the script handed until a turn decides, which gives up: a
     rebind, or, for a covered target, an inserted click. It remembers what
-    became of its first look's screenshot, for every account it gives, and
-    whether a pick was outside the subject's region, for the reason."""
+    became of its first look's screenshot, for every account it gives, and, for
+    the reason, whether a pick was outside the subject's region and whether one
+    had no locator left once those that spell a claim were dropped."""
 
     healing: Healing
     drift: Drift
@@ -312,6 +313,7 @@ class _Heal:
     observed: bool = field(init=False, default=False)
     shot: Shot | None = field(init=False, default=None)
     outside_region: bool = field(init=False, default=False)
+    claim_dropped: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         self.offer = Offer(self.drift.script)
@@ -334,11 +336,14 @@ class _Heal:
         return f"heals/{self.drift.at.key}"
 
     def gave_up(self, stop: _Stop) -> Offer:
-        # A stop of the whole run is the model's or the record's: no config edit.
-        adds = self.outside_region and stop.run is None
-        said = self.redactor.redact(
-            f"{stop.why}; {_OUTSIDE_ITS_REGION}" if adds else stop.why
-        )
+        words = [stop.why]
+        # A stop of the whole run is the model's or the record's, whatever was picked.
+        if stop.run is None:
+            if self.outside_region:
+                words.append(_OUTSIDE_ITS_REGION)
+            if self.claim_dropped:
+                words.append(CLAIM_DROPPED)
+        said = self.redactor.redact("; ".join(words))
         record = self.folder if self.observed else None
         return Offer(self.drift.script, Basis(said, None, stop.run, record, self.shot))
 
@@ -582,7 +587,8 @@ async def _picked(
     """The offer of the element `call` picked by its ref (`_bound`), or what
     ends the turns, a run interrupted by now among them, or why not it. A pick
     refused for a committed click is the label that is all it shows, if one is
-    (`_label_picked`), judged on its own: nothing said of the pick is kept."""
+    (`_label_picked`), judged on its own: that the pick was outside the
+    region isn't kept, and a locator dropped for a claim is."""
     if context.drift.interrupted():
         return _Stop(_INTERRUPTED)
     session, seconds = context.session, context.healing.seconds
@@ -859,7 +865,7 @@ async def _uncovering(
                 meaning,
                 checks_text=False,
                 contract=None,
-                drop=_dropping(context.redactor, []),
+                drop=_dropping(context.redactor, [], []),
             ),
         )
     except (PolicyEventError, UnansweredError) as error:
@@ -914,21 +920,27 @@ def _use(context: _Heal) -> GeneratedUse:
 async def _generated(context: _Heal, seen: Seen) -> tuple[Locator, ...]:
     """The locators the generator writes for `seen`, inside the target's
     contract, of the kinds the validator holds the target's uses to, each found
-    alone (`_dropping` says which it never tries)."""
+    alone (`_dropping` says which it never tries). `context` remembers a pick
+    left with none by a try that dropped some only for the claim they spell. A
+    pick the contract refuses drops nothing: it is judged first."""
     target = context.target
     claims = text_claims(context.drift.script).get(target.semantic, [])
-    dropped = _dropping(context.redactor, claims)
-    return await _generating(
-        context,
-        seen,
-        _use(context),
-        lambda: TargetUses(
+    spelled: list[Locator] = []
+
+    def uses() -> TargetUses:
+        spelled.clear()
+        return TargetUses(
             target.semantic,
             checks_text=bool(claims),
             contract=target.contract,
-            drop=dropped,
-        ),
-    )
+            drop=_dropping(context.redactor, claims, spelled),
+        )
+
+    try:
+        return await _generating(context, seen, _use(context), uses)
+    except LocatorError:
+        context.claim_dropped = context.claim_dropped or bool(spelled)
+        raise
 
 
 async def _generating(
@@ -952,22 +964,27 @@ async def _generating(
 
 
 def _dropping(
-    redactor: Redactor, claims: list[TextInTarget]
+    redactor: Redactor, claims: list[TextInTarget], spelled: list[Locator]
 ) -> Callable[[Locator], bool]:
     """What a heal's generation never tries: a locator that spells a bound
     value, in pieces too for a role locator's name (`name_in_pieces`), or a
     literal text claim on the target's meaning, which the validator refuses (a
     pattern claim stays with its bounded search, in `heal_patch`), or one holding
-    a string past `_LONGEST_STRING`."""
+    a string past `_LONGEST_STRING`. One dropped for the claim alone is added to
+    `spelled`."""
 
     def dropped(locator: Locator) -> bool:
         written = locator.model_dump(mode="json", exclude_none=True)
-        return (
+        if (
             redactor.finds(json.dumps(written, ensure_ascii=False))
             or name_in_pieces(redactor, locator)
-            or literal_claim_spelled(locator, claims)
             or any(len(text) > _LONGEST_STRING for text in _texts(written))
-        )
+        ):
+            return True
+        if literal_claim_spelled(locator, claims):
+            spelled.append(locator)
+            return True
+        return False
 
     return dropped
 
