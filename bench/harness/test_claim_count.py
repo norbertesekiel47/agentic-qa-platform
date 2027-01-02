@@ -40,6 +40,7 @@ def report(app: str, *pairs: tuple[str | None, str, Any, Sequence[Any]]) -> Any:
     """The dev report of `app` with `pairs`, each its case, its spec, its score and how
     each of its runs ended. The runs are numbered from 1 in each report."""
     found: Any = {"app": app, "split": "dev", "commit": "c" * 40}
+    found |= {"overlay": None, "partial": False, "completed": True}
     found |= {"runs": [], "pairs": []}
     for case, spec, score, endings in pairs:
         numbers = [len(found["runs"]) + place for place in range(1, len(endings) + 1)]
@@ -111,6 +112,8 @@ class ClaimCountTests(unittest.TestCase):
             file.write_text(json.dumps(report))
         ended = subprocess.run(
             ["jq", "-s", "-f", str(PROGRAM), *map(str, files)],
+            # Where jq reads when it is given no file.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
@@ -169,8 +172,33 @@ class ClaimCountTests(unittest.TestCase):
                     # A run that no pair's count is read from, in either report.
                     del given[place]["runs"][0][name]
                     self.refused(*given, said="a receipt without its counts")
-                    given[place]["runs"][0][name] = None
-                    self.refused(*given, said="a receipt without its counts")
+                    for wrong in (None, -1, 0.5):
+                        given[place]["runs"][0][name] = wrong
+                        self.refused(*given, said="a receipt without its counts")
+
+    def test_anything_but_one_report_of_each_app_is_refused(self) -> None:
+        conduit, medusa = reports()
+        for name, given in {
+            "the same app twice": (conduit, conduit),
+            "one report": (conduit,),
+            "none": (),
+            "both, and one again": (conduit, medusa, conduit),
+        }.items():
+            with self.subTest(name):
+                self.refused(*given, said="not one report of each app")
+
+    def test_a_report_that_is_no_full_baseline_is_refused(self) -> None:
+        for place in (0, 1):
+            for name, wrong in {
+                "kind": "verified",
+                "overlay": {"name": "tree-only"},
+                "partial": True,
+                "completed": False,
+            }.items():
+                with self.subTest(name, place=place):
+                    given = reports()
+                    given[place][name] = wrong
+                    self.refused(*given, said="no full baseline of run.py")
 
     def test_a_report_of_another_split_than_dev_is_refused(self) -> None:
         for place in (0, 1):
