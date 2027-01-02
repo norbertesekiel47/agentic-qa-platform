@@ -172,7 +172,7 @@ class ClaimCountTests(unittest.TestCase):
                     # A run that no pair's count is read from, in either report.
                     del given[place]["runs"][0][name]
                     self.refused(*given, said="a receipt without its counts")
-                    for wrong in (None, -1, 0.5):
+                    for wrong in (None, "1", -1, 0.5):
                         given[place]["runs"][0][name] = wrong
                         self.refused(*given, said="a receipt without its counts")
 
