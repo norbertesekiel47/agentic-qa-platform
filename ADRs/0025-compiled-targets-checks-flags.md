@@ -1881,19 +1881,20 @@ The #261 amendment refuses a locator that a heal wrote when one of its strings s
 - **What is counted.** The refusal has two forms, and each has its own count in every run's receipt, and so in `report.json`:
   - `heals_claim_dropped`, for a literal claim. `heal._dropping` never tries a candidate or a scope that spells it. When that alone dropped at least one, and generation then found no locator, the heal remembers the pick. If the heal then gives up, its `basis.said` ends with `aqa_core.heal_patch.CLAIM_DROPPED`.
   - `heals_claim_refused`, for a pattern claim. The validator refuses the whole repair with `CLAIM_SPELLED`, and the heal gets no further turn. Its words are as they were.
-- **Where it is read.** In the drifted subject's reason in `replay.json`. `scoring.finished_run` compares how the reason starts, and the words in it, with constants that it imports from the packages. It keeps two integers and no text. A reason can quote the page, so one that isn't a heal's own is never counted, whatever it holds. No score, figure, exit code or results file reads the counts.
+- **Where it is read.** In the drifted subject's reason in `replay.json`. `scoring.finished_run` compares how the reason starts, and the words in it, with constants that it imports from the packages. It keeps two integers and no text. A reason can quote the page, so one that isn't a heal's own is never counted, whatever it holds. A heal's own reason can quote the page too: one that gave up because a look at the page failed holds up to 200 characters of Playwright's error, which the page can choose in a run that binds no test secret. So a page that wrote the words of `CLAIM_DROPPED` there would be counted. The benchmark's pages are ours, and nothing guards against it: before the rule is applied, each of C's rows is read in its run's `replay.json`. No score, figure, exit code or results file reads the counts.
 - **They are upper bounds.**
   - A dropped locator might not have found the element alone either.
   - The pick may have been the wrong element.
   - The pattern form refuses a whole offer, even when its other locators are clean.
   - A lost row may have been lost for another reason too.
+- **C can also miss a row.** Two kinds of run are left out: one where the whole run stopped on a later turn of the heal (`no_response` or `record_error`), though the dropped pick might have healed it, and one that a command's stop cut short, whose receipt has 0 and 0.
 
 **The rule,** stated before any number. **C** comes from both apps' dev baseline reports together.
 
 - **C = 0 or 1: keep the refusal and count it.** Nothing in the heal changes after the baseline. #394 runs at the baseline's commit. #301 closes with the counts, the command and the commit, and the total is published beside heal accuracy.
 - **C of 2 or more: the "let through" option opens as a new ticket for the maintainer,** with an ADR first, since it amends the #261 rule. #394 waits for it. If the heal then changes, the baseline is run again at that commit. If every lost row is of the pattern form, that ticket first weighs the narrower remedy: the generator drops a locator that meets a pattern and tries the next, as it does for a literal. That keeps the refusal whole.
 
-**How C is defined.** It is the number of scored rows that were lost and whose scored run, the last of the pair's, has a count above 0. A row was lost when the scorer's own flag says so: `exact_match` false for a bug, `healed` false for a benign change. So a bug that was detected but not matched exactly counts when such a heal is in its run. That leans towards asking the question. `bench/harness/claim_count.jq` computes C and prints each row, and bench/README.md, *Heals that a claim's spelling ended*, has the command. It fails on a report of another split than dev and on a receipt without both counts, so an old report can't read as 0.
+**How C is defined.** It is the number of scored rows that were lost and whose scored run, the last of the pair's, has a count above 0. A row was lost when the scorer's own flag says so: `exact_match` false for a bug, `healed` false for a benign change. So a bug that was detected but not matched exactly counts when such a heal is in its run. That leans towards asking the question. `bench/harness/claim_count.jq` computes C and prints each row, and bench/README.md, *Heals that a claim's spelling ended*, has the command. It fails unless it is given one full dev baseline report for each of two apps, and on a receipt without both counts, so an old, verified or partial report can't read as 0.
 
 **The threshold is the factory's choice.** The manifest's dev rows expect 8 heals, 3 on Conduit and 5 on Medusa. One lost row can be one page's naming, and two is not. The maintainer hasn't reviewed the rule, and can change the threshold until #392 runs, and not after.
 
@@ -1917,6 +1918,8 @@ The #261 amendment refuses a locator that a heal wrote when one of its strings s
 | How the reason starts left out of the scorer | *scoring* | `test_a_reason_that_is_no_heals_and_quotes_one_is_none` |
 | The last-run rule left out of `claim_count.jq` | *count* | `test_only_a_lost_row_whose_scored_run_has_one_counts` and `test_reports_of_two_commits_name_both` |
 | The split check left out of it | *count* | `test_a_report_of_another_split_than_dev_is_refused` |
-| The check for both counts left out of it | *count* | `test_a_receipt_without_both_counts_is_no_silent_zero` |
+| Either half of the check for one report of each of two apps left out of it | *count* | `test_anything_but_one_report_of_each_app_is_refused` |
+| Its check of `kind`, `overlay`, `partial` or `completed` left out, one at a time | *count* | `test_a_report_that_is_no_full_baseline_is_refused`, on that field |
+| The check that a count is a number, is 0 or more, or is whole left out of it, one at a time | *count* | `test_a_receipt_without_both_counts_is_no_silent_zero` |
 
 **Consequences.** `basis.said`, and the verdict's reason that quotes it, get longer in one case (DATA_MODEL §7). `results.py write` and `run.py --resume` refuse a receipt without both counts. #392 hasn't run, so no report that is needed lacks them. Every `schema_version` stays as it is. No locator, offer, request, prompt, tool, cassette, verdict or exit code changes. *Cost impact:* none. No model call is added, and the tests call no provider.
