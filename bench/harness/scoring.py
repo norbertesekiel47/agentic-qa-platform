@@ -260,7 +260,8 @@ def finished_run(
 def _heals(verdicts: Sequence[_Judged], start: str, words: str) -> int:
     """How many of `verdicts` have a reason that starts with `start` and holds `words`,
     both our own fixed text. Each is one heal, since a heal is on one subject. A reason
-    can quote the page, but never at its start."""
+    can quote the page, but never at its start; a heal's own can quote it after that
+    (ADR-0025's #301 amendment)."""
     reasons = [each.reason for each in verdicts if each.reason is not None]
     return sum(each.startswith(start) and words in each for each in reasons)
 

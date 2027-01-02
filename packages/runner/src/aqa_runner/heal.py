@@ -587,7 +587,8 @@ async def _picked(
     """The offer of the element `call` picked by its ref (`_bound`), or what
     ends the turns, a run interrupted by now among them, or why not it. A pick
     refused for a committed click is the label that is all it shows, if one is
-    (`_label_picked`), judged on its own: nothing said of the pick is kept."""
+    (`_label_picked`), judged on its own: that the pick was outside the
+    region isn't kept, and a locator dropped for a claim is."""
     if context.drift.interrupted():
         return _Stop(_INTERRUPTED)
     session, seconds = context.session, context.healing.seconds
